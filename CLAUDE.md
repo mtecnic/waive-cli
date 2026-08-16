@@ -2,53 +2,99 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Current state
+## What this is
 
-This repo contains **design documents only** — no source code, no `pyproject.toml`, no tests, and it is not a git repository. The two files are the complete contents:
+**ramp** — a local-first, LLM-driven CLI IDE and coding agent, implemented in Python against `ARCH.md`. All 13 architecture modules are built and wired; `ramp run` performs real multi-step coding work against a local model.
 
-- `ARCH.md` — the target architecture for **CLIIDE2**, a local-first LLM-driven CLI IDE / coding agent. Module-by-module spec with concrete interfaces, SQLite schema, config schema, and directory layout.
-- `COMPARATIVE_ANALYSIS.md` — the research behind `ARCH.md`: a pattern-by-pattern comparison of Grok Build (Rust/xAI), Hermes Agent (Python/Nous), and OpenCode (TypeScript/Bun), with the rationale for each design decision.
+- `ARCH.md` — the specification. Module interfaces, SQLite schema, config schema, and a ~50-pattern table mapping each pattern to its target module.
+- `COMPARATIVE_ANALYSIS.md` — the research behind it (Grok Build / Hermes / OpenCode). Consult when a design choice looks arbitrary.
 
-The directory is named `ramp` but the project in the docs is `cliide2`; treat `cliide2` as the package name unless told otherwise.
-
-Everything below describes the *planned* system. When implementing, `ARCH.md` is the source of truth — read the relevant section before writing a module, and update `ARCH.md` when the implementation diverges.
-
-## Planned commands (not yet runnable — nothing is implemented)
+## Commands
 
 ```bash
-uv venv && uv pip install -e ".[dev]"   # setup
-python -m cliide2                        # run TUI
-pytest tests/ -v                         # tests
-pytest tests/test_provider.py::test_name -v   # single test
-ruff check cliide2/ && mypy cliide2/     # lint + typecheck
+uv run pytest tests/ -q              # unit + integration (hermetic, ~10s)
+uv run pytest -m live                # tests that hit a real LLM endpoint
+uv run pytest tests/test_patch.py -q # one file
+uv run ruff check ramp/ tests/ scripts/ evals/
+uv run mypy ramp/
+uv run python scripts/deadcode.py    # unreferenced-symbol sweep; must stay clean
+uv run python evals/run.py           # agent task corpus against a live model
 ```
 
-Target stack: Python 3.11–3.13, asyncio throughout, Pydantic for schemas, Textual for TUI, aiosqlite for storage, Typer for CLI, ripgrep shelled out for search. Dependencies are exact-pinned by policy (supply-chain hardening, from Hermes).
+Running the agent:
 
-## Architecture — the parts that span modules
+```bash
+ramp run "fix the failing tests"     # headless
+ramp tui                             # interactive
+ramp discover 192.168.86.24:8000     # probe an endpoint
+ramp models | ramp tools | ramp sessions
+ramp cron add <name> <prompt> -s daily
+ramp mcp add <name> <command> [args...]
+```
 
-The core shape: **TUI ↔ (event bus) ↔ SessionActor ↔ {LLM, ToolRegistry, SessionStore}**, over a shared services layer.
+## Ground truth about the environment
 
-**Everything is OpenAI-compatible.** Unlike the three reference projects, CLIIDE2 targets only local servers speaking `/v1/chat/completions` (Ollama, llama.cpp, vLLM, LM Studio). This collapses OpenCode's Protocol/Endpoint/Auth/Framing decomposition: Protocol and Framing are fixed, so "adding a provider" is just an endpoint URL + optional key. Do not add per-provider request translation.
+Measured, not assumed — the build depends on these:
 
-**Auto-discovery replaces model registration.** Give the system an `IP:port` and it probes health → `/v1/models` → `/api/tags` fallback → caches to disk with TTL. `cliide2 scan` probes 11434/8080/8000/5173. `ProviderRegistry` holds a fallback chain and rotates on error with rate-limit cooldown tracking.
+| | |
+|---|---|
+| Primary endpoint | `192.168.86.24:8000` — Qwen3.8-27B-NVFP4, **262144 context** |
+| Secondary | `192.168.86.30:8000` — qwen3.6-27b / thinkingcap, 65536 |
+| Server | vLLM 0.27.1 |
+| Reasoning field | **`delta.reasoning`**, *not* `reasoning_content` |
+| Exact token counts | `POST /tokenize` → `{count, max_model_len}` |
+| Textual | **8.2.8**, not ARCH.md's 0.87.1 — `App.is_screen_active` does not exist |
+| Absent | Ollama, `fd`, bun, Rust. ripgrep 14.1.0 is present and required |
 
-**Sessions are actors, not shared objects.** Each session is an asyncio task owning its own state, receiving `SessionCommand` on one queue and publishing typed `SessionEvent`s on another. The agent loop never touches the UI; the TUI only reacts to events. This is why there are no locks in the design — if you find yourself adding a mutex around session state, the actor boundary is being violated.
+**The SSE wire format** (recorded, in `tests/fixtures/sse/`):
 
-**Durability precedes side effects.** Tool calls are written to the `durable_inbox` table *before* execution and results recorded after; entries are "promoted" to visible messages only at safe boundaries. This is what makes crash-resume work, and it's the reason the loop is an explicit `while has_pending()` rather than a streaming callback chain.
+```
+delta.reasoning: "The" → " user is asking" → …      # thinking phase, NOT delta.content
+delta.tool_calls: [{id, type, index:0, function:{name}}]
+delta.tool_calls: [{index:0, function:{arguments:'{"path": "'}}]   # fragmented
+delta.tool_calls: [{id, type, index:1, function:{name}}]           # second call
+finish_reason: "tool_calls" → data: [DONE]
+```
 
-**Tools self-register via AST discovery.** Each file in `tool/builtin/` calls `registry.register()` at import time; startup AST-scans for those calls and imports only matching modules, memoizing results in `~/.cliide2/cache/tool_discovery.json` keyed by `(mtime_ns, size)`. Adding a tool means adding a file — never a central manifest. Tools may declare a `check_fn` service gate (TTL-cached ~30s, with a 60s transient-failure grace window so a flaky probe doesn't strip a tool mid-conversation).
+Two traps: a parser reading only `delta.content` sees **nothing** during reasoning; and calls are correlated by **`index`**, not array position.
 
-**The system prompt is frozen for a conversation's lifetime.** `ContextBuilder` assembles base prompt + memory + project context + skills + workspace snapshot once, and must stay byte-stable afterward to preserve prompt caching. Anything that changes per-turn belongs in messages, not the system prompt.
+## Architecture — what spans modules
 
-**Two layers of failure containment:** doom-loop detection (3 identical `(tool_name, args)` calls → escalate to user) and two-pass compaction (background prefix summarization during normal turns, tail summarization at the 85% context threshold).
+**Everything is OpenAI-compatible**, so Protocol and Framing are fixed and "adding a provider" is a URL plus an optional key. Local endpoints and hosted APIs use one code path.
 
-**Config precedence**, highest first: env vars (`CLIIDE2_`) → CLI args → `.cliide2.yaml` in project root → profile config → `~/.cliide2/config.yaml` → defaults.
+**Sessions are actors.** Each is an asyncio task owning its state, receiving `SessionCommand` on one queue and publishing typed `SessionEvent`s on another. There are no locks anywhere — if you reach for a mutex around session state, the actor boundary has been violated. The TUI and the headless renderer consume the *same* event stream.
+
+**Durability precedes side effects.** Tool calls are written to `durable_inbox` as `executing` before they run. Recovery *reports* interrupted calls rather than replaying them — a half-finished write may already have landed. Proven by `tests/test_durability.py`, which SIGKILLs a real subprocess.
+
+**The provider seam is the byte stream.** Tests feed recorded SSE bytes through the real parser. Never write a fake that sits *above* the parser and yields ready-made chunk objects — that is exactly how the previous attempt shipped three parser bugs.
+
+**The system prompt is frozen** after the first build, for prompt-cache stability. Skills are selected from the first user message and then held fixed. Anything per-turn belongs in messages.
+
+**Token counts are real**: `/tokenize` for the count, `max_model_len` for the window, and `TokenUsage.measured` records which numbers were measured so the UI can show `~`.
+
+**Config precedence**, highest first: env (`RAMP_*`, `__` nests) → CLI args → `.ramp.yaml` → profile → `~/.ramp/config.yaml` → defaults. (Env above CLI is ARCH.md's stated order; `_LAYER_ORDER` in `config/loader.py` is the one place to change it.)
+
+## Invariants that carry scar tissue
+
+Each of these was a real, shipped bug in the prior attempt at this spec. Do not undo them:
+
+1. **Malformed tool-call arguments never become `{}`.** They become a `ToolCall` carrying an error, surfaced to the model so it can reissue.
+2. **`patch` strategies return character spans**, and one shared function does the splice. A strategy cannot report a position it did not find.
+3. **Ambiguous edits raise**, never silently take the first match. Every failure path leaves the file byte-identical.
+4. **`TextForm` captures BOM and line endings** before an edit and restores them after.
+5. **Subprocesses spawn with `start_new_session=True`.** Without it, killing a timed-out command kills ramp.
+6. **The permission handler is wired at the composition root.** An unwired "ask" denies, which makes `bash` unreachable in the default `dev` preset.
+7. **The cancel token comes from the actor.** Never construct an `asyncio.Event()` at a call site.
+8. **The AST discovery cache is checked *before* parsing.**
+9. **Textual APIs are verified against the installed version**, never against ARCH.md's snippets.
+
+## Working here
+
+- Every module needs a *behavioural* test — one that exercises what the module is for, not that objects construct.
+- `scripts/deadcode.py` must stay clean. Speculative code is deleted, not committed.
+- Exercise new work against `192.168.86.24:8000`, not a mock. Mocks are for adversarial edge cases and sit *below* the parser.
+- `evals/run.py` is the regression signal for prompt and loop changes; results append to `evals/results.jsonl`.
 
 ## Extension order ("narrow waist, wide edges")
 
-When adding capability, work down this ladder and stop at the first rung that works: **skill (markdown) → plugin → MCP server → CLI command → new core tool**. A new built-in tool is the last resort, not the default. The core toolset is meant to stay small.
-
-## Pattern provenance
-
-`ARCH.md`'s closing table maps ~50 patterns to their source project and target module. When a design choice looks arbitrary, that table plus the matching section in `COMPARATIVE_ANALYSIS.md` usually explains it — check there before changing it.
+Skill (markdown) → plugin → MCP server → CLI command → new core tool. A new built-in tool is the last resort.
