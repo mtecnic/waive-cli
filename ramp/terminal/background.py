@@ -1,0 +1,221 @@
+"""Background process lifecycle (ARCH.md §7).
+
+Long-running commands -- dev servers, watchers, test runners -- must not block the
+turn. They are spawned detached, their output tails to a file, and the agent polls,
+reads the log, writes to stdin, or kills them.
+
+Like the foreground path, every process gets its own session so a kill reaches the
+whole tree and never the agent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import time
+import uuid
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+
+class ProcessState(StrEnum):
+    RUNNING = "running"
+    EXITED = "exited"
+    KILLED = "killed"
+
+
+@dataclass(slots=True)
+class BackgroundProcess:
+    id: str
+    command: str
+    pid: int
+    log_path: Path
+    started_at: float
+    process: asyncio.subprocess.Process
+    state: ProcessState = ProcessState.RUNNING
+    exit_code: int | None = None
+
+    @property
+    def uptime_seconds(self) -> float:
+        return time.monotonic() - self.started_at
+
+    def poll(self) -> ProcessState:
+        if self.state is not ProcessState.RUNNING:
+            return self.state
+        if self.process.returncode is not None:
+            self.exit_code = self.process.returncode
+            self.state = ProcessState.EXITED
+        return self.state
+
+    def read_log(self, lines: int = 200, from_start: bool = False) -> str:
+        if not self.log_path.is_file():
+            return "[no output yet]"
+        try:
+            content = self.log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return f"[could not read log: {exc}]"
+
+        if not content:
+            return "[no output yet]"
+
+        split = content.splitlines()
+        if len(split) <= lines:
+            return content
+        chosen = split[:lines] if from_start else split[-lines:]
+        marker = (
+            f"[showing first {lines} of {len(split)} lines]"
+            if from_start
+            else f"[showing last {lines} of {len(split)} lines]"
+        )
+        return f"{marker}\n" + "\n".join(chosen)
+
+    async def write(self, data: str, newline: bool = True) -> None:
+        if self.process.stdin is None or self.poll() is not ProcessState.RUNNING:
+            raise ToolError(
+                ToolErrorKind.EXECUTION_ERROR,
+                f"process {self.id} is not accepting input (state: {self.state.value})",
+            )
+        payload = data + ("\n" if newline else "")
+        self.process.stdin.write(payload.encode())
+        with contextlib.suppress(ConnectionResetError, BrokenPipeError):
+            await self.process.stdin.drain()
+
+    async def close_stdin(self) -> None:
+        if self.process.stdin is not None:
+            with contextlib.suppress(Exception):
+                self.process.stdin.close()
+
+    async def wait(self, timeout: float = 30.0) -> ProcessState:  # noqa: ASYNC109
+        try:
+            await asyncio.wait_for(self.process.wait(), timeout=timeout)
+        except TimeoutError:
+            return ProcessState.RUNNING
+        return self.poll()
+
+    async def kill(self) -> None:
+        if self.poll() is not ProcessState.RUNNING:
+            return
+
+        try:
+            group = os.getpgid(self.pid)
+        except (ProcessLookupError, PermissionError):
+            group = None
+
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if group is not None:
+                os.killpg(group, signal.SIGTERM)
+            else:
+                self.process.terminate()
+
+        try:
+            await asyncio.wait_for(self.process.wait(), timeout=3.0)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if group is not None:
+                    os.killpg(group, signal.SIGKILL)
+                else:
+                    self.process.kill()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.process.wait(), timeout=3.0)
+
+        self.state = ProcessState.KILLED
+        self.exit_code = self.process.returncode
+
+    async def release(self) -> None:
+        """Close the underlying transport once the process has exited."""
+        transport = getattr(self.process, "_transport", None)
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                transport.close()
+
+    def describe(self) -> str:
+        status = self.poll().value
+        if self.exit_code is not None:
+            status += f" (exit {self.exit_code})"
+        return f"{self.id}  {status}  {self.uptime_seconds:.0f}s  {self.command[:60]}"
+
+
+class ProcessManager:
+    """Owns the background processes belonging to one session."""
+
+    def __init__(self, log_dir: Path) -> None:
+        self.log_dir = log_dir
+        self._processes: dict[str, BackgroundProcess] = {}
+
+    @property
+    def processes(self) -> list[BackgroundProcess]:
+        return list(self._processes.values())
+
+    def get(self, process_id: str) -> BackgroundProcess | None:
+        return self._processes.get(process_id)
+
+    async def spawn(
+        self,
+        command: str,
+        workdir: Path,
+        *,
+        env: dict[str, str] | None = None,
+        shell: str = "/bin/bash",
+    ) -> BackgroundProcess:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        process_id = uuid.uuid4().hex[:8]
+        log_path = self.log_dir / f"{process_id}.log"
+
+        handle = log_path.open("wb")
+        try:
+            process = await asyncio.create_subprocess_exec(
+                shell,
+                "-c",
+                command,
+                cwd=str(workdir),
+                env={**os.environ, **(env or {})},
+                stdout=handle,
+                stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.PIPE,
+                start_new_session=True,  # never share the agent's process group
+            )
+        finally:
+            handle.close()
+
+        background = BackgroundProcess(
+            id=process_id,
+            command=command,
+            pid=process.pid,
+            log_path=log_path,
+            started_at=time.monotonic(),
+            process=process,
+        )
+        self._processes[process_id] = background
+        log.info("spawned background process %s (pid %d): %s", process_id, process.pid, command)
+        return background
+
+    async def kill_all(self) -> None:
+        """Kill everything this session started, and release its transports.
+
+        Closing stdin and the transport matters: a subprocess transport garbage
+        collected after the event loop shuts down raises "Event loop is closed" from
+        a destructor, which is noisy and can mask real errors.
+        """
+        for process in list(self._processes.values()):
+            with contextlib.suppress(Exception):
+                await process.close_stdin()
+                await process.kill()
+                await process.release()
+        self._processes.clear()
+
+    def reap(self) -> list[BackgroundProcess]:
+        """Poll all processes, returning those that have exited since the last check."""
+        exited = []
+        for process in self._processes.values():
+            before = process.state
+            if process.poll() is not before and process.state is ProcessState.EXITED:
+                exited.append(process)
+        return exited

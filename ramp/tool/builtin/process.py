@@ -1,0 +1,85 @@
+"""process -- manage background processes started by the terminal tool."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.registry import register
+
+ACTIONS = ("list", "poll", "log", "write", "kill", "wait")
+
+
+class ProcessInput(BaseModel):
+    action: str = Field(description=f"One of: {', '.join(ACTIONS)}")
+    process_id: str | None = Field(default=None, description="Target process; not needed for list")
+    data: str | None = Field(default=None, description="Text to send, for action='write'")
+    lines: int = Field(default=200, ge=1, le=2000, description="Log lines to return")
+    timeout: int = Field(default=30, ge=1, le=600, description="Seconds, for action='wait'")
+
+
+class ProcessTool(ToolBase[ProcessInput]):
+    name = "process"
+    description = (
+        "Inspect and control background processes: list them, poll status, read output, "
+        "send stdin, wait for exit, or kill."
+    )
+    toolset = "terminal"
+    permission_action = "bash"
+    input_model = ProcessInput
+
+    async def run(self, args: ProcessInput, context: ToolContext) -> ToolResult:
+        session = context.terminal
+        if session is None:
+            raise ToolError(
+                ToolErrorKind.EXECUTION_ERROR, "no terminal is available in this context"
+            )
+        manager = session.manager
+
+        if args.action == "list":
+            processes = manager.processes
+            if not processes:
+                return ToolResult(content="[no background processes]")
+            return ToolResult(content="\n".join(p.describe() for p in processes))
+
+        if args.action not in ACTIONS:
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS,
+                f"unknown action {args.action!r}; expected one of {', '.join(ACTIONS)}",
+            )
+
+        if not args.process_id:
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS, f"process_id is required for action={args.action!r}"
+            )
+
+        process = manager.get(args.process_id)
+        if process is None:
+            known = ", ".join(p.id for p in manager.processes) or "none"
+            raise ToolError(
+                ToolErrorKind.NOT_FOUND,
+                f"no background process {args.process_id!r} (running: {known})",
+            )
+
+        if args.action == "poll":
+            return ToolResult(content=process.describe())
+
+        if args.action == "log":
+            return ToolResult(content=process.read_log(args.lines))
+
+        if args.action == "write":
+            if args.data is None:
+                raise ToolError(ToolErrorKind.INVALID_ARGS, "data is required for action='write'")
+            await process.write(args.data)
+            return ToolResult(content=f"sent {len(args.data)} characters to {process.id}")
+
+        if args.action == "wait":
+            state = await process.wait(timeout=float(args.timeout))
+            return ToolResult(content=f"{process.id}: {state.value}\n\n{process.read_log(50)}")
+
+        await process.kill()
+        return ToolResult(content=f"killed {process.id}")
+
+
+register(ProcessTool())
