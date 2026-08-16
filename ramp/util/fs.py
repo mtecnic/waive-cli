@@ -13,9 +13,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-# Files larger than this are treated as binary/unreadable rather than loaded whole.
-MAX_TEXT_BYTES = 20 * 1024 * 1024
-
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 
@@ -118,18 +115,6 @@ class TextForm:
         return _UTF8_BOM + raw if self.has_bom else raw
 
 
-def read_text_with_form(path: Path) -> tuple[str, TextForm]:
-    """Read a text file, returning normalised text plus its original encoding form."""
-    raw = path.read_bytes()
-    form = TextForm.detect(raw)
-    return form.decode(raw), form
-
-
-def is_probably_binary(raw: bytes, sample: int = 8192) -> bool:
-    """Heuristic binary check: a NUL byte in the first block."""
-    return b"\x00" in raw[:sample]
-
-
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write via a temp file in the same directory, then rename.
 
@@ -152,11 +137,3 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
         raise
 
-
-def human_size(num_bytes: int) -> str:
-    size = float(num_bytes)
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024 or unit == "GB":
-            return f"{size:.0f}{unit}" if unit == "B" else f"{size:.1f}{unit}"
-        size /= 1024
-    return f"{size:.1f}GB"

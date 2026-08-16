@@ -9,10 +9,6 @@ from __future__ import annotations
 
 from ramp.config.schema import PermissionMode, PermissionPolicy
 
-# Every action a builtin tool can declare. A tool declaring an action absent from
-# this set is a programming error and is treated as "ask" (see manager.py).
-ACTIONS = ("read", "edit", "write", "bash", "delete", "external_directory", "network")
-
 PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
     "safe": {
         "read": "auto",

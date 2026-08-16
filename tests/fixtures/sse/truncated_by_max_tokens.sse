@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-8a8656761f8e9b6f","object":"chat.completion.chunk","created":1786861825,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-8a8656761f8e9b6f","object":"chat.completion.chunk","created":1786861825,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"The"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-8a8656761f8e9b6f","object":"chat.completion.chunk","created":1786861825,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" user is asking"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-8a8656761f8e9b6f","object":"chat.completion.chunk","created":1786861825,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" to"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-8a8656761f8e9b6f","object":"chat.completion.chunk","created":1786861825,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" read"},"logprobs":null,"finish_reason":"length","stop_reason":null,"token_ids":null}],"system_fingerprint":"vllm-0.27.1-3cb9cecb"}
+
+data: [DONE]
+

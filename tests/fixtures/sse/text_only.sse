@@ -1,0 +1,34 @@
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"We"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" need to respond"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" to user:"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" \"Say exactly"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": hello world"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":". Nothing else"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":".\" We"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" must output exactly"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" hello"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" world. No"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" extra. Final"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" only hello"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" world.\n"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"content":"\n\nhello"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-95e92ba0a53c3f52","object":"chat.completion.chunk","created":1786861823,"model":"/app/models/unsloth--Qwen3.8-27B-NVFP4","choices":[{"index":0,"delta":{"content":" world"},"logprobs":null,"finish_reason":"stop","stop_reason":null,"token_ids":null}],"system_fingerprint":"vllm-0.27.1-3cb9cecb"}
+
+data: [DONE]
+
