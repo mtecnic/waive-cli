@@ -68,6 +68,10 @@ ignore = [
     # the calls in question are local stat/resolve operations measured in microseconds;
     # adding an async filesystem layer for them would be pure overhead.
     "ASYNC240",
+    # Advises asyncio.timeout() at the call site instead of a timeout parameter. Every
+    # instance here wraps a subprocess and needs the value in order to KILL it -- an
+    # outer cancellation would unwind the await and leave the child running.
+    "ASYNC109",
 ]
 
 [tool.ruff.lint.per-file-ignores]

@@ -62,6 +62,7 @@ def run(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Auto-approve every action")] = False,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the final answer")] = False,
     reasoning: Annotated[bool, typer.Option("--reasoning", help="Show the model's thinking")] = False,
+    plan: Annotated[bool, typer.Option("--plan", help="Investigate only; change nothing")] = False,
 ) -> None:
     """Run the agent on a task, headless.
 
@@ -72,7 +73,7 @@ def run(
         console.print("[red]no prompt given[/]")
         raise typer.Exit(2)
 
-    _run(_run_agent(text, model, session, workdir, profile, yes, quiet, reasoning))
+    _run(_run_agent(text, model, session, workdir, profile, yes, quiet, reasoning, plan))
 
 
 async def _run_agent(
@@ -84,20 +85,29 @@ async def _run_agent(
     assume_yes: bool,
     quiet: bool,
     reasoning: bool,
+    plan_mode: bool = False,
 ) -> None:
+    from ramp.context.references import expand
+
     runtime = await Runtime.create(workdir=workdir, profile=profile)
+    runtime.plan_mode = plan_mode
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
     runtime.set_escalation_handler(make_escalation_handler(console))
 
     try:
+        expansion = expand(prompt, runtime.workdir)
+
         session, actor, _ = await runtime.start_session(session_id, model)
         if not quiet:
-            console.print(f"[dim]session {session.id} · {runtime.workdir}[/]")
+            mode = " · plan mode" if plan_mode else ""
+            console.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
+            if expansion.included:
+                console.print(f"[dim]included: {', '.join(expansion.included)}[/]")
 
         renderer = HeadlessRenderer(console=console, show_reasoning=reasoning, quiet=quiet)
-        await renderer.run(actor, prompt)
+        await renderer.run(actor, expansion.prompt)
         await actor.stop()
     finally:
         await runtime.aclose()
@@ -325,6 +335,117 @@ async def _tools() -> None:
         await runtime.aclose()
 
 
+@app.command()
+def undo(
+    checkpoint_id: Annotated[int | None, typer.Argument(help="A specific checkpoint id")] = None,
+    session: Annotated[str | None, typer.Option("--session", "-s")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", "-n", help="Show, do not apply")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the confirmation")] = False,
+) -> None:
+    """Roll the working tree back to a checkpoint taken before ramp last edited."""
+    _run(_undo(checkpoint_id, session, dry_run, yes))
+
+
+async def _undo(
+    checkpoint_id: int | None, session: str | None, dry_run: bool, assume_yes: bool
+) -> None:
+    from ramp.agent.checkpoint import CheckpointError
+    from ramp.cli.undo import preview, restore
+
+    runtime = await Runtime.create()
+    try:
+        record = (
+            await runtime.store.get_checkpoint(checkpoint_id)
+            if checkpoint_id is not None
+            else await runtime.store.latest_checkpoint(session)
+        )
+        if record is None:
+            console.print("[yellow]no checkpoints found[/] — ramp has not edited anything yet")
+            raise typer.Exit(1)
+
+        result = await preview(runtime.store, record, runtime.workdir)
+
+        console.print(
+            f"[bold]checkpoint {record.id}[/] [dim]{record.short}[/]  "
+            f"{record.created_at:%Y-%m-%d %H:%M}"
+        )
+        if record.prompt:
+            console.print(f'[dim]  task: "{record.prompt}"[/]')
+
+        if result.is_empty:
+            console.print("[dim]nothing has changed since this checkpoint[/]")
+            return
+
+        for name in result.modified:
+            console.print(f"  [yellow]M[/] {name}  [dim]will be reverted[/]")
+        for name in result.created:
+            console.print(f"  [green]+[/] {name}  [dim]created after; left in place[/]")
+
+        if dry_run:
+            console.print("\n[dim]--dry-run: nothing was changed[/]")
+            return
+
+        if not assume_yes and sys.stdin.isatty():
+            answer = typer.prompt(
+                f"revert {len(result.modified)} file(s)? [y/N]", default="n", show_default=False
+            )
+            if not answer.strip().lower().startswith("y"):
+                console.print("[dim]cancelled[/]")
+                return
+
+        try:
+            restored = await restore(runtime.store, record, runtime.workdir)
+        except CheckpointError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from exc
+
+        console.print(f"[green]✓[/] reverted {len(restored)} file(s)")
+        if result.created:
+            console.print(
+                f"[dim]{len(result.created)} newly-created file(s) were left in place; "
+                "remove them by hand if unwanted[/]"
+            )
+    finally:
+        await runtime.aclose()
+
+
+@app.command()
+def checkpoints(
+    session: Annotated[str | None, typer.Option("--session", "-s")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 20,
+) -> None:
+    """List checkpoints ramp has taken."""
+    _run(_checkpoints(session, limit))
+
+
+async def _checkpoints(session: str | None, limit: int) -> None:
+    runtime = await Runtime.create()
+    try:
+        records = await runtime.store.list_checkpoints(session, limit=limit)
+        if not records:
+            console.print("[dim]no checkpoints yet[/]")
+            return
+
+        table = Table(show_header=True, header_style="bold", box=None)
+        table.add_column("id", justify="right")
+        table.add_column("when")
+        table.add_column("files", justify="right")
+        table.add_column("task")
+        for record in records:
+            label = record.prompt or record.label or "[dim]—[/]"
+            table.add_row(
+                str(record.id) + (" [dim](restored)[/]" if record.restored else ""),
+                f"{record.created_at:%m-%d %H:%M}",
+                str(record.files_tracked),
+                label[:60],
+            )
+        console.print(table)
+        console.print("\n[dim]ramp undo            revert the most recent[/]")
+        console.print("[dim]ramp undo <id> -n    preview a specific one[/]")
+    finally:
+        await runtime.aclose()
+
+
 cron_app = typer.Typer(help="Manage scheduled agent jobs.")
 mcp_app = typer.Typer(help="Manage MCP tool servers.")
 app.add_typer(cron_app, name="cron")
@@ -338,6 +459,9 @@ def cron_add(
     schedule: Annotated[str, typer.Option("--schedule", "-s", help="cron, or 'daily'/'2h'")],
     model: Annotated[str | None, typer.Option("--model", "-m")] = None,
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    deliver: Annotated[
+        str, typer.Option("--deliver", help="log | file:/path | command:notify-send ramp")
+    ] = "log",
 ) -> None:
     """Schedule a job. The prompt must be self-contained -- nobody is there to answer."""
     from ramp.config.profile import ensure_profile
@@ -353,6 +477,7 @@ def cron_add(
             model=model,
             workdir=str((workdir or Path.cwd()).resolve()),
             profile=config.profile,
+            deliver=deliver,
         )
     except ScheduleError as exc:
         console.print(f"[red]{exc}[/]")

@@ -33,6 +33,7 @@ class ListDirTool(ToolBase[ListDirInput]):
     )
     toolset = "file"
     permission_action = "read"
+    mutates = False
     input_model = ListDirInput
 
     def resource_for(self, args: ListDirInput) -> str | None:

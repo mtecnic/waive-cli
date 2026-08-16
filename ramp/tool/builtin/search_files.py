@@ -39,6 +39,7 @@ class SearchFilesTool(ToolBase[SearchInput]):
     )
     toolset = "file"
     permission_action = "read"
+    mutates = False
     input_model = SearchInput
 
     def resource_for(self, args: SearchInput) -> str | None:

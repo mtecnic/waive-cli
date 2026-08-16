@@ -24,6 +24,8 @@ from ramp.config.schema import ToolConfig
 from ramp.error.classifier import classify_tool_exception
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ServiceGate, ToolBase, ToolContext, ToolResult
+from ramp.tool.hooks import HookEvent
+from ramp.tool.packs import resolve
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -43,6 +45,7 @@ class ToolRegistry:
         self._gate = ServiceGate(
             ttl=self.config.check_ttl_seconds, grace=self.config.check_grace_seconds
         )
+        self._selection = resolve(self.config.packs, self.config.disabled)
 
     # --- registration --------------------------------------------------------------
 
@@ -161,10 +164,12 @@ class ToolRegistry:
         """
         visible: list[ToolBase[Any]] = []
         for tool in self.all_tools:
-            if tool.name in self.config.disabled:
+            if not self._selection.allows(tool.toolset, tool.name):
                 continue
             probe = type(tool).service_probe()
             if probe is not None and not self._gate.check(tool.name, probe):
+                continue
+            if context is not None and context.read_only and tool.mutates:
                 continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
@@ -195,6 +200,15 @@ class ToolRegistry:
         structured tool errors.
         """
         tool = self._tools.get(name)
+        if tool is not None and context.read_only and tool.mutates:
+            return ToolResult.error(
+                ToolError(
+                    ToolErrorKind.PERMISSION_DENIED,
+                    f"{name} changes state and plan mode is active. Investigate and "
+                    "propose a plan; the user will approve it before anything changes.",
+                )
+            )
+
         if tool is None:
             return ToolResult.error(
                 ToolError(
@@ -223,6 +237,14 @@ class ToolRegistry:
                     )
                 )
 
+        hooks = context.hooks
+        if hooks is not None:
+            outcome = await hooks.run(HookEvent.PRE_TOOL, name, raw_args)
+            if outcome.blocked:
+                return ToolResult.error(
+                    ToolError(ToolErrorKind.PERMISSION_DENIED, outcome.reason)
+                )
+
         try:
             result = await tool.run(args, context)
         except asyncio.CancelledError:
@@ -230,7 +252,40 @@ class ToolRegistry:
         except Exception as exc:
             return ToolResult.error(classify_tool_exception(exc))
 
-        return result.truncated(context.max_result_chars)
+        if hooks is not None and not result.is_error:
+            outcome = await hooks.run(HookEvent.POST_TOOL, name, raw_args, result.content)
+            if outcome.output:
+                result = ToolResult(
+                    content=f"{result.content}\n\n{outcome.output}",
+                    display=result.display,
+                    paths=list(result.paths),
+                    metadata=result.metadata,
+                    is_error=result.is_error,
+                )
+
+        return _bound(result, context)
+
+
+def _bound(result: ToolResult, context: ToolContext) -> ToolResult:
+    """Keep a result within budget, spilling to disk rather than losing it.
+
+    Truncation discards the part the model may actually need and gives it no way to
+    ask for the rest; spilling keeps everything and hands back a path.
+    """
+    limit = context.max_result_chars
+    if limit <= 0 or len(result.content) <= limit:
+        return result
+
+    store = context.output_store
+    if store is not None and store.should_spill(result.content, limit):
+        return ToolResult(
+            content=store.spill(result.content, tool="tool"),
+            display=result.display,
+            paths=list(result.paths),
+            metadata={**result.metadata, "spilled": True},
+            is_error=result.is_error,
+        )
+    return result.truncated(limit)
 
 
 def _fingerprint(path: Path) -> list[int]:

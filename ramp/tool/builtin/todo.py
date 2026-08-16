@@ -57,6 +57,7 @@ class TodoTool(ToolBase[TodoInput]):
     )
     toolset = "planning"
     permission_action = None
+    mutates = False
     input_model = TodoInput
 
     async def run(self, args: TodoInput, context: ToolContext) -> ToolResult:

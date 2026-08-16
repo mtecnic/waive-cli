@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
@@ -29,6 +31,7 @@ class ReadFileTool(ToolBase[ReadFileInput]):
     )
     toolset = "file"
     permission_action = "read"
+    mutates = False
     input_model = ReadFileInput
 
     def resource_for(self, args: ReadFileInput) -> str | None:
@@ -41,6 +44,14 @@ class ReadFileTool(ToolBase[ReadFileInput]):
             )
         except PathEscapeError as exc:
             raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
+
+        if context.ignore is not None:
+            relative = _relative(path, context.workdir)
+            if relative and context.ignore.matches(relative):
+                raise ToolError(
+                    ToolErrorKind.PERMISSION_DENIED,
+                    f"{args.path} is excluded by .rampignore",
+                )
 
         if not path.exists():
             raise ToolError(ToolErrorKind.NOT_FOUND, f"no such file: {args.path}")
@@ -93,6 +104,13 @@ class ReadFileTool(ToolBase[ReadFileInput]):
             paths=[str(path)],
             metadata={"total_lines": total, "shown": len(window)},
         )
+
+
+def _relative(path: Path, workdir: Path) -> str:
+    try:
+        return str(path.relative_to(workdir))
+    except ValueError:
+        return ""
 
 
 def _clip(line: str) -> str:

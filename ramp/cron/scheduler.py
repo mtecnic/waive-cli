@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ramp.cron.delivery import DeliveryTarget, deliver
 from ramp.cron.job import CronJob, JobStore
 from ramp.util.log import get_logger
 
@@ -78,6 +79,16 @@ class CronScheduler:
         except Exception as exc:
             log.exception("cron job %s failed", job.name)
             outcome = JobOutcome(job.id, job.name, ok=False, error=str(exc))
+
+        # A job nobody is watching has done nothing useful unless its output lands
+        # somewhere. Delivery failure is logged, never fatal.
+        await deliver(
+            DeliveryTarget.parse(job.deliver),
+            job.name,
+            outcome.output or outcome.error,
+            ok=outcome.ok,
+            cron_dir=self.store.path.parent,
+        )
 
         # Recorded before returning so a job cannot re-fire on the next tick.
         job.last_run = now.isoformat()

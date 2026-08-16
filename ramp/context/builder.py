@@ -69,6 +69,8 @@ class ContextBuilder:
     memory: MemoryStore | None = None
     skills: SkillManager | None = None
     include_planning: bool = True
+    plan_mode: bool = False
+    model_ref: str | None = None
 
     _frozen: str | None = field(default=None, init=False, repr=False)
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
@@ -90,7 +92,13 @@ class ContextBuilder:
         if self._frozen is not None:
             return self._frozen
 
-        parts = PromptParts(base=build_base_prompt(include_planning=self.include_planning))
+        parts = PromptParts(
+            base=build_base_prompt(
+                include_planning=self.include_planning,
+                plan_mode=self.plan_mode,
+                model_ref=self.model_ref,
+            )
+        )
         parts.environment = _environment_block(self.workdir)
 
         snapshot = await workspace.snapshot(self.workdir)

@@ -93,7 +93,7 @@ class BackgroundProcess:
             with contextlib.suppress(Exception):
                 self.process.stdin.close()
 
-    async def wait(self, timeout: float = 30.0) -> ProcessState:  # noqa: ASYNC109
+    async def wait(self, timeout: float = 30.0) -> ProcessState:
         try:
             await asyncio.wait_for(self.process.wait(), timeout=timeout)
         except TimeoutError:

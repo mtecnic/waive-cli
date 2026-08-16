@@ -58,7 +58,9 @@ from ramp.util.log import get_logger
 log = get_logger(__name__)
 
 # Tools that never change anything, so they need no checkpoint.
-READ_ONLY_TOOLS = frozenset({"read_file", "list_dir", "search_files", "todo", "process"})
+READ_ONLY_TOOLS = frozenset(
+    {"read_file", "list_dir", "search_files", "todo", "process", "diagnostics"}
+)
 
 
 class Cancelled(Exception):
@@ -72,6 +74,7 @@ class TurnStats:
     completion_tokens: int = 0
     tool_calls: int = 0
     checkpoint: Checkpoint | None = None
+    prompt: str = ""
     started: float = field(default_factory=time.monotonic)
 
     @property
@@ -123,7 +126,7 @@ class AgentLoop:
     async def run_turn(self, actor: SessionActor, prompt: str) -> None:
         """Execute one user turn to completion."""
         session_id = actor.session_id
-        stats = TurnStats()
+        stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
         doom = DoomLoopDetector(threshold=self.doom_threshold)
 
@@ -381,7 +384,11 @@ class AgentLoop:
     async def _checkpoint_if_needed(
         self, actor: SessionActor, calls: list[ToolCall], stats: TurnStats
     ) -> bool:
-        """Take a checkpoint before the turn's first mutating call."""
+        """Take a checkpoint before the turn's first mutating call.
+
+        Persisted to the session store, not just held on ``stats`` -- an in-memory
+        checkpoint is useless to ``ramp undo`` in a later process.
+        """
         if self.checkpointer is None or stats.checkpoint is not None:
             return False
         if all(c.name in READ_ONLY_TOOLS for c in calls):
@@ -392,6 +399,14 @@ class AgentLoop:
             return False
 
         stats.checkpoint = checkpoint
+        await self.store.add_checkpoint(
+            actor.session_id,
+            checkpoint.tree,
+            label=checkpoint.label,
+            files_tracked=checkpoint.files_tracked,
+            workdir=str(self.checkpointer.root),
+            prompt=stats.prompt,
+        )
         await actor.publish(
             ev.CheckpointEvent(checkpoint.short, checkpoint.files_tracked)
         )

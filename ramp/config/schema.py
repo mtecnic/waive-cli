@@ -71,11 +71,21 @@ class AgentConfig(BaseModel):
     checkpoint_enabled: bool = True
 
 
+class HookConfig(BaseModel):
+    event: str
+    command: str
+    tools: list[str] = Field(default_factory=list)
+    block_on_failure: bool = False
+    timeout: float = 30.0
+
+
 class ToolConfig(BaseModel):
     max_result_chars: int = 8192
     check_ttl_seconds: float = 30.0
     check_grace_seconds: float = 60.0
     disabled: list[str] = Field(default_factory=list)
+    # Toolset groups to enable. Empty means every tool (see tool/packs.py).
+    packs: list[str] = Field(default_factory=list)
 
 
 class TerminalConfig(BaseModel):
@@ -98,6 +108,7 @@ class Config(BaseModel):
     permission: PermissionConfig = Field(default_factory=PermissionConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     tool: ToolConfig = Field(default_factory=ToolConfig)
+    hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
 

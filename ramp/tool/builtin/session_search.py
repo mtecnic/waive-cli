@@ -23,6 +23,7 @@ class SessionSearchTool(ToolBase[SessionSearchInput]):
     )
     toolset = "memory"
     permission_action = "read"
+    mutates = False
     input_model = SessionSearchInput
 
     async def run(self, args: SessionSearchInput, context: ToolContext) -> ToolResult:

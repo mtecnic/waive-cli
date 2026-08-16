@@ -25,7 +25,10 @@ from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.skills import SkillManager
 from ramp.error.escalation import Escalator
+from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
+from ramp.file.ignore import IgnoreRules
+from ramp.file.output_store import OutputStore
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
@@ -35,6 +38,7 @@ from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList
+from ramp.tool.hooks import HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
 
@@ -56,6 +60,10 @@ class Runtime:
     skills: SkillManager
     workdir: Path
     mcp: MCPManager
+    hooks: HookRunner
+    ignore: IgnoreRules
+    output_store: OutputStore
+    plan_mode: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
 
@@ -102,6 +110,13 @@ class Runtime:
             ",".join(providers.names) or "none",
         )
 
+        hooks = HookRunner(
+            load_hooks([h.model_dump() for h in config.hooks]), workdir
+        )
+        ignore = ignore_rules.load(workdir)
+        output_store = OutputStore(paths.cache_dir / "output")
+        output_store.prune()
+
         mcp = MCPManager(registry)
         connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
         if connected:
@@ -119,6 +134,9 @@ class Runtime:
             skills=skills,
             workdir=workdir,
             mcp=mcp,
+            hooks=hooks,
+            ignore=ignore,
+            output_store=output_store,
         )
 
     async def aclose(self) -> None:
@@ -163,6 +181,10 @@ class Runtime:
             todos=TodoList(),
             memory=self.memory,
             session_store=self.store,
+            output_store=self.output_store,
+            ignore=self.ignore,
+            hooks=self.hooks,
+            read_only=self.plan_mode,
             max_result_chars=self.config.tool.max_result_chars,
             max_output_bytes=self.config.terminal.max_output_bytes,
         )
@@ -174,7 +196,11 @@ class Runtime:
             registry=self.registry,
             providers=self.providers,
             context_builder=ContextBuilder(
-                workdir=self.workdir, memory=self.memory, skills=self.skills
+                workdir=self.workdir,
+                memory=self.memory,
+                skills=self.skills,
+                plan_mode=self.plan_mode,
+                model_ref=model_ref or self.config.model.default,
             ),
             tool_context=self.tool_context(session_id),
             compaction=self._build_compaction(),
