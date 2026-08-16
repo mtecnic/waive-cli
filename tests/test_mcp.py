@@ -18,7 +18,12 @@ from ramp.config.schema import PermissionConfig
 from ramp.error.types import ToolError
 from ramp.mcp.client import MCPClient, MCPServerConfig
 from ramp.mcp.protocol import MCPToolSpec, extract_text
-from ramp.mcp.registry import MCPManager, load_server_configs, model_from_schema, save_server_configs
+from ramp.mcp.registry import (
+    MCPManager,
+    load_server_configs,
+    model_from_schema,
+    save_server_configs,
+)
 from ramp.permission.manager import PermissionManager
 from ramp.tool.base import ToolContext
 from ramp.tool.registry import ToolRegistry

@@ -28,6 +28,21 @@ EXEMPT_PREFIXES = ("_", "test_")
 EXEMPT_NAMES = {"main", "app", "__init__"}
 
 
+# Decorators that register a function as an entry point. Such functions are reachable
+# without any textual call site, so counting references would report every CLI command
+# as dead.
+REGISTERING_DECORATORS = ("command", "callback", "task", "hookimpl", "fixture")
+
+
+def _is_registered(node: ast.AST) -> bool:
+    for decorator in getattr(node, "decorator_list", []):
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = getattr(target, "attr", None) or getattr(target, "id", None)
+        if name in REGISTERING_DECORATORS:
+            return True
+    return False
+
+
 def defined_symbols(path: Path) -> list[tuple[str, int]]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -37,6 +52,8 @@ def defined_symbols(path: Path) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
     for node in tree.body:  # module level only
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if _is_registered(node):
+                continue
             found.append((node.name, node.lineno))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
