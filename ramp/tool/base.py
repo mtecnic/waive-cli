@@ -88,6 +88,9 @@ class ToolContext:
     # imports from the file/ and terminal/ packages, which import from here.
     file_state: Any = None
     terminal: Any = None
+    todos: Any = None
+    memory: Any = None
+    session_store: Any = None
     env: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = 8192
     max_output_bytes: int = 1024 * 1024

@@ -1,0 +1,49 @@
+"""session_search -- full-text search across past conversations."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.registry import register
+
+
+class SessionSearchInput(BaseModel):
+    query: str = Field(description="Words to search for across previous sessions")
+    limit: int = Field(default=10, ge=1, le=50)
+    this_session_only: bool = Field(default=False)
+
+
+class SessionSearchTool(ToolBase[SessionSearchInput]):
+    name = "session_search"
+    description = (
+        "Search earlier conversations in this project. Useful when the user refers to "
+        "something discussed before, or to recall how a problem was solved previously."
+    )
+    toolset = "memory"
+    permission_action = "read"
+    input_model = SessionSearchInput
+
+    async def run(self, args: SessionSearchInput, context: ToolContext) -> ToolResult:
+        store = context.session_store
+        if store is None:
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "session history is not available")
+
+        hits = await store.search(
+            args.query,
+            limit=args.limit,
+            session_id=context.session_id if args.this_session_only else None,
+        )
+        if not hits:
+            return ToolResult(content=f"[no earlier messages matching {args.query!r}]")
+
+        lines = []
+        for hit in hits:
+            when = hit.created_at.strftime("%Y-%m-%d %H:%M")
+            title = hit.session_title or hit.session_id[:8]
+            lines.append(f"{when}  [{title}]  {hit.role.value}: {hit.snippet}")
+        return ToolResult(content="\n".join(lines))
+
+
+register(SessionSearchTool())

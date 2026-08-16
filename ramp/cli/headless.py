@@ -1,0 +1,210 @@
+"""Headless agent runner -- a full turn rendered to the terminal (ARCH.md §11 adjunct).
+
+This is the path that keeps ramp usable when the TUI is broken or unwanted: cron jobs,
+scripts, CI, and debugging the loop itself. The previous implementation had no such
+path, so a single Textual API mismatch made the whole agent unusable.
+
+Rendering is deliberately plain rich output -- no full-screen app, no alternate screen
+buffer, so output scrolls in the user's normal terminal and can be piped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from dataclasses import dataclass, field
+
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.syntax import Syntax
+
+from ramp.error.escalation import Escalation, EscalationChoice
+from ramp.permission.manager import PermissionRequest
+from ramp.session import events as ev
+from ramp.session.actor import SessionActor
+
+
+@dataclass
+class HeadlessRenderer:
+    """Renders a session's event stream to a console."""
+
+    console: Console = field(default_factory=lambda: Console(stderr=False))
+    show_reasoning: bool = False
+    quiet: bool = False
+
+    _in_text: bool = field(default=False, init=False)
+    _in_reasoning: bool = field(default=False, init=False)
+    _final_text: str = field(default="", init=False)
+
+    async def run(self, actor: SessionActor, prompt: str) -> str:
+        """Send one prompt and render until the turn ends. Returns the final text."""
+        done = asyncio.Event()
+
+        async def consume() -> None:
+            async for event in actor.events():
+                self.handle(event)
+                if isinstance(event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)):
+                    done.set()
+                    return
+
+        task = asyncio.create_task(consume())
+        await actor.prompt(prompt)
+        await done.wait()
+        await asyncio.wait_for(task, timeout=5)
+        return self._final_text
+
+    def handle(self, event: ev.SessionEvent) -> None:
+        match event:
+            case ev.ReasoningDeltaEvent(text=text):
+                if self.show_reasoning:
+                    self._close_text()
+                    if not self._in_reasoning:
+                        self.console.print("[dim italic]thinking…[/]")
+                        self._in_reasoning = True
+                    self.console.print(f"[dim]{text}[/]", end="")
+
+            case ev.TextDeltaEvent(text=text):
+                self._close_reasoning()
+                self._in_text = True
+                self.console.print(text, end="", highlight=False)
+
+            case ev.ToolCallStartEvent(name=name):
+                self._close_all()
+                if not self.quiet:
+                    self.console.print(f"[cyan]▸ {name}[/]")
+
+            case ev.ToolResultEvent(name=name, result=result, duration_ms=duration):
+                if self.quiet:
+                    return
+                if result.is_error:
+                    self.console.print(f"  [red]✗[/] {_first_line(result.content)}")
+                else:
+                    summary = _first_line(result.display or result.content)
+                    self.console.print(f"  [green]✓[/] [dim]{summary} ({duration:.0f}ms)[/]")
+
+            case ev.CheckpointEvent(ref=ref, files_tracked=count):
+                if not self.quiet:
+                    self.console.print(f"[dim]  checkpoint {ref} ({count} files)[/]")
+
+            case ev.CompactionEvent(messages_before=before, messages_after=after):
+                self._close_all()
+                self.console.print(
+                    f"[yellow]compacted context: {before} → {after} messages[/]"
+                )
+
+            case ev.DoomLoopEvent(tool_name=name, repeat_count=count):
+                self._close_all()
+                self.console.print(
+                    f"[yellow]⚠ {name} repeated {count} times without progress[/]"
+                )
+
+            case ev.StatusEvent(text=text, level=level):
+                if not self.quiet:
+                    colour = {"warning": "yellow", "error": "red"}.get(level, "dim")
+                    self.console.print(f"[{colour}]{text}[/]")
+
+            case ev.TurnComplete() as complete:
+                self._close_all()
+                self._final_text = complete.text
+                if not self.quiet:
+                    self.console.print(_summary_line(complete), style="dim")
+
+            case ev.TurnCancelled(reason=reason):
+                self._close_all()
+                self.console.print(f"[yellow]cancelled: {reason}[/]")
+
+            case ev.ErrorEvent() as error:
+                self._close_all()
+                self.console.print(f"[red]error: {error.message}[/]")
+
+            case _:
+                pass
+
+    def _close_text(self) -> None:
+        if self._in_text:
+            self.console.print()
+            self._in_text = False
+
+    def _close_reasoning(self) -> None:
+        if self._in_reasoning:
+            self.console.print()
+            self._in_reasoning = False
+
+    def _close_all(self) -> None:
+        self._close_text()
+        self._close_reasoning()
+
+
+def _first_line(text: str, limit: int = 100) -> str:
+    line = text.strip().split("\n", 1)[0]
+    return line if len(line) <= limit else line[:limit] + "…"
+
+
+def _summary_line(complete: ev.TurnComplete) -> str:
+    parts = [f"{complete.iterations} step{'s' if complete.iterations != 1 else ''}"]
+    parts.append(f"{complete.duration_ms / 1000:.1f}s")
+    if complete.context_window:
+        marker = "" if complete.context_measured else "~"
+        pct = complete.context_used / complete.context_window * 100
+        parts.append(f"context {marker}{pct:.0f}%")
+    return "  " + " · ".join(parts)
+
+
+def make_confirm_handler(console: Console, assume_yes: bool = False):  # type: ignore[no-untyped-def]
+    """A real interactive permission prompt.
+
+    Its absence is what made the prior implementation's terminal tool unreachable, so
+    this is wired unconditionally by the CLI.
+    """
+
+    async def confirm(request: PermissionRequest) -> tuple[bool, bool]:
+        if assume_yes:
+            return True, True
+
+        console.print()
+        console.print(f"[yellow]Permission needed:[/] {request.describe()}")
+        if request.detail:
+            console.print(f"[dim]{request.detail}[/]")
+
+        answer = await _ask(console, "  allow? [y]es / [n]o / [a]lways this session: ")
+        answer = answer.strip().lower()
+
+        if answer.startswith("a"):
+            return True, True
+        return answer.startswith("y"), False
+
+    return confirm
+
+
+def make_escalation_handler(console: Console):  # type: ignore[no-untyped-def]
+    async def escalate(escalation: Escalation) -> EscalationChoice:
+        console.print()
+        console.print(f"[yellow]{escalation.summary}[/]")
+        answer = await _ask(console, "  [c]ontinue anyway / [a]bort: ")
+        return (
+            EscalationChoice.CONTINUE
+            if answer.strip().lower().startswith("c")
+            else EscalationChoice.ABORT
+        )
+
+    return escalate
+
+
+async def _ask(console: Console, prompt: str) -> str:
+    """Read a line without blocking the event loop.
+
+    input() would stall every other task in the process, including background
+    processes the agent has running.
+    """
+    if not sys.stdin.isatty():
+        return ""
+    console.print(prompt, end="")
+    return await asyncio.to_thread(sys.stdin.readline)
+
+
+def render_markdown(console: Console, text: str) -> None:
+    console.print(Markdown(text))
+
+
+def render_diff(console: Console, diff: str) -> None:
+    console.print(Syntax(diff, "diff", theme="ansi_dark", background_color="default"))
