@@ -64,7 +64,17 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
 ignore = [
     "E501",    # line length is handled by the formatter
     "B008",    # typer uses function calls in argument defaults by design
+    # Advises trio.Path/anyio.Path inside async functions. ramp is asyncio-only and
+    # the calls in question are local stat/resolve operations measured in microseconds;
+    # adding an async filesystem layer for them would be pure overhead.
+    "ASYNC240",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Test setup legitimately shells out synchronously (git init, spawning a victim
+# process for the SIGKILL durability test). The async-subprocess rules exist to keep
+# the event loop responsive in production code, which does not apply to fixtures.
+"tests/*" = ["ASYNC220", "ASYNC221"]
 
 [tool.mypy]
 python_version = "3.12"

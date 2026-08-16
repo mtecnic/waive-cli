@@ -1,0 +1,159 @@
+"""Git checkpoints before mutating work (plan, Phase 12).
+
+Taken before the first mutating tool call of a turn, so any turn can be undone
+wholesale. This is what makes a fuzzy edit tool acceptable to run at all: even a
+correctly-implemented fuzzy patcher applies a change the user did not review, and
+without a checkpoint an unwanted edit to an uncommitted file is unrecoverable.
+
+Implemented with a stash-like object write rather than a commit, so the user's branch,
+index and reflog are untouched. The checkpoint is a real tree object reachable by hash;
+restoring is a checkout of that tree.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+GIT_TIMEOUT = 30.0
+
+
+@dataclass(slots=True)
+class Checkpoint:
+    """A recoverable snapshot of the working tree."""
+
+    tree: str
+    files_tracked: int
+    label: str = ""
+
+    @property
+    def short(self) -> str:
+        return self.tree[:12]
+
+
+class CheckpointError(Exception):
+    """A checkpoint could not be taken or restored."""
+
+
+class GitCheckpointer:
+    """Takes and restores working-tree snapshots via git plumbing."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._is_repo: bool | None = None
+
+    async def available(self) -> bool:
+        """Whether checkpointing can work here. Cached after the first check."""
+        if self._is_repo is None:
+            result = await self._git("rev-parse", "--is-inside-work-tree")
+            self._is_repo = result is not None and result.strip() == "true"
+            if not self._is_repo:
+                log.info("checkpointing disabled: %s is not a git work tree", self.root)
+        return self._is_repo
+
+    async def take(self, label: str = "") -> Checkpoint | None:
+        """Snapshot the current working tree, including untracked files.
+
+        Uses a temporary index so the user's staged changes are not disturbed -- a
+        checkpoint must be invisible to the workflow it protects.
+        """
+        if not await self.available():
+            return None
+
+        index = self.root / ".git" / "ramp-checkpoint.index"
+        env = {"GIT_INDEX_FILE": str(index)}
+
+        # Seed the temp index from HEAD when there is one, so unchanged tracked files
+        # are recorded without re-hashing the whole tree. A repo with no commits yet
+        # simply has no HEAD, which _git reports as None.
+        await self._git("read-tree", "HEAD", env=env)
+
+        try:
+            added = await self._git("add", "-A", "--", ".", env=env)
+            if added is None:
+                return None
+            tree = await self._git("write-tree", env=env)
+            if tree is None:
+                return None
+
+            listing = await self._git("ls-tree", "-r", "--name-only", tree.strip())
+            count = len(listing.splitlines()) if listing else 0
+        finally:
+            with contextlib.suppress(OSError):
+                index.unlink(missing_ok=True)
+
+        checkpoint = Checkpoint(tree=tree.strip(), files_tracked=count, label=label)
+        log.info("checkpoint %s (%d files) %s", checkpoint.short, count, label)
+        return checkpoint
+
+    async def diff_since(self, checkpoint: Checkpoint) -> str:
+        """Diff of the working tree against a checkpoint."""
+        if not await self.available():
+            return ""
+        result = await self._git("diff", checkpoint.tree)
+        return result or ""
+
+    async def changed_files(self, checkpoint: Checkpoint) -> list[str]:
+        if not await self.available():
+            return []
+        result = await self._git("diff", "--name-only", checkpoint.tree)
+        return [line for line in (result or "").splitlines() if line]
+
+    async def restore(self, checkpoint: Checkpoint) -> list[str]:
+        """Restore the working tree to a checkpoint.
+
+        Returns the files that changed. Only files differing from the checkpoint are
+        touched, so unrelated edits made since are preserved where possible.
+        """
+        if not await self.available():
+            raise CheckpointError("not a git repository; nothing to restore")
+
+        changed = await self.changed_files(checkpoint)
+        if not changed:
+            return []
+
+        result = await self._git("checkout", checkpoint.tree, "--", *changed)
+        if result is None:
+            raise CheckpointError(f"could not restore checkpoint {checkpoint.short}")
+
+        log.info("restored %d file(s) from checkpoint %s", len(changed), checkpoint.short)
+        return changed
+
+    async def _git(self, *args: str, env: dict[str, str] | None = None) -> str | None:
+        import os
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "git",
+                "-C",
+                str(self.root),
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, **(env or {})},
+            )
+        except (OSError, FileNotFoundError) as exc:
+            log.debug("git unavailable: %s", exc)
+            return None
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=GIT_TIMEOUT
+            )
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            log.warning("git %s timed out", args[0])
+            return None
+
+        if process.returncode != 0:
+            log.debug("git %s failed: %s", args[0], stderr.decode("utf-8", "replace")[:200])
+            return None
+        return stdout.decode("utf-8", "replace")

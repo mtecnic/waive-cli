@@ -1,0 +1,145 @@
+"""System prompt assembly (ARCH.md §5).
+
+The prompt is built **once per conversation and then frozen**. That is the prompt-cache
+invariant: providers cache on a byte-identical prefix, and a system prompt that changes
+between turns invalidates the cache every time, which on a local 27B model is the
+difference between a fast first token and several seconds of re-prefill.
+
+The previous implementation of this project inverted this. It had a cache, but keyed it
+on the *user's current query*, so the prompt was rebuilt on every single turn -- the
+exact opposite of the stated design principle.
+
+Anything that legitimately changes per turn (the current task, tool results, elapsed
+state) belongs in messages, not here. Skills are the one judgement call: they are
+task-dependent, so they are selected from the *first* user message of a conversation
+and then held fixed, rather than re-selected per turn.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ramp.context import project, workspace
+from ramp.context.memory import MemoryStore
+from ramp.context.prompt import build_base_prompt, format_section
+from ramp.context.skills import SkillManager
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class PromptParts:
+    """The assembled pieces, kept separately so the UI can show what went in."""
+
+    base: str
+    memory: str = ""
+    project_instructions: str = ""
+    skills: str = ""
+    workspace_snapshot: str = ""
+    environment: str = ""
+
+    def render(self) -> str:
+        sections = [
+            self.base,
+            format_section("environment", self.environment),
+            format_section("workspace", self.workspace_snapshot),
+            format_section("project-instructions", self.project_instructions),
+            format_section("memory", self.memory),
+            format_section("skills", self.skills),
+        ]
+        return "\n\n".join(s for s in sections if s.strip())
+
+    def sizes(self) -> dict[str, int]:
+        return {
+            "base": len(self.base),
+            "memory": len(self.memory),
+            "project": len(self.project_instructions),
+            "skills": len(self.skills),
+            "workspace": len(self.workspace_snapshot),
+        }
+
+
+@dataclass
+class ContextBuilder:
+    """Assembles and then freezes one conversation's system prompt."""
+
+    workdir: Path
+    memory: MemoryStore | None = None
+    skills: SkillManager | None = None
+    include_planning: bool = True
+
+    _frozen: str | None = field(default=None, init=False, repr=False)
+    _parts: PromptParts | None = field(default=None, init=False, repr=False)
+
+    @property
+    def is_frozen(self) -> bool:
+        return self._frozen is not None
+
+    @property
+    def parts(self) -> PromptParts | None:
+        return self._parts
+
+    async def build(self, first_task: str = "") -> str:
+        """Return the system prompt, building it on first call and reusing it after.
+
+        ``first_task`` is only consulted the first time, to pick skills. Later calls
+        ignore it entirely -- that is what keeps the prompt byte-stable.
+        """
+        if self._frozen is not None:
+            return self._frozen
+
+        parts = PromptParts(base=build_base_prompt(include_planning=self.include_planning))
+        parts.environment = _environment_block(self.workdir)
+
+        snapshot = await workspace.snapshot(self.workdir)
+        parts.workspace_snapshot = snapshot.render()
+
+        instructions = project.load(self.workdir)
+        if not instructions.is_empty:
+            parts.project_instructions = instructions.render()
+
+        if self.memory is not None:
+            parts.memory = self.memory.render()
+
+        if self.skills is not None and first_task:
+            selected = self.skills.select(first_task)
+            if selected:
+                parts.skills = "\n\n".join(s.render() for s in selected)
+                log.info("loaded skills: %s", ", ".join(s.name for s in selected))
+
+        self._parts = parts
+        self._frozen = parts.render()
+        log.info("system prompt frozen (%d chars): %s", len(self._frozen), parts.sizes())
+        return self._frozen
+
+    def invalidate(self) -> None:
+        """Force a rebuild on the next call.
+
+        Only legitimate at an explicit boundary -- a new conversation, a profile
+        switch, or the user editing memory. Calling this mid-conversation defeats
+        prompt caching and is what the design exists to prevent.
+        """
+        self._frozen = None
+        self._parts = None
+
+
+def _environment_block(workdir: Path) -> str:
+    """Static facts about where the agent is running.
+
+    Deliberately excludes anything time-varying (no timestamp): including one would
+    change the prompt on every conversation and, worse, invites the model to reason
+    about elapsed time it cannot actually observe.
+    """
+    import platform
+    import sys
+
+    return "\n".join(
+        [
+            f"Platform: {platform.system()} {platform.release()}",
+            f"Python: {sys.version.split()[0]}",
+            "Shell: /bin/bash",
+            f"Workspace root: {workdir}",
+        ]
+    )
