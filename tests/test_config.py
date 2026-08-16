@@ -241,3 +241,35 @@ class TestPresets:
 
     def test_unknown_action_asks_rather_than_allows(self) -> None:
         assert preset_policy("auto", "launch_missiles") == "ask"
+
+
+class TestUnrelatedEnvVars:
+    """The environment is shared with everything else on the machine.
+
+    A typo in a config *file* should be loud, but an unrelated RAMP_-prefixed variable
+    exported by some other tool must not make ramp unstartable.
+    """
+
+    def test_an_unknown_env_var_is_ignored_not_fatal(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RAMP_DEBUG_TOOLS", "1")
+        monkeypatch.setenv("RAMP_SOMETHING_ELSE", "yes")
+
+        config = load_config(workdir=workspace)
+        assert config.agent.max_iterations == 50
+
+    def test_a_real_env_key_still_applies(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RAMP_UNRELATED", "x")
+        monkeypatch.setenv("RAMP_AGENT__MAX_ITERATIONS", "7")
+
+        assert load_config(workdir=workspace).agent.max_iterations == 7
+
+    def test_a_typo_in_a_config_file_is_still_loud(
+        self, isolated_home: Path, workspace: Path
+    ) -> None:
+        _write_yaml(global_config_path(isolated_home), {"agnet": {"max_iterations": 1}})
+        with pytest.raises(ConfigError):
+            load_config(workdir=workspace, home=isolated_home)

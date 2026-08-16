@@ -39,13 +39,31 @@ class ToolRegistry:
     """Holds tools, filters them per context, and executes them."""
 
     def __init__(self, config: ToolConfig | None = None, cache_path: Path | None = None) -> None:
-        self.config = config or ToolConfig()
         self._tools: dict[str, ToolBase[Any]] = {}
         self._cache_path = cache_path
+        self._config = ToolConfig()
+        self._gate = ServiceGate()
+        self._selection = resolve([], [])
+        self.config = config or ToolConfig()
+
+    @property
+    def config(self) -> ToolConfig:
+        return self._config
+
+    @config.setter
+    def config(self, value: ToolConfig) -> None:
+        """Reassigning config must recompute what it derives.
+
+        The composition root builds the process-wide registry first and applies the
+        loaded config afterwards. When this was a plain attribute, the derived pack
+        selection kept its construction-time value, so `--tools` was silently inert --
+        the config said one thing and the registry did another.
+        """
+        self._config = value
         self._gate = ServiceGate(
-            ttl=self.config.check_ttl_seconds, grace=self.config.check_grace_seconds
+            ttl=value.check_ttl_seconds, grace=value.check_grace_seconds
         )
-        self._selection = resolve(self.config.packs, self.config.disabled)
+        self._selection = resolve(value.packs, value.disabled)
 
     # --- registration --------------------------------------------------------------
 
@@ -164,7 +182,7 @@ class ToolRegistry:
         """
         visible: list[ToolBase[Any]] = []
         for tool in self.all_tools:
-            if not self._selection.allows(tool.toolset, tool.name):
+            if not self._selection.allows(tool.toolset, tool.name, tool.mutates):
                 continue
             probe = type(tool).service_probe()
             if probe is not None and not self._gate.check(tool.name, probe):

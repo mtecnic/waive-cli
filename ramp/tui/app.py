@@ -23,11 +23,14 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Footer, Header, Input, RichLog, Static
 
+from ramp.agent.loop import AgentLoop
 from ramp.cli.runtime import Runtime
+from ramp.context.references import expand
 from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
+from ramp.tui.commands import dispatch, parse
 
 
 @dataclass(slots=True)
@@ -41,6 +44,10 @@ class PendingAsk:
 class StatusBar(Static):
     """Model, context usage and turn state."""
 
+    # The last text rendered. Textual's Static does not expose its content back, and
+    # both the tests and /context need to read what the user is currently shown.
+    last_text: str = ""
+
     def show(
         self,
         model: str = "",
@@ -52,7 +59,8 @@ class StatusBar(Static):
             parts.append(model)
         if context:
             parts.append(f"ctx {context}")
-        self.update("  ·  ".join(parts))
+        self.last_text = "  ·  ".join(parts)
+        self.update(self.last_text)
 
 
 class RampApp(App[None]):
@@ -69,6 +77,7 @@ class RampApp(App[None]):
         Binding("ctrl+c", "cancel", "Cancel turn", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
         Binding("ctrl+l", "clear", "Clear", show=False),
+        Binding("ctrl+p", "toggle_plan", "Plan mode", priority=True),
     ]
 
     def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
@@ -76,6 +85,9 @@ class RampApp(App[None]):
         self.runtime = runtime
         self.model_ref = model_ref
         self.actor: SessionActor | None = None
+        self.loop: AgentLoop | None = None
+        self.session_id: str | None = None
+        self.last_context: str = ""
         self._pending_ask: PendingAsk | None = None
         self._busy = False
         self._text_buffer = ""
@@ -108,12 +120,16 @@ class RampApp(App[None]):
         self.runtime.set_confirm_handler(self._confirm)
         self.runtime.set_escalation_handler(self._escalate)
 
-        session, actor, _ = await self.runtime.start_session(model_ref=self.model_ref)
+        session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
         self.actor = actor
+        self.loop = loop
+        self.session_id = session.id
         self.sub_title = f"{self.runtime.workdir}  ·  {session.id[:8]}"
 
-        self.status.show(model=self.model_ref or self.runtime.config.model.default or "")
-        self.transcript.write("[dim]ramp ready. Ctrl+C cancels a turn, Ctrl+D quits.[/]")
+        self.refresh_status()
+        self.transcript.write(
+            "[dim]ramp ready. [bold]/help[/bold] for commands · ctrl+c cancels · ctrl+d quits[/]"
+        )
         self.query_one("#prompt", Input).focus()
 
         self.run_worker(self._consume_events(), name="events", exit_on_error=False)
@@ -139,13 +155,25 @@ class RampApp(App[None]):
                 ask.future.set_result(text)
             return
 
+        command = parse(text)
+        if command is not None:
+            self.transcript.write(f"\n[bold cyan]>[/] {text}")
+            await dispatch(self, *command)
+            return
+
         if self._busy:
             self.transcript.write("[yellow]still working — Ctrl+C to cancel first[/]")
             return
 
+        expansion = expand(text, self.runtime.workdir)
         self.transcript.write(f"\n[bold cyan]>[/] {text}")
+        if expansion.included:
+            self.transcript.write(f"[dim]  included: {', '.join(expansion.included)}[/]")
         if self.actor is not None:
-            await self.actor.prompt(text)
+            await self.actor.prompt(expansion.prompt)
+
+    async def action_toggle_plan(self) -> None:
+        await dispatch(self, "plan", "off" if self.runtime.plan_mode else "")
 
     async def action_cancel(self) -> None:
         if self.actor is not None and self._busy:
@@ -156,6 +184,29 @@ class RampApp(App[None]):
 
     def action_clear(self) -> None:
         self.transcript.clear()
+
+    # --- status ---------------------------------------------------------------------
+
+    def refresh_status(self) -> None:
+        """Redraw the status bar from current state, including the active modes."""
+        flags = []
+        if self.runtime.plan_mode:
+            flags.append("PLAN")
+        mode = self.runtime.permission.mode
+        if mode != "dev":
+            flags.append(mode.upper())
+
+        self.status.show(
+            model=self.model_ref or self.runtime.config.model.default or "",
+            context=self.last_context,
+            state=("working" if self._busy else "ready") + (
+                "  " + " ".join(f"[reverse] {f} [/]" for f in flags) if flags else ""
+            ),
+        )
+
+    def current_context(self):  # type: ignore[no-untyped-def]
+        """The ToolContext as it would be built right now, for /tools."""
+        return self.runtime.tool_context(self.session_id or "preview")
 
     # --- prompting ------------------------------------------------------------------
 
@@ -197,9 +248,11 @@ class RampApp(App[None]):
         log = self.transcript
 
         match event:
-            case ev.TurnStart(iteration=iteration, model=model):
+            case ev.TurnStart(iteration=iteration):
                 self._busy = True
-                self.status.show(model=model, state=f"working (step {iteration})")
+                self.refresh_status()
+                if iteration > 1:
+                    self.status.show(state=f"working (step {iteration})")
 
             case ev.ReasoningDeltaEvent():
                 if self.runtime.config.tui.show_reasoning:
@@ -239,23 +292,20 @@ class RampApp(App[None]):
             case ev.TurnComplete() as complete:
                 self._flush_text()
                 self._busy = False
-                self.status.show(
-                    model=self.model_ref or "",
-                    context=_context_text(complete),
-                    state="ready",
-                )
+                self.last_context = _context_text(complete)
+                self.refresh_status()
                 log.write("")
 
             case ev.TurnCancelled(reason=reason):
                 self._flush_text()
                 self._busy = False
-                self.status.show(state="cancelled")
+                self.refresh_status()
                 log.write(f"[yellow]{reason}[/]")
 
             case ev.ErrorEvent() as error:
                 self._flush_text()
                 self._busy = False
-                self.status.show(state="error")
+                self.refresh_status()
                 log.write(f"[red]error:[/] {error.message}")
 
             case _:

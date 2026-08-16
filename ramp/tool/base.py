@@ -97,6 +97,7 @@ class ToolContext:
     # anything even if it decides to ignore the instruction not to.
     read_only: bool = False
     hooks: Any = None
+    delegator: Any = None
     env: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = 8192
     max_output_bytes: int = 1024 * 1024
