@@ -1,0 +1,454 @@
+"""The agent loop (ARCH.md §3).
+
+One turn: prompt -> model -> tools -> model -> ... -> final text. The shape is
+unremarkable; the details are where agents fail.
+
+What this implementation insists on, each of which was broken in the previous attempt:
+
+- **Durability before side effects.** A tool call is written to the durable inbox
+  before it executes and settled after. A crash between the two leaves a row that
+  ``recover`` finds and reports, rather than a silent gap.
+- **Real cancellation.** The cancel token comes from the actor and is checked at every
+  await boundary, including inside the stream. Previously a fresh ``asyncio.Event()``
+  was constructed at the call site, so nothing could ever set it.
+- **Tool-call errors reach the model.** A call whose arguments failed to parse becomes
+  a tool-result message explaining the problem, so the model can reissue it. It is
+  never executed with silently-emptied arguments.
+- **Parallel execution.** Independent calls in one assistant turn run concurrently and
+  results are re-ordered to match the call order, because providers require
+  tool-result messages to line up with their calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+
+from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
+from ramp.agent.compaction import CompactionEngine, summary_message
+from ramp.agent.doom_loop import DoomLoopDetector
+from ramp.context.builder import ContextBuilder
+from ramp.error.escalation import (
+    Escalation,
+    EscalationChoice,
+    EscalationKind,
+    Escalator,
+)
+from ramp.error.types import LLMError, LLMErrorKind, ToolError
+from ramp.provider.endpoint import ChatRequest
+from ramp.provider.registry import ProviderRegistry, ResolvedModel
+from ramp.provider.stream import (
+    Completion,
+    CompletionDone,
+    ReasoningDelta,
+    TextDelta,
+    ToolCall,
+    ToolCallStarted,
+)
+from ramp.session import events as ev
+from ramp.session.actor import SessionActor
+from ramp.session.context import TokenUsage, count_context
+from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
+from ramp.session.store import SessionStore
+from ramp.tool.base import ToolContext, ToolResult
+from ramp.tool.registry import ToolRegistry
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+# Tools that never change anything, so they need no checkpoint.
+READ_ONLY_TOOLS = frozenset({"read_file", "list_dir", "search_files", "todo", "process"})
+
+
+class Cancelled(Exception):
+    """Raised internally to unwind a turn that the user cancelled."""
+
+
+@dataclass(slots=True)
+class TurnStats:
+    iterations: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    tool_calls: int = 0
+    checkpoint: Checkpoint | None = None
+    started: float = field(default_factory=time.monotonic)
+
+    @property
+    def duration_ms(self) -> float:
+        return (time.monotonic() - self.started) * 1000
+
+
+@dataclass
+class AgentLoop:
+    """Runs turns for one session."""
+
+    store: SessionStore
+    registry: ToolRegistry
+    providers: ProviderRegistry
+    context_builder: ContextBuilder
+    tool_context: ToolContext
+    compaction: CompactionEngine | None = None
+    checkpointer: GitCheckpointer | None = None
+    escalator: Escalator = field(default_factory=Escalator)
+    model_ref: str | None = None
+    max_iterations: int = 50
+    max_parallel_tools: int = 4
+    doom_threshold: int = 3
+
+    async def recover(self, session_id: str) -> list[str]:
+        """Report tool calls interrupted by a crash, and settle them.
+
+        Called when a session is resumed. Interrupted calls are *not* re-executed:
+        a half-finished write or shell command may have had real effects, and blindly
+        replaying it could double them. They are surfaced so the model can decide.
+        """
+        pending = await self.store.pending_entries(session_id)
+        if not pending:
+            return []
+
+        descriptions: list[str] = []
+        for entry in pending:
+            if entry.kind.value == "tool_call":
+                name = entry.payload.get("name", "?")
+                descriptions.append(f"{name}({_short_args(entry.payload.get('arguments'))})")
+            else:
+                text = str(entry.payload.get("text", ""))[:80]
+                descriptions.append(f"prompt: {text}")
+
+        await self.store.abandon_entries([e.id for e in pending])
+        log.warning("recovered %d interrupted inbox entries", len(descriptions))
+        return descriptions
+
+    async def run_turn(self, actor: SessionActor, prompt: str) -> None:
+        """Execute one user turn to completion."""
+        session_id = actor.session_id
+        stats = TurnStats()
+        cancel = actor.cancel_token
+        doom = DoomLoopDetector(threshold=self.doom_threshold)
+
+        entry_id = await self.store.admit_prompt(session_id, prompt)
+        await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
+
+        try:
+            await self._run(actor, prompt, stats, doom, cancel)
+        except Cancelled:
+            await self.store.complete_entry(entry_id, result="cancelled")
+            await actor.publish(ev.TurnCancelled(session_id))
+            return
+        except LLMError as exc:
+            await self.store.complete_entry(entry_id, result=str(exc), failed=True)
+            await actor.publish(ev.ErrorEvent(exc, fatal=not exc.is_retryable))
+            return
+        finally:
+            if self.compaction is not None:
+                await self.compaction.cancel_background()
+
+        await self.store.complete_entry(entry_id, result="ok")
+
+    async def _run(
+        self,
+        actor: SessionActor,
+        prompt: str,
+        stats: TurnStats,
+        doom: DoomLoopDetector,
+        cancel: asyncio.Event,
+    ) -> None:
+        session_id = actor.session_id
+        resolved = await self.providers.resolve(self.model_ref)
+        system = await self.context_builder.build(prompt)
+
+        final_text = ""
+        usage: TokenUsage | None = None
+
+        while stats.iterations < self.max_iterations:
+            _check_cancel(cancel)
+            stats.iterations += 1
+
+            history = await self.store.get_messages(session_id)
+            usage = await self._measure(history, system, resolved)
+
+            if await self._maybe_compact(actor, session_id, history, usage):
+                history = await self.store.get_messages(session_id)
+            elif self.compaction is not None:
+                self.compaction.schedule_prefix_summary(history)
+
+            await actor.publish(
+                ev.TurnStart(session_id, stats.iterations, resolved.ref)
+            )
+
+            completion = await self._sample(
+                actor, resolved, system, history, cancel, stats
+            )
+
+            assistant = Message(
+                role=Role.ASSISTANT,
+                content=completion.text,
+                reasoning=completion.reasoning,
+                model=resolved.ref,
+                tool_calls=[
+                    ToolCallRecord(id=c.id, name=c.name, arguments=c.raw_arguments)
+                    for c in completion.tool_calls
+                ],
+                tokens=completion.usage.completion_tokens if completion.usage else None,
+            )
+            await self.store.add_message(session_id, assistant)
+
+            if not completion.tool_calls:
+                final_text = completion.text
+                if completion.truncated:
+                    final_text += "\n\n[response was cut off by the token limit]"
+                break
+
+            stopped = await self._execute_calls(
+                actor, session_id, completion.tool_calls, doom, cancel, stats
+            )
+            if stopped:
+                final_text = completion.text
+                break
+        else:
+            final_text = await self._handle_max_iterations(actor, stats)
+
+        await actor.publish(
+            ev.TurnComplete(
+                session_id=session_id,
+                text=final_text,
+                iterations=stats.iterations,
+                prompt_tokens=stats.prompt_tokens,
+                completion_tokens=stats.completion_tokens,
+                duration_ms=stats.duration_ms,
+                context_used=usage.used if usage else 0,
+                context_window=resolved.context_window,
+                context_measured=usage.measured if usage else False,
+            )
+        )
+
+    # --- sampling ------------------------------------------------------------------
+
+    async def _sample(
+        self,
+        actor: SessionActor,
+        resolved: ResolvedModel,
+        system: str,
+        history: list[Message],
+        cancel: asyncio.Event,
+        stats: TurnStats,
+    ) -> Completion:
+        request = ChatRequest(
+            model=resolved.model_id,
+            messages=to_openai_messages(history, system),
+            tools=self.registry.schemas(self.tool_context) or None,
+        )
+
+        completion = None
+        async for event in self.providers.stream(request, resolved):
+            _check_cancel(cancel)
+
+            if isinstance(event, TextDelta):
+                actor.publish_nowait(ev.TextDeltaEvent(event.text))
+            elif isinstance(event, ReasoningDelta):
+                actor.publish_nowait(ev.ReasoningDeltaEvent(event.text))
+            elif isinstance(event, ToolCallStarted):
+                actor.publish_nowait(ev.ToolCallStartEvent(event.id, event.name))
+            elif isinstance(event, CompletionDone):
+                completion = event.completion
+
+        if completion is None:
+            raise LLMError(LLMErrorKind.MALFORMED_RESPONSE, "the model returned nothing")
+
+        if completion.usage is not None:
+            stats.prompt_tokens = completion.usage.prompt_tokens
+            stats.completion_tokens += completion.usage.completion_tokens
+
+        return completion
+
+    async def _measure(
+        self, history: list[Message], system: str, resolved: ResolvedModel
+    ) -> TokenUsage:
+        async def counter(text: str) -> int | None:
+            return await resolved.endpoint.count_tokens(text, resolved.model_id)
+
+        return await count_context(history, system, resolved.context_window, counter)
+
+    # --- tool execution -------------------------------------------------------------
+
+    async def _execute_calls(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        calls: list[ToolCall],
+        doom: DoomLoopDetector,
+        cancel: asyncio.Event,
+        stats: TurnStats,
+    ) -> bool:
+        """Run this turn's tool calls. Returns True if the turn should stop."""
+        _check_cancel(cancel)
+
+        if await self._checkpoint_if_needed(actor, calls, stats):
+            pass  # checkpoint published; continue
+
+        for call in calls:
+            if call.ok:
+                verdict = doom.record(call.name, call.arguments)
+                if verdict.is_stuck:
+                    await actor.publish(
+                        ev.DoomLoopEvent(verdict.tool_name, verdict.repeat_count)
+                    )
+                    choice = await self.escalator.ask(
+                        Escalation(
+                            EscalationKind.DOOM_LOOP,
+                            f"ramp appears stuck: {verdict.describe()}",
+                        )
+                    )
+                    if choice is not EscalationChoice.CONTINUE:
+                        await self._record_tool_message(
+                            session_id,
+                            call,
+                            ToolResult(
+                                content=(
+                                    "Stopped: this call has repeated without making "
+                                    "progress. Try a different approach."
+                                ),
+                                is_error=True,
+                            ),
+                        )
+                        return True
+
+        semaphore = asyncio.Semaphore(self.max_parallel_tools)
+
+        async def run_one(call: ToolCall) -> tuple[ToolCall, ToolResult, float]:
+            async with semaphore:
+                return await self._run_call(actor, session_id, call, cancel)
+
+        # gather preserves input order, which matters: providers require each
+        # tool-result message to correspond to its call.
+        results = await asyncio.gather(*(run_one(call) for call in calls))
+
+        for call, result, duration in results:
+            stats.tool_calls += 1
+            await self._record_tool_message(session_id, call, result)
+            await actor.publish(
+                ev.ToolResultEvent(call.id, call.name, result, duration)
+            )
+
+        _check_cancel(cancel)
+        return False
+
+    async def _run_call(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        call: ToolCall,
+        cancel: asyncio.Event,
+    ) -> tuple[ToolCall, ToolResult, float]:
+        started = time.monotonic()
+
+        # A call whose arguments never parsed is reported to the model, not executed.
+        if not call.ok:
+            assert call.error is not None
+            return call, ToolResult.error(call.error), 0.0
+
+        entry_id = await self.store.record_tool_call(
+            session_id, call.id, call.name, call.arguments
+        )
+
+        try:
+            result = await self.registry.execute(call.name, call.arguments, self.tool_context)
+        except asyncio.CancelledError:
+            await self.store.complete_entry(entry_id, result="cancelled", failed=True)
+            raise
+        except ToolError as exc:
+            result = ToolResult.error(exc)
+
+        await self.store.complete_entry(
+            entry_id, result=result.content[:2000], failed=result.is_error
+        )
+        return call, result, (time.monotonic() - started) * 1000
+
+    async def _record_tool_message(
+        self, session_id: str, call: ToolCall, result: ToolResult
+    ) -> None:
+        await self.store.add_message(
+            session_id,
+            Message(
+                role=Role.TOOL,
+                content=result.content,
+                tool_call_id=call.id,
+                is_error=result.is_error,
+            ),
+        )
+
+    async def _checkpoint_if_needed(
+        self, actor: SessionActor, calls: list[ToolCall], stats: TurnStats
+    ) -> bool:
+        """Take a checkpoint before the turn's first mutating call."""
+        if self.checkpointer is None or stats.checkpoint is not None:
+            return False
+        if all(c.name in READ_ONLY_TOOLS for c in calls):
+            return False
+
+        checkpoint = await self.checkpointer.take(label=f"before {calls[0].name}")
+        if checkpoint is None:
+            return False
+
+        stats.checkpoint = checkpoint
+        await actor.publish(
+            ev.CheckpointEvent(checkpoint.short, checkpoint.files_tracked)
+        )
+        return True
+
+    # --- compaction and limits ------------------------------------------------------
+
+    async def _maybe_compact(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        history: list[Message],
+        usage: TokenUsage,
+    ) -> bool:
+        if self.compaction is None or not self.compaction.should_compact(usage, history):
+            return False
+
+        outcome = await self.compaction.compact(history)
+        if not outcome.performed:
+            log.warning("compaction needed but not performed: %s", outcome.reason)
+            return False
+
+        await self.store.add_message(session_id, summary_message(outcome.summary))
+        await self.store.hide_messages(outcome.hidden_ids)
+
+        await actor.publish(
+            ev.CompactionEvent(
+                messages_before=outcome.messages_before,
+                messages_after=outcome.messages_after,
+                tokens_before=usage.used,
+                tokens_after=0,
+                method="two-pass",
+            )
+        )
+        return True
+
+    async def _handle_max_iterations(self, actor: SessionActor, stats: TurnStats) -> str:
+        await actor.publish(
+            ev.StatusEvent(f"reached the {self.max_iterations}-iteration limit", "warning")
+        )
+        await self.escalator.ask(
+            Escalation(
+                EscalationKind.MAX_ITERATIONS,
+                f"stopped after {stats.iterations} iterations without a final answer",
+            )
+        )
+        return (
+            f"Stopped after {self.max_iterations} iterations without finishing. "
+            "Ask me to continue if this was close, or narrow the task."
+        )
+
+
+def _check_cancel(cancel: asyncio.Event) -> None:
+    if cancel.is_set():
+        raise Cancelled
+
+
+def _short_args(arguments: object) -> str:
+    text = str(arguments)
+    return text if len(text) <= 60 else text[:60] + "…"

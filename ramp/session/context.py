@@ -12,9 +12,8 @@ of implying precision it does not have.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from ramp.session.message import Message
 
@@ -115,20 +114,3 @@ def _render_for_counting(messages: list[Message], system: str) -> str:
             continue
         chunks.append(f"{message.role.value}: {message_text(message)}")
     return "\n\n".join(chunks)
-
-
-def usage_from_completion_tokens(
-    prompt_tokens: int, window: int
-) -> TokenUsage:
-    """Build usage from a provider's reported prompt_tokens.
-
-    This is the most accurate source available -- it is what the server actually
-    tokenized -- so the loop prefers it once a turn has completed.
-    """
-    return TokenUsage(used=prompt_tokens, window=window, measured=True)
-
-
-def tool_result_size(payload: Any) -> int:
-    """Approximate tokens a tool result will occupy once serialized."""
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    return estimate_tokens(text)
