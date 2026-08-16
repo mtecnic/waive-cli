@@ -36,6 +36,7 @@ from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
+from ramp.tui import modes
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.input import PromptInput
 from ramp.tui.widgets import AssistantMessage, Notice, Thinking, ToolOutput, UserMessage
@@ -77,7 +78,7 @@ class StatusBar(Static):
             right.append(f"[dim]{model.rsplit('/', 1)[-1]}[/]")
         if context:
             right.append(f"[dim]ctx {context}[/]")
-        right.extend(f"[reverse] {mode} [/]" for mode in modes or [])
+        right.extend(modes or [])
 
         self.last_text = "  ·  ".join(left) + ("   " + "  ".join(right) if right else "")
         self.update(self.last_text)
@@ -149,6 +150,7 @@ class RampApp(App[None]):
         Binding("ctrl+c", "cancel", "Cancel", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
         Binding("ctrl+l", "clear", "Clear"),
+        Binding("shift+tab", "cycle_mode", "Mode", priority=True),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
         Binding("ctrl+u", "undo", "Undo", priority=True),
         Binding("ctrl+r", "show_diff", "Diff", priority=True),
@@ -220,7 +222,11 @@ class RampApp(App[None]):
 
         self.refresh_status()
         await self.write(
-            "ready — /help for commands · ctrl+p plan · ctrl+u undo", "success"
+            "ready — /help for commands · shift+tab changes mode · ctrl+u undo",
+            "success",
+        )
+        await self.write(
+            f"{modes.spec_for(self.mode).badge}  {modes.spec_for(self.mode).summary}"
         )
         self.prompt.focus()
         self.consume_events()
@@ -295,8 +301,28 @@ class RampApp(App[None]):
     async def action_clear(self) -> None:
         await self.transcript.remove_children()
 
+    async def action_cycle_mode(self) -> None:
+        """shift+tab moves one step round the dial, toward more autonomy."""
+        await self.set_mode(modes.cycle(self.mode))
+
     async def action_toggle_plan(self) -> None:
-        await dispatch(self, "plan", "off" if self.runtime.plan_mode else "")
+        await self.set_mode(
+            modes.Mode.NORMAL if self.mode is modes.Mode.PLAN else modes.Mode.PLAN
+        )
+
+    @property
+    def mode(self) -> modes.Mode:
+        """The single dial, read back off the two underlying switches."""
+        return modes.current(self.runtime.permission.mode, self.runtime.plan_mode)
+
+    async def set_mode(self, mode: modes.Mode, *, announce: bool = True) -> None:
+        spec = modes.spec_for(mode)
+        self.runtime.permission.mode = spec.permission  # type: ignore[assignment]
+        self.runtime.plan_mode = spec.plan
+
+        if announce:
+            await self.write(f"{spec.badge}  {spec.summary}")
+        self.refresh_status()
 
     async def action_undo(self) -> None:
         await dispatch(self, "undo", "")
@@ -335,13 +361,10 @@ class RampApp(App[None]):
     # --- status ---------------------------------------------------------------------
 
     def refresh_status(self) -> None:
-        modes = []
-        if self.runtime.plan_mode:
-            modes.append("PLAN")
-        if self.runtime.permission.mode != "dev":
-            modes.append(self.runtime.permission.mode.upper())
+        spec = modes.spec_for(self.mode)
+        badges = [f"[{spec.colour}][reverse] {spec.label} [/][/]"]
         if self.runtime.config.tool.packs:
-            modes.append("+".join(self.runtime.config.tool.packs).upper())
+            badges.append(f"[reverse] {'+'.join(self.runtime.config.tool.packs).upper()} [/]")
 
         elapsed = (
             f"{time.monotonic() - self._turn_started:.0f}s"
@@ -353,7 +376,7 @@ class RampApp(App[None]):
             state="working" if self._busy else "ready",
             model=self.model_ref or self.runtime.config.model.default or "",
             context=self.last_context,
-            modes=modes,
+            modes=badges,
             elapsed=elapsed,
             tokens=self._tokens,
         )

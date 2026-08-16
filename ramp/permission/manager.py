@@ -72,6 +72,17 @@ class PermissionScope:
         self._granted.clear()
         self._denied.clear()
 
+    def granted(self) -> list[tuple[str, str | None]]:
+        """What has been approved for the rest of this session.
+
+        A standing grant the user cannot see or revoke is a permission system that
+        only appears to be one.
+        """
+        return sorted(self._granted, key=lambda pair: (pair[0], pair[1] or ""))
+
+    def denied(self) -> list[tuple[str, str | None]]:
+        return sorted(self._denied, key=lambda pair: (pair[0], pair[1] or ""))
+
 
 # Returns (allowed, remember_for_session).
 ConfirmHandler = Callable[[PermissionRequest], Awaitable[tuple[bool, bool]]]

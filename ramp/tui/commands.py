@@ -105,19 +105,21 @@ async def _plan(app: RampApp, rest: str) -> None:
 
 
 async def _mode(app: RampApp, rest: str) -> None:
-    valid = ("safe", "dev", "auto")
-    if rest not in valid:
-        await app.write(
-            f"  current: [bold]{app.runtime.permission.mode}[/]  "
-            f"[dim]/mode {' | '.join(valid)}[/]"
-        )
-        await app.write("  [dim]safe: confirm every change · dev: confirm shell · "
-                             "auto: never ask[/]")
+    from ramp.tui import modes
+
+    wanted = modes.resolve(rest) if rest else None
+    if wanted is None:
+        current = modes.spec_for(app.mode)
+        lines = [f"  current: {current.badge}", ""]
+        lines.extend(f"  {line}" for line in modes.describe_all())
+        lines.append("")
+        lines.append("  [dim]shift+tab cycles · /mode <name> sets directly[/]")
+        if rest:
+            lines.insert(0, f"  [yellow]unknown mode {rest!r}[/]")
+        await app.write("\n".join(lines))
         return
 
-    app.runtime.permission.mode = rest  # type: ignore[assignment]
-    await app.write(f"[green]permission mode: {rest}[/]")
-    app.refresh_status()
+    await app.set_mode(wanted)
 
 
 async def _undo(app: RampApp, rest: str) -> None:
@@ -385,12 +387,57 @@ def _parse_goal_args(rest: str) -> tuple[str, int, str | None]:
     return " ".join(words), turns, until
 
 
+async def _approve(app: RampApp, rest: str) -> None:
+    """Show, add or clear the standing approvals for this session."""
+    scope = app.runtime.permission.scope
+    argument = rest.strip()
+
+    if argument in ("clear", "reset", "--clear"):
+        scope.clear()
+        await app.write("[green]cleared every standing approval[/]")
+        return
+
+    if argument:
+        app.runtime.permission.grant_for_session(argument)
+        await app.write(
+            f"[green]{argument} is approved for the rest of this session[/]"
+        )
+        return
+
+    granted = scope.granted()
+    denied = scope.denied()
+    if not granted and not denied:
+        await app.write(
+            "[dim]nothing standing — answer 'a' at a prompt, or /approve <action>[/]"
+        )
+        return
+
+    lines = []
+    for action, resource in granted:
+        lines.append(f"  [green]✓[/] {action}" + (f" {resource}" if resource else ""))
+    for action, resource in denied:
+        lines.append(f"  [red]✗[/] {action}" + (f" {resource}" if resource else ""))
+    lines.append("  [dim]/approve clear to drop them[/]")
+    await app.write("\n".join(lines))
+
+
 COMMANDS = Registry()
 for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
     Command("model", "List models, or switch", _model, usage="/model [ref]"),
     Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off]"),
-    Command("mode", "Permission mode: safe | dev | auto", _mode, usage="/mode [name]"),
+    Command(
+        "mode",
+        "How much ramp may do without asking (shift+tab cycles)",
+        _mode,
+        usage="/mode [name]",
+    ),
+    Command(
+        "approve",
+        "Standing approvals for this session",
+        _approve,
+        usage="/approve [action|clear]",
+    ),
     Command("undo", "Revert to the last checkpoint", _undo, usage="/undo [yes]"),
     Command("diff", "Changes since the last checkpoint", _diff),
     Command("memory", "Show, add or forget facts", _memory, usage="/memory [add|forget]"),
