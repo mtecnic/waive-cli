@@ -1,0 +1,194 @@
+"""Terminal execution tests.
+
+``test_timed_out_command_does_not_kill_the_agent`` is the important one. The prior
+implementation spawned without ``start_new_session=True`` and then killed the process
+group on timeout -- which was the agent's own group, so every timed-out command took
+the whole process down.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+
+from ramp.terminal import TerminalSession, run_command
+from ramp.terminal.background import ProcessState
+from ramp.terminal.env import ShellState, is_secret
+
+
+class TestForeground:
+    async def test_runs_and_captures_stdout(self, workspace: Path) -> None:
+        result = await run_command("echo hello", workspace)
+        assert result.ok
+        assert result.stdout.strip() == "hello"
+        assert result.exit_code == 0
+
+    async def test_non_zero_exit_is_reported_not_raised(self, workspace: Path) -> None:
+        result = await run_command("exit 3", workspace)
+        assert not result.ok
+        assert result.exit_code == 3
+        assert "Exit code: 3" in result.render()
+
+    async def test_stderr_is_captured_and_labelled(self, workspace: Path) -> None:
+        result = await run_command("echo oops >&2", workspace)
+        assert "oops" in result.stderr
+        assert "[stderr]" in result.render()
+
+    async def test_runs_in_the_workspace(self, workspace: Path) -> None:
+        (workspace / "marker.txt").write_text("x", encoding="utf-8")
+        result = await run_command("ls", workspace)
+        assert "marker.txt" in result.stdout
+
+    async def test_timed_out_command_does_not_kill_the_agent(self, workspace: Path) -> None:
+        """The regression guard for the prior implementation's self-SIGTERM."""
+        our_pid = os.getpid()
+
+        result = await run_command("sleep 30", workspace, timeout=1.0)
+
+        assert result.timed_out
+        assert not result.ok
+        assert "timed out" in result.render()
+        # If the agent's own group had been signalled, this process would be gone.
+        assert os.getpid() == our_pid
+        assert os.kill(our_pid, 0) is None, "the agent must still be alive"
+
+    async def test_timeout_kills_the_whole_process_tree(self, workspace: Path) -> None:
+        marker = workspace / "child_alive.txt"
+        command = f"(while true; do echo x >> {marker}; sleep 0.1; done) & wait"
+
+        await run_command(command, workspace, timeout=1.0)
+        await asyncio.sleep(0.5)
+
+        size_after_kill = marker.stat().st_size if marker.exists() else 0
+        await asyncio.sleep(0.5)
+        size_later = marker.stat().st_size if marker.exists() else 0
+
+        assert size_later == size_after_kill, "the background child should be dead too"
+
+    async def test_output_is_bounded(self, workspace: Path) -> None:
+        result = await run_command("yes hello | head -c 200000", workspace, max_output=1000)
+        assert len(result.stdout) <= 1000
+        assert result.truncated
+
+    async def test_large_output_is_summarised_for_the_model(self, workspace: Path) -> None:
+        result = await run_command("seq 1 20000", workspace)
+        rendered = result.render(max_chars=500)
+        assert "omitted" in rendered
+        assert len(rendered) < 2000
+
+
+class TestShellStatePersistence:
+    async def test_cd_persists_between_commands(self, workspace: Path) -> None:
+        (workspace / "sub").mkdir()
+        state = ShellState()
+
+        await run_command("cd sub", workspace, state=state)
+        result = await run_command("pwd", workspace, state=state)
+
+        assert result.stdout.strip().endswith("sub")
+
+    async def test_exported_variable_persists(self, workspace: Path) -> None:
+        state = ShellState()
+        await run_command("export RAMP_TEST_VALUE=persisted", workspace, state=state)
+        result = await run_command("echo $RAMP_TEST_VALUE", workspace, state=state)
+        assert result.stdout.strip() == "persisted"
+
+    async def test_secrets_are_not_carried_forward(self, workspace: Path) -> None:
+        """Captured state reaches the transcript, so credentials must be filtered."""
+        state = ShellState()
+        await run_command("export MY_API_KEY=supersecret", workspace, state=state)
+
+        assert "MY_API_KEY" not in state.variables
+        assert not any("supersecret" in v for v in state.variables.values())
+
+    @pytest.mark.parametrize(
+        "name",
+        ["API_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "AWS_SECRET_ACCESS_KEY", "auth_token"],
+    )
+    def test_secret_name_detection(self, name: str) -> None:
+        assert is_secret(name)
+
+    @pytest.mark.parametrize("name", ["PATH", "HOME", "EDITOR", "VIRTUAL_ENV"])
+    def test_ordinary_names_are_not_secrets(self, name: str) -> None:
+        assert not is_secret(name)
+
+    async def test_process_specific_variables_are_not_replayed(self, workspace: Path) -> None:
+        state = ShellState()
+        await run_command("true", workspace, state=state)
+        assert "SHLVL" not in state.variables
+        assert "PWD" not in state.variables
+
+    async def test_capturing_state_does_not_change_the_exit_code(self, workspace: Path) -> None:
+        state = ShellState()
+        result = await run_command("exit 7", workspace, state=state)
+        assert result.exit_code == 7
+
+
+@pytest.fixture
+async def session(tmp_path: Path):  # type: ignore[no-untyped-def]
+    """A terminal session that always tears its processes down."""
+    s = TerminalSession.create(tmp_path / "logs")
+    yield s
+    await s.shutdown()
+
+
+class TestBackgroundProcesses:
+    async def test_spawn_poll_and_kill(self, workspace: Path, session: TerminalSession) -> None:
+
+        process = await session.manager.spawn("sleep 30", workspace)
+        assert process.poll() is ProcessState.RUNNING
+
+        await process.kill()
+        assert process.poll() in (ProcessState.KILLED, ProcessState.EXITED)
+
+    async def test_output_goes_to_the_log(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("echo background-output", workspace)
+
+        await process.wait(timeout=5.0)
+        assert "background-output" in process.read_log()
+
+    async def test_log_tail_is_bounded(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("seq 1 500", workspace)
+        await process.wait(timeout=5.0)
+
+        tail = process.read_log(lines=10)
+        assert "showing last 10 of 500" in tail
+
+    async def test_stdin_can_be_written(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("cat", workspace)
+
+        await process.write("echoed line")
+        await process.close_stdin()
+        await process.wait(timeout=5.0)
+
+        assert "echoed line" in process.read_log()
+
+    async def test_exit_is_detected(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("exit 4", workspace)
+
+        await process.wait(timeout=5.0)
+        assert process.poll() is ProcessState.EXITED
+        assert process.exit_code == 4
+
+    async def test_shutdown_kills_everything(self, workspace: Path, session: TerminalSession) -> None:
+        a = await session.manager.spawn("sleep 30", workspace)
+        b = await session.manager.spawn("sleep 30", workspace)
+
+        await session.shutdown()
+
+        assert a.poll() is not ProcessState.RUNNING
+        assert b.poll() is not ProcessState.RUNNING
+
+    async def test_writing_to_a_dead_process_is_a_clean_error(
+        self, workspace: Path, session: TerminalSession
+    ) -> None:
+        from ramp.error.types import ToolError
+
+        process = await session.manager.spawn("true", workspace)
+        await process.wait(timeout=5.0)
+
+        with pytest.raises(ToolError, match="not accepting input"):
+            await process.write("hello")
