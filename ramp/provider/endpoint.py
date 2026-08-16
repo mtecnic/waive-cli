@@ -1,0 +1,348 @@
+"""HTTP transport for an OpenAI-compatible endpoint.
+
+Everything local speaks this protocol -- Ollama, llama.cpp, vLLM, LM Studio -- and so
+do the hosted providers worth targeting. Protocol and framing are therefore fixed, and
+"adding a provider" collapses to a URL plus an optional key (ARCH.md §1).
+
+This module owns the bytes; ``stream.py`` owns their meaning. Keeping them separate is
+what makes the parser testable against recorded traffic.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from ramp.error.classifier import classify_exception, classify_status
+from ramp.error.types import LLMError, LLMErrorKind
+from ramp.provider.stream import Completion, CompletionDone, StreamEvent, parse_sse
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+# vLLM and llama.cpp both expose these; Ollama exposes only the OpenAI subset.
+TOKENIZE_PATH = "/tokenize"
+MODELS_PATH = "/v1/models"
+OLLAMA_TAGS_PATH = "/api/tags"
+CHAT_PATH = "/v1/chat/completions"
+
+
+@dataclass(slots=True)
+class ModelInfo:
+    """One model offered by an endpoint."""
+
+    id: str
+    context_window: int | None = None
+    size: int | None = None
+    digest: str | None = None
+    owned_by: str | None = None
+
+    @property
+    def short_name(self) -> str:
+        """Last path segment -- real vLLM ids are filesystem paths."""
+        return self.id.rsplit("/", 1)[-1]
+
+
+@dataclass(slots=True)
+class ChatRequest:
+    model: str
+    messages: list[dict[str, Any]]
+    tools: Sequence[dict[str, Any]] | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    stop: Sequence[str] | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def to_payload(self, *, stream: bool) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": self.messages,
+            "stream": stream,
+        }
+        if self.tools:
+            payload["tools"] = list(self.tools)
+            payload["tool_choice"] = "auto"
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
+        if self.max_tokens is not None:
+            payload["max_tokens"] = self.max_tokens
+        if self.stop:
+            payload["stop"] = list(self.stop)
+        if stream:
+            # Ask for a usage block in the final chunk. Servers that do not support
+            # stream_options ignore it; those that do give us exact token accounting.
+            payload["stream_options"] = {"include_usage": True}
+        payload.update(self.extra)
+        return payload
+
+
+class Endpoint:
+    """A single OpenAI-compatible server.
+
+    One ``httpx.AsyncClient`` is held for the endpoint's lifetime so connections are
+    pooled across turns. ``aclose`` must be called; ``ProviderRegistry`` owns that.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        *,
+        api_key: str | None = None,
+        timeout: float = 120.0,
+        connect_timeout: float = 5.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.name = name
+        self.url = url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout, connect=connect_timeout),
+            headers=self._headers(),
+        )
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def __repr__(self) -> str:
+        return f"Endpoint(name={self.name!r}, url={self.url!r})"
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    # --- capability probes ---------------------------------------------------------
+
+    async def list_models(self) -> list[ModelInfo]:
+        """List models via /v1/models, falling back to Ollama's /api/tags.
+
+        ``max_model_len`` is read here rather than assumed. A hardcoded context window
+        makes every downstream compaction decision meaningless.
+        """
+        try:
+            response = await self._client.get(f"{self.url}{MODELS_PATH}")
+        except httpx.HTTPError as exc:
+            raise classify_exception(exc, self.name) from exc
+
+        if response.status_code == 200:
+            models = _parse_openai_models(response.json())
+            if models:
+                return models
+
+        try:
+            legacy = await self._client.get(f"{self.url}{OLLAMA_TAGS_PATH}")
+        except httpx.HTTPError:
+            legacy = None
+
+        if legacy is not None and legacy.status_code == 200:
+            models = _parse_ollama_tags(legacy.json())
+            if models:
+                return models
+
+        if response.status_code != 200:
+            raise classify_status(response.status_code, response.text, self.name)
+        return []
+
+    async def count_tokens(self, text: str, model: str) -> int | None:
+        """Exact token count via /tokenize, or None when unsupported.
+
+        Callers fall back to an estimate. Returning None rather than a guess keeps the
+        distinction between "measured" and "approximated" visible upstream.
+        """
+        try:
+            response = await self._client.post(
+                f"{self.url}{TOKENIZE_PATH}",
+                json={"model": model, "prompt": text},
+                timeout=httpx.Timeout(10.0, connect=3.0),
+            )
+        except httpx.HTTPError:
+            return None
+
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+
+        count = payload.get("count")
+        if isinstance(count, int):
+            return count
+        tokens = payload.get("tokens")
+        return len(tokens) if isinstance(tokens, list) else None
+
+    async def health(self) -> bool:
+        """Cheap liveness probe. Any HTTP answer at all counts as up."""
+        for path in (MODELS_PATH, "/health", "/"):
+            try:
+                response = await self._client.get(
+                    f"{self.url}{path}", timeout=httpx.Timeout(5.0, connect=2.0)
+                )
+            except httpx.HTTPError:
+                continue
+            if response.status_code < 500:
+                return True
+        return False
+
+    # --- chat ----------------------------------------------------------------------
+
+    async def stream_chat(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
+        """Stream one turn, yielding parser events and ending with ``CompletionDone``.
+
+        Cancellation propagates: ``client.stream`` is an async context manager, so a
+        cancelled task closes the underlying connection on the way out rather than
+        leaving the server generating into a socket nobody reads.
+        """
+        payload = request.to_payload(stream=True)
+
+        try:
+            async with self._client.stream(
+                "POST", f"{self.url}{CHAT_PATH}", json=payload
+            ) as response:
+                if response.status_code != 200:
+                    body = (await response.aread()).decode("utf-8", "replace")
+                    raise classify_status(response.status_code, body, self.name)
+
+                async for event in parse_sse(response.aiter_lines()):
+                    yield event
+
+        except LLMError:
+            raise
+        except httpx.HTTPError as exc:
+            raise classify_exception(exc, self.name) from exc
+
+    async def complete(self, request: ChatRequest) -> Completion:
+        """Stream a turn and return only the assembled completion."""
+        async for event in self.stream_chat(request):
+            if isinstance(event, CompletionDone):
+                return event.completion
+        raise LLMError(
+            LLMErrorKind.MALFORMED_RESPONSE, "stream produced no completion", self.name
+        )
+
+    async def complete_nonstreaming(self, request: ChatRequest) -> Completion:
+        """Single-shot request for servers or situations where streaming is unwanted.
+
+        Used by compaction summarisation, where nothing renders the tokens anyway.
+        """
+        try:
+            response = await self._client.post(
+                f"{self.url}{CHAT_PATH}", json=request.to_payload(stream=False)
+            )
+        except httpx.HTTPError as exc:
+            raise classify_exception(exc, self.name) from exc
+
+        if response.status_code != 200:
+            raise classify_status(response.status_code, response.text, self.name)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise LLMError(
+                LLMErrorKind.MALFORMED_RESPONSE, "response was not JSON", self.name, source=exc
+            ) from exc
+
+        return _completion_from_response(payload)
+
+
+def _completion_from_response(payload: dict[str, Any]) -> Completion:
+    """Convert a non-streamed response body into the same Completion shape.
+
+    Reuses the streaming assembler by replaying the message as a single delta, so both
+    paths share one implementation of tool-call decoding.
+    """
+    from ramp.provider.stream import CompletionAssembler
+
+    raw_choices = payload.get("choices")
+    choices: list[Any] = raw_choices if isinstance(raw_choices, list) and raw_choices else [{}]
+    choice: dict[str, Any] = choices[0] if isinstance(choices[0], dict) else {}
+    raw_message = choice.get("message")
+    message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
+
+    delta: dict[str, Any] = {}
+    for key in ("content", "reasoning", "reasoning_content", "tool_calls"):
+        if message.get(key):
+            delta[key] = message[key]
+
+    assembler = CompletionAssembler()
+    assembler.feed_payload(
+        {
+            "model": payload.get("model"),
+            "usage": payload.get("usage"),
+            "choices": [{"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason")}],
+        }
+    )
+    return assembler.finish()
+
+
+def _parse_openai_models(payload: Any) -> list[ModelInfo]:
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return []
+
+    models: list[ModelInfo] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str):
+            continue
+        models.append(
+            ModelInfo(
+                id=model_id,
+                context_window=_first_int(
+                    entry, "max_model_len", "context_length", "max_context_length"
+                ),
+                owned_by=entry.get("owned_by") if isinstance(entry.get("owned_by"), str) else None,
+            )
+        )
+    return models
+
+
+def _parse_ollama_tags(payload: Any) -> list[ModelInfo]:
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get("models")
+    if not isinstance(entries, list):
+        return []
+
+    models: list[ModelInfo] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name") or entry.get("model")
+        if not isinstance(name, str):
+            continue
+        models.append(
+            ModelInfo(
+                id=name,
+                size=entry.get("size") if isinstance(entry.get("size"), int) else None,
+                digest=entry.get("digest") if isinstance(entry.get("digest"), str) else None,
+            )
+        )
+    return models
+
+
+def _first_int(payload: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def parse_models_payload(raw: str | dict[str, Any]) -> list[ModelInfo]:
+    """Public helper so fixtures can be parsed without a live server."""
+    payload = json.loads(raw) if isinstance(raw, str) else raw
+    return _parse_openai_models(payload) or _parse_ollama_tags(payload)

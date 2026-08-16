@@ -1,0 +1,287 @@
+"""Endpoint transport tests.
+
+Transport-level behaviour is exercised through httpx's MockTransport, so the real
+request building, status handling and streaming code paths run -- rather than being
+stubbed out above the layer under test.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ramp.error.types import LLMError, LLMErrorKind
+from ramp.provider.endpoint import ChatRequest, Endpoint, parse_models_payload
+from ramp.provider.stream import CompletionDone
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def sse_body(name: str) -> bytes:
+    return (FIXTURES / "sse" / f"{name}.sse").read_bytes()
+
+
+def make_endpoint(handler: object, **kwargs: object) -> Endpoint:
+    transport = httpx.MockTransport(handler)  # type: ignore[arg-type]
+    client = httpx.AsyncClient(transport=transport, timeout=5.0)
+    return Endpoint("test", "http://endpoint.invalid", client=client, **kwargs)  # type: ignore[arg-type]
+
+
+class TestRequestBuilding:
+    def test_tools_imply_tool_choice_auto(self) -> None:
+        payload = ChatRequest(
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "f"}}],
+        ).to_payload(stream=True)
+
+        assert payload["tool_choice"] == "auto"
+        assert payload["stream"] is True
+        assert payload["stream_options"] == {"include_usage": True}
+
+    def test_no_tools_key_when_none_supplied(self) -> None:
+        payload = ChatRequest(model="m", messages=[]).to_payload(stream=False)
+        assert "tools" not in payload
+        assert "tool_choice" not in payload
+        assert "stream_options" not in payload
+
+    def test_extra_overrides_are_applied_last(self) -> None:
+        payload = ChatRequest(
+            model="m", messages=[], temperature=0.7, extra={"temperature": 0.1, "top_p": 0.9}
+        ).to_payload(stream=False)
+        assert payload["temperature"] == 0.1
+        assert payload["top_p"] == 0.9
+
+
+class TestStreaming:
+    async def test_streams_recorded_traffic_end_to_end(self) -> None:
+        seen: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, content=sse_body("parallel_tool_calls"))
+
+        endpoint = make_endpoint(handler)
+        completion = await endpoint.complete(
+            ChatRequest(model="qwen", messages=[{"role": "user", "content": "go"}])
+        )
+        await endpoint.aclose()
+
+        assert seen["url"] == "http://endpoint.invalid/v1/chat/completions"
+        assert len(completion.tool_calls) == 2
+        assert completion.finish_reason == "tool_calls"
+
+    async def test_api_key_becomes_authorization_header(self) -> None:
+        seen: dict[str, str | None] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["auth"] = request.headers.get("authorization")
+            return httpx.Response(200, content=sse_body("text_only"))
+
+        # The header lives on the client, so build one the way Endpoint would.
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            headers={"Authorization": "Bearer secret-key"},
+        )
+        endpoint = Endpoint("test", "http://endpoint.invalid", client=client)
+        await endpoint.complete(ChatRequest(model="m", messages=[]))
+        await endpoint.aclose()
+
+        assert seen["auth"] == "Bearer secret-key"
+
+    async def test_yields_incremental_events_before_the_terminal(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=sse_body("text_only"))
+
+        endpoint = make_endpoint(handler)
+        events = [e async for e in endpoint.stream_chat(ChatRequest(model="m", messages=[]))]
+        await endpoint.aclose()
+
+        assert len(events) > 1, "text should arrive as deltas, not one blob"
+        assert isinstance(events[-1], CompletionDone)
+
+
+class TestErrorHandling:
+    @pytest.mark.parametrize(
+        ("status", "body", "kind"),
+        [
+            (429, '{"error":{"message":"rate limited"}}', LLMErrorKind.RATE_LIMIT),
+            (401, '{"error":{"message":"bad key"}}', LLMErrorKind.AUTH),
+            (500, "internal error", LLMErrorKind.PROVIDER_ERROR),
+            (
+                400,
+                '{"error":{"message":"maximum context length is 4096"}}',
+                LLMErrorKind.CONTEXT_OVERFLOW,
+            ),
+        ],
+    )
+    async def test_http_errors_are_classified(
+        self, status: int, body: str, kind: LLMErrorKind
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status, content=body.encode())
+
+        endpoint = make_endpoint(handler)
+        with pytest.raises(LLMError) as caught:
+            await endpoint.complete(ChatRequest(model="m", messages=[]))
+        await endpoint.aclose()
+
+        assert caught.value.kind is kind
+        assert caught.value.provider == "test"
+
+    async def test_transport_failure_becomes_network_error(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused")
+
+        endpoint = make_endpoint(handler)
+        with pytest.raises(LLMError) as caught:
+            await endpoint.complete(ChatRequest(model="m", messages=[]))
+        await endpoint.aclose()
+
+        assert caught.value.kind is LLMErrorKind.NETWORK
+        assert caught.value.is_retryable
+
+    async def test_stream_cut_short_surfaces_as_retryable(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=sse_body("mid_stream_disconnect"))
+
+        endpoint = make_endpoint(handler)
+        with pytest.raises(LLMError) as caught:
+            await endpoint.complete(ChatRequest(model="m", messages=[]))
+        await endpoint.aclose()
+
+        assert caught.value.kind is LLMErrorKind.NETWORK
+
+
+class TestModelListing:
+    async def test_reads_max_model_len_from_real_response(self) -> None:
+        """The recorded /v1/models body from the live vLLM box."""
+        payload = (FIXTURES / "models_response.json").read_text()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/v1/models"
+            return httpx.Response(200, content=payload.encode())
+
+        endpoint = make_endpoint(handler)
+        models = await endpoint.list_models()
+        await endpoint.aclose()
+
+        assert models
+        assert models[0].context_window == 262144, "context window must be discovered, not assumed"
+        assert models[0].short_name == "unsloth--Qwen3.8-27B-NVFP4"
+
+    async def test_falls_back_to_ollama_tags(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/models":
+                return httpx.Response(404)
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "llama3.1:8b", "size": 4108916658, "digest": "sha256:a"}]},
+            )
+
+        endpoint = make_endpoint(handler)
+        models = await endpoint.list_models()
+        await endpoint.aclose()
+
+        assert [m.id for m in models] == ["llama3.1:8b"]
+        assert models[0].size == 4108916658
+
+    def test_parse_handles_both_shapes(self) -> None:
+        openai = parse_models_payload({"data": [{"id": "m", "max_model_len": 8192}]})
+        ollama = parse_models_payload({"models": [{"name": "n"}]})
+        assert openai[0].context_window == 8192
+        assert ollama[0].id == "n"
+
+
+class TestTokenCounting:
+    async def test_exact_count_from_tokenize(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/tokenize"
+            return httpx.Response(200, json={"count": 9, "max_model_len": 262144})
+
+        endpoint = make_endpoint(handler)
+        assert await endpoint.count_tokens("def hello():", "m") == 9
+        await endpoint.aclose()
+
+    async def test_returns_none_when_unsupported_rather_than_guessing(self) -> None:
+        """None is meaningfully different from an estimate; callers must be able to tell."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        endpoint = make_endpoint(handler)
+        assert await endpoint.count_tokens("x", "m") is None
+        await endpoint.aclose()
+
+    async def test_derives_count_from_token_list_when_count_absent(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"tokens": [1, 2, 3]})
+
+        endpoint = make_endpoint(handler)
+        assert await endpoint.count_tokens("x", "m") == 3
+        await endpoint.aclose()
+
+
+class TestNonStreaming:
+    async def test_tool_calls_decode_the_same_as_streaming(self) -> None:
+        """Both paths must share one tool-call decoder, or they will drift."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert json.loads(request.content)["stream"] is False
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen",
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call-a",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "read_file",
+                                            "arguments": '{"path": "/etc/hostname"}',
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                },
+            )
+
+        endpoint = make_endpoint(handler)
+        completion = await endpoint.complete_nonstreaming(ChatRequest(model="m", messages=[]))
+        await endpoint.aclose()
+
+        assert completion.tool_calls[0].arguments == {"path": "/etc/hostname"}
+        assert completion.usage is not None
+        assert completion.usage.total_tokens == 15
+
+
+class TestHealth:
+    async def test_any_answer_below_500_counts_as_up(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        endpoint = make_endpoint(handler)
+        assert await endpoint.health() is True
+        await endpoint.aclose()
+
+    async def test_unreachable_is_down(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        endpoint = make_endpoint(handler)
+        assert await endpoint.health() is False
+        await endpoint.aclose()

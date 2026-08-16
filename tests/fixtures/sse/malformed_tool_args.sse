@@ -1,0 +1,9 @@
+data: {"id": "chatcmpl-adversarial", "object": "chat.completion.chunk", "created": 1786861800, "model": "/app/models/unsloth--Qwen3.8-27B-NVFP4", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-adversarial", "object": "chat.completion.chunk", "created": 1786861800, "model": "/app/models/unsloth--Qwen3.8-27B-NVFP4", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-a", "type": "function", "function": {"name": "read_file"}}]}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-adversarial", "object": "chat.completion.chunk", "created": 1786861800, "model": "/app/models/unsloth--Qwen3.8-27B-NVFP4", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{'path': /etc/hostname,}"}}]}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-adversarial", "object": "chat.completion.chunk", "created": 1786861800, "model": "/app/models/unsloth--Qwen3.8-27B-NVFP4", "choices": [{"index": 0, "delta": {}, "logprobs": null, "finish_reason": "tool_calls"}]}
+
+data: [DONE]

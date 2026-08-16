@@ -1,0 +1,415 @@
+"""Discovery, cache, fallback and registry tests.
+
+The fallback tests carry the most weight: they pin the rule that a chain may only
+fail over *before* the first event of a turn has been emitted. Failing over after
+partial output splices two responses together, which is what the previous
+implementation of this project did.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ramp.config.schema import Config, DiscoveryConfig, ProviderConfig
+from ramp.error.types import LLMError, LLMErrorKind
+from ramp.provider.cache import DiscoveryCache, DiscoveryResult
+from ramp.provider.discovery import AutoDiscovery, normalise_address
+from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
+from ramp.provider.fallback import FallbackChain
+from ramp.provider.registry import FALLBACK_CONTEXT_WINDOW, ProviderRegistry
+from ramp.provider.stream import CompletionDone, TextDelta
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def sse(name: str) -> bytes:
+    return (FIXTURES / "sse" / f"{name}.sse").read_bytes()
+
+
+def models_payload(*, context: int = 262144) -> dict:
+    return {
+        "object": "list",
+        "data": [{"id": "/app/models/qwen", "owned_by": "vllm", "max_model_len": context}],
+    }
+
+
+class FakeEndpoint(Endpoint):
+    """An endpoint whose stream behaviour is scripted.
+
+    Note this subclasses at the *event* level deliberately, and is used only for
+    fallback-ordering tests. Parser behaviour is never tested through this class --
+    that always goes through recorded bytes.
+    """
+
+    def __init__(self, name: str, *, fail: LLMError | None = None, fail_after: int | None = None):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        super().__init__(name, f"http://{name}.invalid", client=client)
+        self.fail = fail
+        self.fail_after = fail_after
+        self.calls = 0
+
+    async def stream_chat(self, request: ChatRequest) -> AsyncIterator:  # type: ignore[override]
+        self.calls += 1
+        if self.fail is not None and self.fail_after is None:
+            raise self.fail
+        for index in range(3):
+            if self.fail_after is not None and index == self.fail_after:
+                assert self.fail is not None
+                raise self.fail
+            yield TextDelta(f"{self.name}-{index} ")
+        from ramp.provider.stream import Completion
+
+        yield CompletionDone(Completion(text=f"{self.name} done", finish_reason="stop"))
+
+
+class TestDiscoveryCache:
+    def test_round_trip(self, tmp_path: Path) -> None:
+        cache = DiscoveryCache(tmp_path)
+        result = DiscoveryResult(
+            address="http://192.168.86.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/qwen", context_window=262144)],
+            server="vllm",
+            discovered_at=1000.0,
+        )
+        cache.store(result)
+        loaded = cache.load("http://192.168.86.24:8000")
+
+        assert loaded is not None
+        assert loaded.models[0].context_window == 262144
+        assert loaded.server == "vllm"
+
+    def test_freshness_window(self) -> None:
+        result = DiscoveryResult(address="x", healthy=True, discovered_at=1000.0)
+        assert result.is_fresh(300, now=1200.0)
+        assert not result.is_fresh(300, now=1400.0)
+
+    def test_corrupt_entry_is_discarded_not_fatal(self, tmp_path: Path) -> None:
+        cache = DiscoveryCache(tmp_path)
+        path = cache.path_for("http://x:1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+
+        assert cache.load("http://x:1") is None
+        assert not path.exists(), "unreadable cache entries should be removed"
+
+    def test_version_mismatch_is_ignored(self, tmp_path: Path) -> None:
+        cache = DiscoveryCache(tmp_path)
+        path = cache.path_for("http://x:1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"version": 999, "address": "http://x:1"}', encoding="utf-8")
+        assert cache.load("http://x:1") is None
+
+    def test_addresses_map_to_distinct_readable_files(self, tmp_path: Path) -> None:
+        cache = DiscoveryCache(tmp_path)
+        a = cache.path_for("http://192.168.86.24:8000")
+        b = cache.path_for("http://192.168.86.30:8000")
+        assert a != b
+        assert "192.168.86.24_8000" in a.name
+
+
+class TestModelMatching:
+    def test_finds_by_short_name(self) -> None:
+        """Nobody types /app/models/unsloth--Qwen3.8-27B-NVFP4."""
+        result = DiscoveryResult(
+            address="x",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/unsloth--Qwen3.8-27B-NVFP4")],
+        )
+        assert result.find_model("unsloth--Qwen3.8-27B-NVFP4") is not None
+        assert result.find_model("/app/models/unsloth--Qwen3.8-27B-NVFP4") is not None
+        assert result.find_model("nope") is None
+
+    def test_exact_match_wins_over_short_name(self) -> None:
+        result = DiscoveryResult(
+            address="x",
+            healthy=True,
+            models=[ModelInfo(id="a/qwen"), ModelInfo(id="qwen")],
+        )
+        assert result.find_model("qwen").id == "qwen"  # type: ignore[union-attr]
+
+
+class TestAutoDiscovery:
+    def test_address_normalisation(self) -> None:
+        assert normalise_address("192.168.86.24:8000") == "http://192.168.86.24:8000"
+        assert normalise_address("https://api.x.com/") == "https://api.x.com"
+
+    async def test_probe_records_models_and_context_window(self, tmp_path: Path) -> None:
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json=models_payload()))
+        )
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+
+        result = await discovery.discover("192.168.86.24:8000")
+
+        assert result.healthy
+        assert result.models[0].context_window == 262144
+        assert result.server == "vllm"
+        assert result.latency_ms is not None
+        await discovery.aclose()
+
+    async def test_unreachable_endpoint_is_recorded_as_down(self, tmp_path: Path) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+
+        result = await discovery.discover("127.0.0.1:9999")
+
+        assert not result.healthy
+        assert result.error
+        assert result.models == []
+        await discovery.aclose()
+
+    async def test_second_call_is_served_from_cache(self, tmp_path: Path) -> None:
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json=models_payload())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+
+        await discovery.discover("127.0.0.1:8000")
+        await discovery.discover("127.0.0.1:8000")
+        assert calls == 1, "cached result should be reused"
+
+        await discovery.discover("127.0.0.1:8000", force=True)
+        assert calls == 2, "force should bypass the cache"
+        await discovery.aclose()
+
+    async def test_scan_returns_only_live_ports(self, tmp_path: Path) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.port == 8000:
+                return httpx.Response(200, json=models_payload())
+            raise httpx.ConnectError("refused")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+
+        found = await discovery.scan(hosts=["127.0.0.1"], ports=[8000, 8080, 11434])
+
+        assert len(found) == 1
+        assert found[0].address == "http://127.0.0.1:8000"
+        await discovery.aclose()
+
+
+class TestFallbackChain:
+    async def test_uses_primary_when_healthy(self) -> None:
+        primary, secondary = FakeEndpoint("primary"), FakeEndpoint("secondary")
+        chain = FallbackChain([primary, secondary])
+
+        events = [e async for e in chain.stream(ChatRequest(model="m", messages=[]))]
+
+        assert primary.calls == 1
+        assert secondary.calls == 0
+        assert isinstance(events[-1], CompletionDone)
+
+    async def test_fails_over_when_primary_dies_before_output(self) -> None:
+        primary = FakeEndpoint("primary", fail=LLMError(LLMErrorKind.NETWORK, "refused"))
+        secondary = FakeEndpoint("secondary")
+        chain = FallbackChain([primary, secondary])
+
+        events = [e async for e in chain.stream(ChatRequest(model="m", messages=[]))]
+
+        assert secondary.calls == 1
+        assert events[-1].completion.text == "secondary done"  # type: ignore[union-attr]
+
+    async def test_does_not_fail_over_after_emitting_output(self) -> None:
+        """The rule that prevents splicing two responses into one turn."""
+        primary = FakeEndpoint(
+            "primary", fail=LLMError(LLMErrorKind.NETWORK, "dropped"), fail_after=2
+        )
+        secondary = FakeEndpoint("secondary")
+        chain = FallbackChain([primary, secondary])
+
+        seen: list[str] = []
+        with pytest.raises(LLMError):
+            async for event in chain.stream(ChatRequest(model="m", messages=[])):
+                if isinstance(event, TextDelta):
+                    seen.append(event.text)
+
+        assert seen, "some output was already emitted"
+        assert secondary.calls == 0, "must not splice a second endpoint onto a live turn"
+
+    async def test_non_failover_error_stops_the_chain(self) -> None:
+        primary = FakeEndpoint(
+            "primary", fail=LLMError(LLMErrorKind.CONTEXT_OVERFLOW, "too long")
+        )
+        secondary = FakeEndpoint("secondary")
+        chain = FallbackChain([primary, secondary])
+
+        with pytest.raises(LLMError) as caught:
+            async for _ in chain.stream(ChatRequest(model="m", messages=[])):
+                pass
+
+        assert caught.value.kind is LLMErrorKind.CONTEXT_OVERFLOW
+        assert secondary.calls == 0, "another endpoint will not have more room either"
+
+    async def test_all_failed_reports_every_endpoint(self) -> None:
+        chain = FallbackChain(
+            [
+                FakeEndpoint("a", fail=LLMError(LLMErrorKind.NETWORK, "down-a")),
+                FakeEndpoint("b", fail=LLMError(LLMErrorKind.NETWORK, "down-b")),
+            ]
+        )
+        with pytest.raises(LLMError) as caught:
+            async for _ in chain.stream(ChatRequest(model="m", messages=[])):
+                pass
+
+        assert "down-a" in caught.value.detail
+        assert "down-b" in caught.value.detail
+
+    async def test_cooldown_skips_a_failed_endpoint_next_time(self) -> None:
+        primary = FakeEndpoint("primary", fail=LLMError(LLMErrorKind.NETWORK, "down"))
+        secondary = FakeEndpoint("secondary")
+        chain = FallbackChain([primary, secondary])
+
+        async for _ in chain.stream(ChatRequest(model="m", messages=[])):
+            pass
+        async for _ in chain.stream(ChatRequest(model="m", messages=[])):
+            pass
+
+        assert primary.calls == 1, "endpoint in cooldown should be skipped"
+        assert secondary.calls == 2
+
+    async def test_success_clears_cooldown(self) -> None:
+        endpoint = FakeEndpoint("only")
+        chain = FallbackChain([endpoint])
+        health = chain.health_for("only")
+        health.record_failure(LLMError(LLMErrorKind.NETWORK, "blip"))
+        assert health.in_cooldown()
+
+        async for _ in chain.stream(ChatRequest(model="m", messages=[])):
+            pass
+
+        assert not health.in_cooldown()
+        assert health.consecutive_failures == 0
+
+    async def test_rate_limit_cools_down_longer_than_a_network_blip(self) -> None:
+        chain = FallbackChain([FakeEndpoint("a")])
+        rate = chain.health_for("a")
+        rate.record_failure(LLMError(LLMErrorKind.RATE_LIMIT, "429"), now=0.0)
+        rate_until = rate.cooldown_until
+
+        net = chain.health_for("b")
+        net.record_failure(LLMError(LLMErrorKind.NETWORK, "blip"), now=0.0)
+
+        assert rate_until > net.cooldown_until
+
+    async def test_all_in_cooldown_still_attempts_rather_than_hard_failing(self) -> None:
+        endpoint = FakeEndpoint("only")
+        chain = FallbackChain([endpoint])
+        chain.health_for("only").record_failure(LLMError(LLMErrorKind.NETWORK, "down"))
+
+        events = [e async for e in chain.stream(ChatRequest(model="m", messages=[]))]
+        assert isinstance(events[-1], CompletionDone)
+
+    def test_empty_chain_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="at least one endpoint"):
+            FallbackChain([])
+
+
+class TestProviderRegistry:
+    def _config(self, **kwargs: object) -> Config:
+        return Config(
+            providers=[ProviderConfig(name="lan", url="http://192.168.86.24:8000")],
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    async def test_resolves_context_window_from_the_server(self, tmp_path: Path) -> None:
+        registry = ProviderRegistry(self._config(), tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.168.86.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/qwen", context_window=262144)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+
+        assert resolved.model_id == "/app/models/qwen", "short name resolves to the full id"
+        assert resolved.context_window == 262144
+        assert resolved.context_window_measured
+        await registry.aclose()
+
+    async def test_unmeasured_window_falls_back_conservatively(self, tmp_path: Path) -> None:
+        registry = ProviderRegistry(self._config(), tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.168.86.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="qwen", context_window=None)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+
+        assert resolved.context_window == FALLBACK_CONTEXT_WINDOW
+        assert not resolved.context_window_measured, "callers must know this was a guess"
+        await registry.aclose()
+
+    async def test_configured_window_overrides_discovery(self, tmp_path: Path) -> None:
+        config = Config(
+            providers=[
+                ProviderConfig(
+                    name="lan", url="http://192.168.86.24:8000", context_window=32768
+                )
+            ]
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.168.86.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="qwen", context_window=262144)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+        assert resolved.context_window == 32768
+        await registry.aclose()
+
+    async def test_unknown_provider_names_the_known_ones(self, tmp_path: Path) -> None:
+        registry = ProviderRegistry(self._config(), tmp_path)
+        with pytest.raises(LLMError, match="unknown provider"):
+            await registry.resolve("nope/model")
+        await registry.aclose()
+
+    async def test_no_providers_gives_an_actionable_message(self, tmp_path: Path) -> None:
+        registry = ProviderRegistry(Config(), tmp_path)
+        with pytest.raises(LLMError, match="ramp discover"):
+            await registry.resolve()
+        await registry.aclose()
+
+    async def test_unlisted_model_is_still_attempted(self, tmp_path: Path) -> None:
+        """A server may serve a model it does not advertise."""
+        registry = ProviderRegistry(self._config(), tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.168.86.24:8000", healthy=True, models=[ModelInfo(id="other")]
+        )
+
+        resolved = await registry.resolve("lan/unlisted")
+        assert resolved.model_id == "unlisted"
+        await registry.aclose()
+
+    async def test_fallback_chain_puts_the_resolved_endpoint_first(self, tmp_path: Path) -> None:
+        config = Config(
+            providers=[
+                ProviderConfig(name="a", url="http://a:8000"),
+                ProviderConfig(name="b", url="http://b:8000"),
+            ],
+            model={"default": "a/m", "fallback_chain": ["b/m"]},  # type: ignore[arg-type]
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        registry._discovered["a"] = DiscoveryResult(
+            address="http://a:8000", healthy=True, models=[ModelInfo(id="m", context_window=4096)]
+        )
+
+        resolved = await registry.resolve("a/m")
+        chain = registry.chain_for(resolved)
+
+        assert [e.name for e in chain.endpoints] == ["a", "b"]
+        await registry.aclose()
