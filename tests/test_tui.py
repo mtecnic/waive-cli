@@ -369,3 +369,77 @@ class TestWidgets:
         rendered = _body_text(huge, None)
         assert "more lines" in rendered
         assert rendered.count("\n") < MAX_BODY_LINES + 10
+
+
+class TestPromptVisibility:
+    """A borderless TextArea with no content renders as a blank line.
+
+    The first version of this TUI shipped exactly that: there was no visible
+    indication the app accepted input at all, and it read as broken.
+    """
+
+    async def test_the_prompt_shows_a_placeholder_when_empty(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.prompt.placeholder
+            assert "/help" in app.prompt.placeholder
+
+    async def test_the_placeholder_goes_away_once_typing_starts(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for ch in "hi":
+                await pilot.press(ch)
+            await pilot.pause()
+            assert app.prompt.text == "hi"
+
+    async def test_typing_real_keystrokes_reaches_the_prompt(
+        self, runtime: Runtime
+    ) -> None:
+        """Assigning .text bypasses key handling entirely and proves nothing."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for ch in "hello":
+                await pilot.press(ch)
+            await pilot.pause()
+            assert app.prompt.text == "hello"
+
+    async def test_typed_text_submits_on_enter(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for ch in "hi":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            assert app.prompt.text == ""
+            assert "UserMessage" in transcript_types(app)
+
+    async def test_the_prompt_has_focus_on_start(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.focused is app.prompt, "nothing can be typed without focus"
+
+    async def test_shift_enter_inserts_a_newline_rather_than_sending(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for ch in "one":
+                await pilot.press(ch)
+            app.prompt.action_newline()
+            for ch in "two":
+                await pilot.press(ch)
+            await pilot.pause()
+
+            assert app.prompt.text == "one\ntwo"
+            assert "UserMessage" not in transcript_types(app)
