@@ -1,0 +1,279 @@
+"""Tool registry with AST-based self-discovery (ARCH.md §2).
+
+Tools self-register at import time, so adding a tool means adding a file -- there is
+no central manifest to forget to update. Discovery finds which files register anything
+by parsing them, and memoises that on disk keyed by ``(mtime_ns, size)``.
+
+The cache is consulted **before** any file is parsed. The previous implementation of
+this project parsed every file unconditionally and compared the cache afterwards,
+which meant the disk cache saved nothing at all -- the exact cost it existed to avoid
+was paid on every startup.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import importlib
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from ramp.config.schema import ToolConfig
+from ramp.error.classifier import classify_tool_exception
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.tool.base import ServiceGate, ToolBase, ToolContext, ToolResult
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+CACHE_VERSION = 2
+# Matched against ast.Call nodes: a module-level `register(...)` or `x.register(...)`.
+REGISTER_FUNCTION = "register"
+
+
+class ToolRegistry:
+    """Holds tools, filters them per context, and executes them."""
+
+    def __init__(self, config: ToolConfig | None = None, cache_path: Path | None = None) -> None:
+        self.config = config or ToolConfig()
+        self._tools: dict[str, ToolBase[Any]] = {}
+        self._cache_path = cache_path
+        self._gate = ServiceGate(
+            ttl=self.config.check_ttl_seconds, grace=self.config.check_grace_seconds
+        )
+
+    # --- registration --------------------------------------------------------------
+
+    def register(self, tool: ToolBase[Any]) -> ToolBase[Any]:
+        if tool.name in self._tools:
+            log.debug("replacing already-registered tool %r", tool.name)
+        self._tools[tool.name] = tool
+        return tool
+
+    def unregister(self, name: str) -> None:
+        self._tools.pop(name, None)
+
+    def get(self, name: str) -> ToolBase[Any] | None:
+        return self._tools.get(name)
+
+    @property
+    def all_tools(self) -> list[ToolBase[Any]]:
+        return sorted(self._tools.values(), key=lambda t: t.name)
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._tools
+
+    # --- discovery -----------------------------------------------------------------
+
+    def discover(self, package: str = "ramp.tool.builtin") -> list[str]:
+        """Import every module in ``package`` that registers a tool.
+
+        Returns the module names imported. Only files whose AST contains a
+        ``register(...)`` call are imported, which keeps unrelated helper modules out
+        of the import graph and avoids circular imports.
+        """
+        module = importlib.import_module(package)
+        paths = [Path(p) for p in getattr(module, "__path__", [])]
+        if not paths:
+            return []
+
+        directory = paths[0]
+        files = sorted(p for p in directory.glob("*.py") if p.name != "__init__.py")
+
+        registering = self._registering_modules(files)
+        imported: list[str] = []
+        for name in registering:
+            full = f"{package}.{name}"
+            try:
+                importlib.import_module(full)
+                imported.append(full)
+            except Exception as exc:
+                log.error("could not import tool module %s: %s", full, exc)
+        return imported
+
+    def _registering_modules(self, files: list[Path]) -> list[str]:
+        """Module stems that contain a register() call, using the disk cache."""
+        fingerprints = {str(p): _fingerprint(p) for p in files}
+
+        cached = self._load_cache()
+        if cached is not None and cached.get("fingerprints") == fingerprints:
+            # Cache hit: no file is parsed at all. This is the whole point.
+            log.debug("tool discovery cache hit (%d files)", len(files))
+            return list(cached.get("modules", []))
+
+        started = time.monotonic()
+        modules = [p.stem for p in files if _contains_register_call(p)]
+        elapsed = (time.monotonic() - started) * 1000
+        log.debug("tool discovery parsed %d files in %.1fms", len(files), elapsed)
+
+        self._store_cache({"fingerprints": fingerprints, "modules": modules})
+        return modules
+
+    def _load_cache(self) -> dict[str, Any] | None:
+        if self._cache_path is None or not self._cache_path.is_file():
+            return None
+        try:
+            payload = json.loads(self._cache_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(payload, dict) or payload.get("version") != CACHE_VERSION:
+            return None
+        return payload
+
+    def _store_cache(self, payload: dict[str, Any]) -> None:
+        if self._cache_path is None:
+            return
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(
+                json.dumps({"version": CACHE_VERSION, **payload}), encoding="utf-8"
+            )
+        except OSError as exc:
+            log.warning("could not write tool discovery cache: %s", exc)
+
+    # --- availability --------------------------------------------------------------
+
+    def available(self, context: ToolContext | None = None) -> list[ToolBase[Any]]:
+        """Tools visible to the model right now.
+
+        Filters on the disabled list and on service gates. ``context`` is accepted so
+        availability can be session-scoped (ARCH.md pattern #49) -- currently it gates
+        permission-denied tools out of the schema entirely, so the model is never
+        offered something it will always be refused.
+        """
+        visible: list[ToolBase[Any]] = []
+        for tool in self.all_tools:
+            if tool.name in self.config.disabled:
+                continue
+            probe = type(tool).service_probe()
+            if probe is not None and not self._gate.check(tool.name, probe):
+                continue
+            if context is not None and self._is_hard_denied(tool, context):
+                continue
+            visible.append(tool)
+        return visible
+
+    def _is_hard_denied(self, tool: ToolBase[Any], context: ToolContext) -> bool:
+        action = tool.permission_action
+        if action is None:
+            return False
+        return context.permission.policy_for(action) == "deny"
+
+    def schemas(self, context: ToolContext | None = None) -> list[dict[str, Any]]:
+        return [tool.json_schema() for tool in self.available(context)]
+
+    def invalidate_gates(self, name: str | None = None) -> None:
+        self._gate.invalidate(name)
+
+    # --- execution -----------------------------------------------------------------
+
+    async def execute(
+        self, name: str, raw_args: dict[str, Any], context: ToolContext
+    ) -> ToolResult:
+        """Validate, permission-check and run a tool, always returning a ToolResult.
+
+        Errors become results rather than exceptions: the loop feeds them back to the
+        model as tool output so it can correct course, which is the whole point of
+        structured tool errors.
+        """
+        tool = self._tools.get(name)
+        if tool is None:
+            return ToolResult.error(
+                ToolError(
+                    ToolErrorKind.NOT_FOUND,
+                    f"no tool named {name!r}. Available: "
+                    + ", ".join(t.name for t in self.available(context)),
+                )
+            )
+
+        try:
+            args = tool.parse_args(raw_args)
+        except ToolError as exc:
+            return ToolResult.error(exc)
+
+        if tool.permission_action is not None:
+            resource = tool.resource_for(args)
+            decision = await context.permission.check(
+                tool.permission_action, resource, tool_name=tool.name
+            )
+            if not decision.allowed:
+                return ToolResult.error(
+                    ToolError(
+                        ToolErrorKind.PERMISSION_DENIED,
+                        decision.reason
+                        or f"the user denied permission to {tool.permission_action}",
+                    )
+                )
+
+        try:
+            result = await tool.run(args, context)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return ToolResult.error(classify_tool_exception(exc))
+
+        return result.truncated(context.max_result_chars)
+
+
+def _fingerprint(path: Path) -> list[int]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return [0, 0]
+    return [stat.st_mtime_ns, stat.st_size]
+
+
+def _contains_register_call(path: Path) -> bool:
+    """Whether ``path`` contains a call to something named ``register``.
+
+    Matches both ``register(x)`` and ``registry.register(x)``. Matching on the
+    function name rather than a raw substring avoids treating a mention in a docstring
+    or comment as a registration.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError) as exc:
+        log.warning("skipping unparseable tool module %s: %s", path, exc)
+        return False
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == REGISTER_FUNCTION:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr == REGISTER_FUNCTION:
+            return True
+    return False
+
+
+_REGISTRY: ToolRegistry | None = None
+
+
+def default_registry() -> ToolRegistry:
+    """The process-wide registry builtin tools register into at import time.
+
+    Import-time self-registration needs a fixed target, so this one global is
+    unavoidable. Per-session state lives in ToolContext instead, so the registry
+    itself stays shareable across sessions.
+    """
+    global _REGISTRY
+    if _REGISTRY is None:
+        _REGISTRY = ToolRegistry()
+    return _REGISTRY
+
+
+def set_default_registry(registry: ToolRegistry) -> None:
+    """Replace the process-wide registry (composition root and tests)."""
+    global _REGISTRY
+    _REGISTRY = registry
+
+
+def register(tool: ToolBase[Any]) -> ToolBase[Any]:
+    """Register a tool with the default registry. Called at module import time."""
+    return default_registry().register(tool)
