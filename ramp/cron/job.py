@@ -67,6 +67,8 @@ class CronJob:
     workdir: str | None = None
     model: str | None = None
     profile: str = "default"
+    # Where the result goes: "log", "file:/path", or "command:notify-send ramp".
+    deliver: str = "log"
     enabled: bool = True
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     last_run: str | None = None

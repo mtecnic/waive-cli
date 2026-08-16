@@ -144,7 +144,7 @@ class MCPClient:
         method: str,
         params: dict[str, Any],
         *,
-        timeout: float,  # noqa: ASYNC109 - must be able to drop the pending future
+        timeout: float,
     ) -> dict[str, Any]:
         if self._process is None or self._process.stdin is None:
             raise ToolError(ToolErrorKind.SERVICE_UNAVAILABLE, "MCP server is not running")

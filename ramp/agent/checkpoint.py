@@ -100,10 +100,30 @@ class GitCheckpointer:
         return result or ""
 
     async def changed_files(self, checkpoint: Checkpoint) -> list[str]:
+        """Tracked files whose content differs from the checkpoint."""
         if not await self.available():
             return []
         result = await self._git("diff", "--name-only", checkpoint.tree)
         return [line for line in (result or "").splitlines() if line]
+
+    async def untracked_files(self) -> list[str]:
+        """Files present but not in git's index.
+
+        Needed because ``git diff <tree>`` cannot see them: a file the agent created
+        is untracked, so it would silently be absent from any change listing built
+        purely from a diff.
+        """
+        if not await self.available():
+            return []
+        result = await self._git("ls-files", "--others", "--exclude-standard")
+        return [line for line in (result or "").splitlines() if line]
+
+    async def list_tree(self, checkpoint: Checkpoint) -> list[str]:
+        """Paths recorded in a checkpoint, so new files can be told from edited ones."""
+        if not await self.available():
+            return []
+        listing = await self._git("ls-tree", "-r", "--name-only", checkpoint.tree)
+        return [line for line in (listing or "").splitlines() if line]
 
     async def restore(self, checkpoint: Checkpoint) -> list[str]:
         """Restore the working tree to a checkpoint.

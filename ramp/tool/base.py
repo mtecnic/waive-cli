@@ -91,6 +91,12 @@ class ToolContext:
     todos: Any = None
     memory: Any = None
     session_store: Any = None
+    output_store: Any = None
+    ignore: Any = None
+    # Plan mode: mutating tools are withheld entirely, so the model cannot change
+    # anything even if it decides to ignore the instruction not to.
+    read_only: bool = False
+    hooks: Any = None
     env: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = 8192
     max_output_bytes: int = 1024 * 1024
@@ -105,6 +111,9 @@ class ToolBase(ABC, Generic[InputT]):
     toolset: ClassVar[str] = "general"
     permission_action: ClassVar[str | None] = None
     input_model: ClassVar[type[BaseModel]]
+
+    # Whether this tool can change anything. Used by plan mode and by checkpointing.
+    mutates: ClassVar[bool] = True
 
     # Service gate: a zero-argument callable, or None for "always available".
     #

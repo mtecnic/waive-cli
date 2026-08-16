@@ -103,6 +103,23 @@ CREATE TABLE IF NOT EXISTS durable_inbox (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_pending
     ON durable_inbox(session_id, status, id);
+
+-- Git tree snapshots taken before a turn's first mutating tool call. Persisted
+-- rather than held in memory so `ramp undo` still works in a later process.
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tree          TEXT NOT NULL,
+    label         TEXT NOT NULL DEFAULT '',
+    files_tracked INTEGER NOT NULL DEFAULT 0,
+    workdir       TEXT,
+    prompt        TEXT NOT NULL DEFAULT '',
+    restored      INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoints_session
+    ON checkpoints(session_id, id DESC);
 """
 
 
@@ -140,6 +157,25 @@ class InboxEntry:
     status: InboxStatus
     result: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(slots=True)
+class CheckpointRecord:
+    """A persisted working-tree snapshot."""
+
+    id: int
+    session_id: str
+    tree: str
+    label: str = ""
+    files_tracked: int = 0
+    workdir: str | None = None
+    prompt: str = ""
+    restored: bool = False
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    @property
+    def short(self) -> str:
+        return self.tree[:12]
 
 
 @dataclass(slots=True)
@@ -376,6 +412,67 @@ class SessionStore:
             for row in rows
         ]
 
+    # --- checkpoints ----------------------------------------------------------------
+
+    async def add_checkpoint(
+        self,
+        session_id: str,
+        tree: str,
+        *,
+        label: str = "",
+        files_tracked: int = 0,
+        workdir: str | None = None,
+        prompt: str = "",
+    ) -> int:
+        cursor = await self.db.execute(
+            "INSERT INTO checkpoints(session_id, tree, label, files_tracked, workdir,"
+            " prompt, created_at) VALUES (?,?,?,?,?,?,?)",
+            (
+                session_id,
+                tree,
+                label,
+                files_tracked,
+                workdir,
+                prompt,
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+        await self.db.commit()
+        return int(cursor.lastrowid or 0)
+
+    async def list_checkpoints(
+        self, session_id: str | None = None, limit: int = 20
+    ) -> list[CheckpointRecord]:
+        """Most recent first."""
+        query = "SELECT * FROM checkpoints"
+        params: list[Any] = []
+        if session_id is not None:
+            query += " WHERE session_id = ?"
+            params.append(session_id)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+
+        async with self.db.execute(query, params) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_checkpoint(row) for row in rows]
+
+    async def latest_checkpoint(self, session_id: str | None = None) -> CheckpointRecord | None:
+        found = await self.list_checkpoints(session_id, limit=1)
+        return found[0] if found else None
+
+    async def get_checkpoint(self, checkpoint_id: int) -> CheckpointRecord | None:
+        async with self.db.execute(
+            "SELECT * FROM checkpoints WHERE id = ?", (checkpoint_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_checkpoint(row) if row else None
+
+    async def mark_checkpoint_restored(self, checkpoint_id: int) -> None:
+        await self.db.execute(
+            "UPDATE checkpoints SET restored = 1 WHERE id = ?", (checkpoint_id,)
+        )
+        await self.db.commit()
+
     # --- durable inbox -------------------------------------------------------------
 
     async def admit_prompt(self, session_id: str, text: str) -> int:
@@ -518,6 +615,20 @@ def _row_to_message(row: aiosqlite.Row) -> Message:
         model=row["model"],
         tokens=row["tokens"],
         hidden=bool(row["hidden"]),
+        created_at=_parse_dt(row["created_at"]),
+    )
+
+
+def _row_to_checkpoint(row: aiosqlite.Row) -> CheckpointRecord:
+    return CheckpointRecord(
+        id=row["id"],
+        session_id=row["session_id"],
+        tree=row["tree"],
+        label=row["label"],
+        files_tracked=row["files_tracked"],
+        workdir=row["workdir"],
+        prompt=row["prompt"],
+        restored=bool(row["restored"]),
         created_at=_parse_dt(row["created_at"]),
     )
 

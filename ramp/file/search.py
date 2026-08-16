@@ -65,7 +65,7 @@ async def search_content(
     case_insensitive: bool = False,
     fixed_string: bool = False,
     include_hidden: bool = False,
-    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - needed to kill the subprocess
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> SearchOutcome:
     """Run ripgrep and parse its JSON output."""
     if not ripgrep_available():
@@ -99,7 +99,7 @@ async def search_files(
     *,
     limit: int = 200,
     include_hidden: bool = False,
-    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - needed to kill the subprocess
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> SearchOutcome:
     """List files whose *name* matches a glob, using ``rg --files``."""
     if not ripgrep_available():
@@ -124,7 +124,7 @@ async def search_files(
     )
 
 
-async def _run(args: list[str], timeout: float) -> str:  # noqa: ASYNC109
+async def _run(args: list[str], timeout: float) -> str:
     try:
         process = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE

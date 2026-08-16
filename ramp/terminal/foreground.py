@@ -80,7 +80,7 @@ async def run_command(
     command: str,
     workdir: Path,
     *,
-    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - needed to kill the process group
+    timeout: float = DEFAULT_TIMEOUT,
     state: ShellState | None = None,
     env: dict[str, str] | None = None,
     max_output: int = MAX_OUTPUT_BYTES,

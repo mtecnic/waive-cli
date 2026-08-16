@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
+from ramp.terminal.pty import run_in_pty
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
@@ -25,6 +26,13 @@ class TerminalInput(BaseModel):
         description=(
             "Run detached and return immediately. Use for servers and watchers; poll "
             "with the `process` tool."
+        ),
+    )
+    pty: bool = Field(
+        default=False,
+        description=(
+            "Attach a pseudo-terminal. Only needed for programs that refuse to run "
+            "without one, or that check isatty() and behave differently."
         ),
     )
 
@@ -58,6 +66,19 @@ class TerminalTool(ToolBase[TerminalInput]):
                     f"Use the `process` tool to poll, read its log, or kill it."
                 ),
                 metadata={"process_id": process.id},
+            )
+
+        if args.pty:
+            pty_result = await run_in_pty(
+                args.command,
+                context.workdir,
+                timeout=float(args.timeout),
+                max_output=context.max_output_bytes,
+            )
+            return ToolResult(
+                content=pty_result.output.strip() or "[no output]",
+                is_error=not pty_result.ok,
+                metadata={"exit_code": pty_result.exit_code, "pty": True},
             )
 
         result = await run_command(

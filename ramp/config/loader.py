@@ -23,6 +23,7 @@ from typing import Any
 
 import yaml
 
+from ramp.config.migrate import migrate
 from ramp.config.recovery import backup_corrupt_file
 from ramp.config.schema import Config
 from ramp.error.types import ConfigError
@@ -109,6 +110,10 @@ def load_config(
     merged: dict[str, Any] = {}
     for layer_name in _LAYER_ORDER:
         merged = deep_merge(merged, layers[layer_name])
+
+    merged, migrated = migrate(merged)
+    if migrated:
+        log.info("configuration was migrated from an older schema")
 
     merged["profile"] = resolved_profile
     merged.setdefault("workdir", workdir)
