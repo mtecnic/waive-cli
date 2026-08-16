@@ -63,8 +63,12 @@ def run(
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the final answer")] = False,
     reasoning: Annotated[bool, typer.Option("--reasoning", help="Show the model's thinking")] = False,
     plan: Annotated[bool, typer.Option("--plan", help="Investigate only; change nothing")] = False,
-    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt")] = False,
-    safe: Annotated[bool, typer.Option("--safe", help="Permission mode: confirm every change")] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Shorthand for --mode auto")] = False,
+    safe: Annotated[bool, typer.Option("--safe", help="Shorthand for --mode manual")] = False,
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="plan | manual | normal | auto"),
+    ] = None,
     tools: Annotated[
         str | None, typer.Option("--tools", help="Limit toolsets, e.g. 'file,shell'")
     ] = None,
@@ -87,10 +91,12 @@ def run(
         console.print("[red]--auto and --safe are opposites; pick one[/]")
         raise typer.Exit(2)
 
+    resolved_mode, plan = _resolve_mode(mode, auto=auto, safe=safe, plan=plan)
+
     _run(
         _run_agent(
             text, model, session, workdir, profile, yes, quiet, reasoning, plan,
-            mode=("auto" if auto else "safe" if safe else None),
+            mode=resolved_mode,
             packs=[p.strip() for p in tools.split(",")] if tools else None,
             until=until,
             attempts=attempts,
@@ -174,6 +180,33 @@ async def _run_agent(
             raise typer.Exit(1)
     finally:
         await runtime.aclose()
+
+
+def _resolve_mode(
+    name: str | None, *, auto: bool, safe: bool, plan: bool
+) -> tuple[str | None, bool]:
+    """Turn the mode flags into (permission preset, plan mode).
+
+    --mode takes the friendly names the TUI dial uses, so the two front ends describe
+    the same thing the same way.
+    """
+    from ramp.tui import modes
+
+    if name:
+        resolved = modes.resolve(name)
+        if resolved is None:
+            console.print(
+                f"[red]unknown mode {name!r}[/] — expected plan, manual, normal or auto"
+            )
+            raise typer.Exit(2)
+        spec = modes.spec_for(resolved)
+        return spec.permission, spec.plan
+
+    if auto:
+        return "auto", plan
+    if safe:
+        return "safe", plan
+    return None, plan
 
 
 @app.command()

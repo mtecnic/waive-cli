@@ -103,6 +103,11 @@ its first line.
   editor's own undo stack.
 - `ENABLE_COMMAND_PALETTE = False`; Textual binds ctrl+p to its palette, which
   collided with plan mode and duplicated the footer entry.
+- `tui/modes.py` is the one dial. Permission mode and plan mode are two switches
+  internally, but a user is asking one question — how much may ramp do unasked — so
+  the UI shows one badge. `modes.current()` reads the dial back off the switches, and
+  a test asserts every mode round-trips. shift+tab cycles least→most autonomous and
+  wraps at the *safe* end, never one keystroke past AUTO.
 
 Textual 8.x `Static` does not expose its content back, so widgets keep their text on
 themselves (`notice_text`, `prompt_text`, `body_text`, `last_text`) for tests.

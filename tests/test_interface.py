@@ -177,18 +177,24 @@ class TestSlashCommands:
 
 
 class TestStatusBar:
-    async def test_active_modes_are_shown(self, runtime: Runtime) -> None:
+    async def test_the_active_mode_is_shown(self, runtime: Runtime) -> None:
+        """One dial, one badge.
+
+        Plan and permission are two switches internally; showing both at once would
+        let the status bar contradict itself.
+        """
+        from ramp.tui.modes import Mode
+
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            runtime.plan_mode = True
-            runtime.permission.mode = "auto"
-            app.refresh_status()
-            await pilot.pause()
 
-            rendered = app.status.last_text
-            assert "PLAN" in rendered
-            assert "AUTO" in rendered
+            await app.set_mode(Mode.PLAN)
+            assert "PLAN" in app.status.last_text
+
+            await app.set_mode(Mode.AUTO)
+            assert "AUTO" in app.status.last_text
+            assert "PLAN" not in app.status.last_text
 
 
 class TestRunUntil:
