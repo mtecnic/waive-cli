@@ -15,8 +15,6 @@ import sys
 from dataclasses import dataclass, field
 
 from rich.console import Console
-from rich.markdown import Markdown
-from rich.syntax import Syntax
 
 from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
@@ -200,11 +198,3 @@ async def _ask(console: Console, prompt: str) -> str:
         return ""
     console.print(prompt, end="")
     return await asyncio.to_thread(sys.stdin.readline)
-
-
-def render_markdown(console: Console, text: str) -> None:
-    console.print(Markdown(text))
-
-
-def render_diff(console: Console, diff: str) -> None:
-    console.print(Syntax(diff, "diff", theme="ansi_dark", background_color="default"))
