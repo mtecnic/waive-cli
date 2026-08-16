@@ -165,6 +165,7 @@ class AgentLoop:
 
         final_text = ""
         usage: TokenUsage | None = None
+        hit_limit = False
 
         while stats.iterations < self.max_iterations:
             _check_cancel(cancel)
@@ -212,6 +213,7 @@ class AgentLoop:
                 final_text = completion.text
                 break
         else:
+            hit_limit = True
             final_text = await self._handle_max_iterations(actor, stats)
 
         await actor.publish(
@@ -226,6 +228,7 @@ class AgentLoop:
                 context_window=resolved.context_window,
                 context_measured=usage.measured if usage else False,
                 files_changed=list(stats.files_changed),
+                hit_iteration_limit=hit_limit,
             )
         )
 

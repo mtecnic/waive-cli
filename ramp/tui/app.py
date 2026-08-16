@@ -28,6 +28,7 @@ from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Footer, Header, Static
 
+from ramp.agent.goal import GoalTurn, TurnResult
 from ramp.agent.loop import AgentLoop
 from ramp.cli.runtime import Runtime
 from ramp.context.references import expand
@@ -169,6 +170,8 @@ class RampApp(App[None]):
         self._reasoning = ""
         self._last_reasoning = ""
         self._tokens = ""
+        self._turn_done: asyncio.Future[TurnResult] | None = None
+        self._goal_task: asyncio.Task[None] | None = None
 
     # --- layout ---------------------------------------------------------------------
 
@@ -246,6 +249,12 @@ class RampApp(App[None]):
             await dispatch(self, *command)
             return
 
+        if self.goal_running:
+            await self.write(
+                "a goal loop is running — ctrl+c to stop it first", "warning"
+            )
+            return
+
         if self._busy:
             await self.write("still working — ctrl+c to cancel first", "warning")
             return
@@ -269,6 +278,14 @@ class RampApp(App[None]):
     # --- actions --------------------------------------------------------------------
 
     async def action_cancel(self) -> None:
+        if self.goal_running and self._goal_task is not None:
+            self._goal_task.cancel()
+            self._goal_task = None
+            if self.actor is not None and self._busy:
+                await self.actor.request_cancel()
+            await self.write("stopping the goal loop…", "warning")
+            return
+
         if self.actor is not None and self._busy:
             await self.write("cancelling…", "warning")
             await self.actor.request_cancel()
@@ -340,6 +357,85 @@ class RampApp(App[None]):
             elapsed=elapsed,
             tokens=self._tokens,
         )
+
+    # --- goal loop --------------------------------------------------------------------
+
+    @property
+    def goal_running(self) -> bool:
+        return self._goal_task is not None and not self._goal_task.done()
+
+    async def start_goal(
+        self, goal: str, *, max_turns: int, verify_command: str | None
+    ) -> None:
+        """Run a goal loop in the background so the UI stays responsive."""
+        from ramp.agent.goal import GoalRunner
+        from ramp.cli.loop import CommandCheck
+
+        check = (
+            CommandCheck(command=verify_command, workdir=self.runtime.workdir)
+            if verify_command
+            else None
+        )
+
+        await self.write(
+            f"goal: {goal}", "success"
+        )
+        await self.write(
+            f"up to {max_turns} turns · "
+            + (f"until `{verify_command}` passes" if check else "judged each turn")
+            + " · ctrl+c stops",
+        )
+
+        cancelled = False
+
+        def stop() -> bool:
+            return cancelled
+
+        runner = GoalRunner(
+            runner=self._run_goal_turn,
+            verify=(check.run if check else None),
+            max_turns=max_turns,
+            on_turn=self._show_goal_turn,
+            should_stop=stop,
+        )
+
+        async def drive() -> None:
+            nonlocal cancelled
+            try:
+                outcome = await runner.run(goal)
+            except asyncio.CancelledError:
+                cancelled = True
+                await self.write("goal loop cancelled", "warning")
+                raise
+            await self.write(
+                outcome.summary(),
+                "success" if outcome.succeeded else "warning",
+            )
+
+        self._goal_task = asyncio.create_task(drive(), name="goal-loop")
+
+    async def _run_goal_turn(self, prompt: str) -> TurnResult:
+        """Send one prompt and wait for the turn to finish, reporting what changed."""
+        if self.actor is None:
+            return TurnResult()
+
+        loop = asyncio.get_running_loop()
+        self._turn_done = loop.create_future()
+        await self.actor.prompt(prompt)
+        try:
+            return await self._turn_done
+        finally:
+            self._turn_done = None
+
+    def _show_goal_turn(self, turn: GoalTurn) -> None:
+        """Mark each turn in the transcript so a long loop is followable."""
+        mark = (
+            ""
+            if turn.verified is None
+            else (" · verified" if turn.verified else " · check still failing")
+        )
+        changed = f" · {', '.join(turn.files_changed[:4])}" if turn.files_changed else ""
+        self.call_later(self.write, f"— goal turn {turn.number}{mark}{changed} —")
 
     @property
     def last_reasoning(self) -> str:
@@ -429,6 +525,13 @@ class RampApp(App[None]):
             case ev.TurnComplete() as complete:
                 self.last_context = _context_text(complete)
                 self._tokens = _token_text(complete)
+                self._resolve_turn(
+                    TurnResult(
+                        text=complete.text,
+                        files_changed=list(complete.files_changed),
+                        hit_limit=complete.hit_iteration_limit,
+                    )
+                )
                 await self._finish_turn()
                 if complete.files_changed:
                     await self.write(
@@ -438,10 +541,12 @@ class RampApp(App[None]):
                     )
 
             case ev.TurnCancelled(reason=reason):
+                self._resolve_turn(TurnResult())
                 await self._finish_turn()
                 await self.write(reason, "warning")
 
             case ev.ErrorEvent() as error:
+                self._resolve_turn(TurnResult())
                 await self._finish_turn()
                 await self.write(error.message, "error")
 
@@ -475,6 +580,15 @@ class RampApp(App[None]):
         self._busy = False
         self._assistant = None
         self.refresh_status()
+
+    def _resolve_turn(self, result: TurnResult) -> None:
+        """Release a goal loop waiting on this turn.
+
+        Resolved on cancellation and error too, or the loop would hang forever waiting
+        for a turn that already ended.
+        """
+        if self._turn_done is not None and not self._turn_done.done():
+            self._turn_done.set_result(result)
 
     async def _clear_thinking(self) -> None:
         if self._thinking is not None:

@@ -33,6 +33,8 @@ class HeadlessRenderer:
     _in_text: bool = field(default=False, init=False)
     _in_reasoning: bool = field(default=False, init=False)
     _final_text: str = field(default="", init=False)
+    last_files_changed: list[str] = field(default_factory=list, init=False)
+    last_hit_limit: bool = field(default=False, init=False)
 
     async def run(self, actor: SessionActor, prompt: str) -> str:
         """Send one prompt and render until the turn ends. Returns the final text."""
@@ -104,6 +106,12 @@ class HeadlessRenderer:
             case ev.TurnComplete() as complete:
                 self._close_all()
                 self._final_text = complete.text
+                self.last_files_changed = list(complete.files_changed)
+                self.last_hit_limit = complete.hit_iteration_limit
+                if complete.files_changed and not self.quiet:
+                    self.console.print(
+                        f"[green]changed:[/] {', '.join(complete.files_changed)}"
+                    )
                 if not self.quiet:
                     self.console.print(_summary_line(complete), style="dim")
 
