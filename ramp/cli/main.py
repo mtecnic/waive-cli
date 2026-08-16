@@ -63,6 +63,16 @@ def run(
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the final answer")] = False,
     reasoning: Annotated[bool, typer.Option("--reasoning", help="Show the model's thinking")] = False,
     plan: Annotated[bool, typer.Option("--plan", help="Investigate only; change nothing")] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt")] = False,
+    safe: Annotated[bool, typer.Option("--safe", help="Permission mode: confirm every change")] = False,
+    tools: Annotated[
+        str | None, typer.Option("--tools", help="Limit toolsets, e.g. 'file,shell'")
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", help="Retry until this command exits 0, e.g. 'pytest -q'"),
+    ] = None,
+    attempts: Annotated[int, typer.Option("--attempts", help="Max --until attempts")] = 5,
 ) -> None:
     """Run the agent on a task, headless.
 
@@ -73,7 +83,19 @@ def run(
         console.print("[red]no prompt given[/]")
         raise typer.Exit(2)
 
-    _run(_run_agent(text, model, session, workdir, profile, yes, quiet, reasoning, plan))
+    if auto and safe:
+        console.print("[red]--auto and --safe are opposites; pick one[/]")
+        raise typer.Exit(2)
+
+    _run(
+        _run_agent(
+            text, model, session, workdir, profile, yes, quiet, reasoning, plan,
+            mode=("auto" if auto else "safe" if safe else None),
+            packs=[p.strip() for p in tools.split(",")] if tools else None,
+            until=until,
+            attempts=attempts,
+        )
+    )
 
 
 async def _run_agent(
@@ -86,10 +108,23 @@ async def _run_agent(
     quiet: bool,
     reasoning: bool,
     plan_mode: bool = False,
+    mode: str | None = None,
+    packs: list[str] | None = None,
+    until: str | None = None,
+    attempts: int = 5,
 ) -> None:
+    from ramp.cli.loop import CommandCheck, run_until
     from ramp.context.references import expand
 
-    runtime = await Runtime.create(workdir=workdir, profile=profile)
+    overrides: dict[str, object] = {}
+    if mode is not None:
+        overrides["permission"] = {"mode": mode}
+    if packs:
+        overrides["tool"] = {"packs": packs}
+
+    runtime = await Runtime.create(
+        workdir=workdir, profile=profile, cli_overrides=overrides or None
+    )
     runtime.plan_mode = plan_mode
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
@@ -107,8 +142,36 @@ async def _run_agent(
                 console.print(f"[dim]included: {', '.join(expansion.included)}[/]")
 
         renderer = HeadlessRenderer(console=console, show_reasoning=reasoning, quiet=quiet)
-        await renderer.run(actor, expansion.prompt)
+
+        if until is None:
+            await renderer.run(actor, expansion.prompt)
+            await actor.stop()
+            return
+
+        # --until measures success by running the command itself, so a self-reported
+        # success that does not survive it is simply another iteration.
+        check = CommandCheck(command=until, workdir=runtime.workdir)
+
+        async def one_attempt(task: str) -> str:
+            return await renderer.run(actor, task)
+
+        def report(attempt: object) -> None:
+            number = attempt.number  # type: ignore[attr-defined]
+            passed = attempt.passed  # type: ignore[attr-defined]
+            mark = "[green]✓[/]" if passed else "[yellow]✗[/]"
+            console.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
+
+        outcome = await run_until(
+            expansion.prompt, check, one_attempt,
+            max_attempts=attempts, on_attempt=report,
+        )
         await actor.stop()
+
+        if outcome.succeeded:
+            console.print(f"\n[green]✓ `{until}` passes[/] [dim]after {outcome.count} attempt(s)[/]")
+        else:
+            console.print(f"\n[red]✗ {outcome.reason}[/]")
+            raise typer.Exit(1)
     finally:
         await runtime.aclose()
 
@@ -118,15 +181,44 @@ def tui(
     model: Annotated[str | None, typer.Option("--model", "-m", help="provider/model")] = None,
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     profile: Annotated[str | None, typer.Option("--profile", "-p")] = None,
+    plan: Annotated[bool, typer.Option("--plan", help="Start in plan mode")] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt")] = False,
+    safe: Annotated[bool, typer.Option("--safe", help="Permission mode: confirm changes")] = False,
+    tools: Annotated[str | None, typer.Option("--tools", help="Limit toolsets")] = None,
 ) -> None:
     """Launch the interactive terminal UI."""
-    _run(_tui(model, workdir, profile))
+    if auto and safe:
+        console.print("[red]--auto and --safe are opposites; pick one[/]")
+        raise typer.Exit(2)
+    _run(
+        _tui(
+            model, workdir, profile, plan,
+            "auto" if auto else "safe" if safe else None,
+            [p.strip() for p in tools.split(",")] if tools else None,
+        )
+    )
 
 
-async def _tui(model: str | None, workdir: Path | None, profile: str | None) -> None:
+async def _tui(
+    model: str | None,
+    workdir: Path | None,
+    profile: str | None,
+    plan: bool = False,
+    mode: str | None = None,
+    packs: list[str] | None = None,
+) -> None:
     from ramp.tui import launch
 
-    runtime = await Runtime.create(workdir=workdir, profile=profile)
+    overrides: dict[str, object] = {}
+    if mode is not None:
+        overrides["permission"] = {"mode": mode}
+    if packs:
+        overrides["tool"] = {"packs": packs}
+
+    runtime = await Runtime.create(
+        workdir=workdir, profile=profile, cli_overrides=overrides or None
+    )
+    runtime.plan_mode = plan
     # launch() owns the runtime from here; RampApp.on_unmount closes it.
     await launch(runtime, model)
 
@@ -331,6 +423,220 @@ async def _tools() -> None:
                 tool.description.split(".")[0][:60],
             )
         console.print(table)
+    finally:
+        await runtime.aclose()
+
+
+@app.command(name="continue")
+def continue_command(
+    prompt: Annotated[list[str] | None, typer.Argument(help="What to do next")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Resume the most recent session, without having to copy its id."""
+    _run(_continue(" ".join(prompt) if prompt else "", yes))
+
+
+async def _continue(prompt: str, assume_yes: bool) -> None:
+    runtime = await Runtime.create()
+    try:
+        sessions = await runtime.store.list_sessions(limit=1, profile=runtime.config.profile)
+        if not sessions:
+            console.print("[yellow]no sessions to continue[/]")
+            raise typer.Exit(1)
+        latest = sessions[0]
+        count = await runtime.store.count_messages(latest.id)
+        console.print(
+            f"[dim]resuming {latest.id[:8]} ({count} messages, "
+            f"{latest.updated_at:%m-%d %H:%M})[/]"
+        )
+    finally:
+        await runtime.aclose()
+
+    if not prompt:
+        console.print("[dim]give it something to do, e.g. `ramp continue \"now add tests\"`[/]")
+        raise typer.Exit(2)
+
+    await _run_agent(prompt, None, latest.id, None, None, assume_yes, False, False)
+
+
+@app.command()
+def check(
+    paths: Annotated[list[str] | None, typer.Argument(help="Files or dirs")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+) -> None:
+    """Run static diagnostics yourself -- the same check the agent uses."""
+    _run(_check(paths, workdir))
+
+
+async def _check(paths: list[str] | None, workdir: Path | None) -> None:
+    from ramp.file.diagnostics import available_checkers, run_diagnostics
+
+    root = (workdir or Path.cwd()).resolve()
+    found = available_checkers(root=root)
+    if not found:
+        console.print(
+            "[yellow]no checkers found.[/] Install ruff, mypy, pyright or tsc "
+            "in the project's .venv or on PATH."
+        )
+        raise typer.Exit(1)
+
+    console.print(f"[dim]running {', '.join(c.name for c in found)}…[/]")
+    report = await run_diagnostics(root, paths or None)
+    console.print(report.render())
+    if report.errors:
+        raise typer.Exit(1)
+
+
+memory_app = typer.Typer(help="Inspect what ramp remembers between sessions.")
+app.add_typer(memory_app, name="memory")
+
+
+@memory_app.command("list")
+def memory_list() -> None:
+    """Show everything ramp is carrying into each conversation."""
+    _run(_memory_list())
+
+
+async def _memory_list() -> None:
+    runtime = await Runtime.create()
+    try:
+        scopes = runtime.memory.scopes()
+        if not scopes:
+            console.print("[dim]nothing remembered[/]")
+            return
+        for scope in scopes:
+            content = runtime.memory.read(scope)
+            if content:
+                console.print(f"[bold]{scope}[/]")
+                for line in content.splitlines():
+                    console.print(f"  {line}")
+                console.print()
+        console.print(f"[dim]{len(runtime.memory.render())} chars, "
+                      f"budget {runtime.memory.budget}[/]")
+    finally:
+        await runtime.aclose()
+
+
+@memory_app.command("add")
+def memory_add(
+    text: Annotated[str, typer.Argument(help="The fact to remember")],
+    scope: Annotated[str, typer.Option("--scope", "-s")] = "project",
+) -> None:
+    """Record a durable fact yourself."""
+    _run(_memory_write("add", scope, text))
+
+
+@memory_app.command("forget")
+def memory_forget(
+    text: Annotated[str, typer.Argument(help="Substring of the entry to drop")],
+    scope: Annotated[str, typer.Option("--scope", "-s")] = "project",
+) -> None:
+    """Remove a remembered fact."""
+    _run(_memory_write("forget", scope, text))
+
+
+async def _memory_write(action: str, scope: str, text: str) -> None:
+    runtime = await Runtime.create()
+    try:
+        if action == "add":
+            runtime.memory.append(scope, text)
+            console.print(f"[green]✓[/] remembered in {scope}")
+        elif runtime.memory.remove(scope, text):
+            console.print(f"[green]✓[/] removed from {scope}")
+        else:
+            console.print(f"[yellow]nothing matching {text!r} in {scope}[/]")
+            raise typer.Exit(1)
+    finally:
+        await runtime.aclose()
+
+
+@app.command()
+def skills(
+    task: Annotated[str | None, typer.Argument(help="Show which skills a task matches")] = None,
+) -> None:
+    """List available skills, or check which ones a task would load."""
+    _run(_skills(task))
+
+
+async def _skills(task: str | None) -> None:
+    runtime = await Runtime.create()
+    try:
+        loaded = runtime.skills.load()
+        if not loaded:
+            console.print("[dim]no skills found[/]")
+            console.print(f"[dim]add markdown files to {runtime.paths.skills_dir}[/]")
+            return
+
+        if task:
+            selected = {s.name for s in runtime.skills.select(task)}
+            console.print(f"[dim]for: {task}[/]\n")
+        else:
+            selected = set()
+
+        table = Table(show_header=True, header_style="bold", box=None)
+        table.add_column("skill")
+        table.add_column("triggers")
+        table.add_column("description")
+        for skill in loaded:
+            name = f"[green]{skill.name} ←[/]" if skill.name in selected else skill.name
+            table.add_row(name, ", ".join(skill.triggers[:4]), skill.description[:50])
+        console.print(table)
+        if task and not selected:
+            console.print("\n[dim]no skill matched this task[/]")
+    finally:
+        await runtime.aclose()
+
+
+@app.command()
+def watch(
+    patterns: Annotated[list[str] | None, typer.Argument(help="Globs, e.g. '**/*.py'")] = None,
+    prompt: Annotated[
+        str | None, typer.Option("--prompt", help="What to do; {files} is substituted")
+    ] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    interval: Annotated[float, typer.Option("--interval", help="Poll seconds")] = 2.0,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Watch files and run the agent whenever they change."""
+    _run(_watch(patterns or ["**/*.py"], prompt, workdir, interval, yes))
+
+
+async def _watch(
+    patterns: list[str],
+    prompt: str | None,
+    workdir: Path | None,
+    interval: float,
+    assume_yes: bool,
+) -> None:
+    from ramp.cli.loop import WatchState
+    from ramp.cli.loop import watch as watch_loop
+
+    runtime = await Runtime.create(workdir=workdir)
+    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    runtime.set_escalation_handler(make_escalation_handler(console))
+
+    try:
+        state = WatchState(
+            root=runtime.workdir, patterns=patterns, ignore=runtime.ignore
+        )
+        watched = len(state.scan())
+        console.print(
+            f"[dim]watching {watched} file(s) matching {', '.join(patterns)} "
+            f"in {runtime.workdir}[/]"
+        )
+        console.print("[dim]Ctrl+C to stop[/]\n")
+
+        async def react(task: str, changed: list[str]) -> None:
+            console.print(f"[cyan]▸ changed:[/] {', '.join(changed[:5])}")
+            _, actor, _ = await runtime.start_session()
+            renderer = HeadlessRenderer(console=console)
+            await renderer.run(actor, task)
+            await actor.stop()
+            console.print()
+
+        await watch_loop(
+            state, react, poll_seconds=interval, prompt_template=prompt or ""
+        )
     finally:
         await runtime.aclose()
 

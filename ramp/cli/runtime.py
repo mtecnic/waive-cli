@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ramp.agent.checkpoint import GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, build_summarizer
+from ramp.agent.delegation import Delegator
 from ramp.agent.loop import AgentLoop
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
@@ -34,6 +35,7 @@ from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
+from ramp.session.events import ErrorEvent, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
 from ramp.tool.base import ToolContext
@@ -171,7 +173,67 @@ class Runtime:
             )
         return self._terminals[session_id]
 
-    def tool_context(self, session_id: str) -> ToolContext:
+    def subagent_runner(self) -> Callable[[str], Awaitable[str]]:
+        """Builds the callable that runs one subagent turn.
+
+        A subagent gets its own session and a read-only tool set, and crucially no
+        delegator of its own -- that is what enforces depth 1. Its transcript never
+        reaches the parent; only the text it returns does.
+        """
+
+        async def run(prompt: str) -> str:
+            session = await self.store.create_session(
+                workdir=str(self.workdir),
+                profile=self.config.profile,
+                title="subagent",
+            )
+            context = self.tool_context(session.id, read_only=True, delegate=False)
+            loop = AgentLoop(
+                store=self.store,
+                registry=self.registry,
+                providers=self.providers,
+                context_builder=ContextBuilder(
+                    workdir=self.workdir,
+                    memory=self.memory,
+                    skills=self.skills,
+                    include_planning=False,
+                    model_ref=self.config.model.default,
+                ),
+                tool_context=context,
+                escalator=self.escalator,
+                model_ref=self.config.model.default,
+                # Bounded harder than the parent: a subagent that cannot finish in
+                # this many steps is not going to, and it is burning the user's time.
+                max_iterations=min(self.config.agent.max_iterations, 15),
+                max_parallel_tools=self.config.agent.max_parallel_tools,
+                doom_threshold=self.config.agent.doom_threshold,
+            )
+
+            collected: list[str] = []
+            actor = SessionActor(session.id, loop.run_turn)
+            actor.start()
+
+            async def drain() -> None:
+                async for event in actor.events():
+                    if isinstance(event, TurnComplete):
+                        collected.append(event.text)
+                        return
+                    if isinstance(event, (TurnCancelled, ErrorEvent)):
+                        return
+
+            import asyncio
+
+            task = asyncio.create_task(drain())
+            await actor.prompt(prompt)
+            await task
+            await actor.stop()
+            return collected[0] if collected else "[the subagent returned nothing]"
+
+        return run
+
+    def tool_context(
+        self, session_id: str, *, read_only: bool | None = None, delegate: bool = True
+    ) -> ToolContext:
         return ToolContext(
             session_id=session_id,
             workdir=self.workdir,
@@ -184,7 +246,10 @@ class Runtime:
             output_store=self.output_store,
             ignore=self.ignore,
             hooks=self.hooks,
-            read_only=self.plan_mode,
+            read_only=self.plan_mode if read_only is None else read_only,
+            delegator=(
+                Delegator(self.subagent_runner(), max_concurrent=2) if delegate else None
+            ),
             max_result_chars=self.config.tool.max_result_chars,
             max_output_bytes=self.config.terminal.max_output_bytes,
         )

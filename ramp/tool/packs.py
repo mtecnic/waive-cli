@@ -23,9 +23,12 @@ PACKS: dict[str, tuple[str, ...]] = {
     "shell": ("terminal",),
     "memory": ("memory",),
     "mcp": ("mcp",),
-    # Everything a read-only investigation needs.
-    "readonly": ("file", "planning", "memory"),
 }
+
+# Packs defined by what a tool DOES rather than which group it is in. "readonly"
+# cannot be a list of toolsets: patch and write_file live in the `file` toolset
+# alongside read_file, so a toolset-based readonly pack would permit writing.
+SEMANTIC_PACKS = frozenset({"readonly"})
 
 
 @dataclass(slots=True)
@@ -34,9 +37,12 @@ class PackSelection:
 
     enabled: set[str] = field(default_factory=set)
     disabled_tools: set[str] = field(default_factory=set)
+    require_read_only: bool = False
 
-    def allows(self, toolset: str, tool_name: str) -> bool:
+    def allows(self, toolset: str, tool_name: str, mutates: bool = True) -> bool:
         if tool_name in self.disabled_tools:
+            return False
+        if self.require_read_only and mutates:
             return False
         return not self.enabled or toolset in self.enabled
 
@@ -48,9 +54,17 @@ def resolve(packs: list[str] | None, disabled: list[str] | None = None) -> PackS
     without having to be registered here first.
     """
     enabled: set[str] = set()
+    read_only = False
     for name in packs or []:
+        if name in SEMANTIC_PACKS:
+            read_only = True
+            continue
         enabled.update(PACKS.get(name, (name,)))
-    return PackSelection(enabled=enabled, disabled_tools=set(disabled or []))
+    return PackSelection(
+        enabled=enabled,
+        disabled_tools=set(disabled or []),
+        require_read_only=read_only,
+    )
 
 
 def describe(registry: ToolRegistry) -> dict[str, list[str]]:

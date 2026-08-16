@@ -171,7 +171,14 @@ def _env_layer(env: Mapping[str, str]) -> dict[str, Any]:
     ``RAMP_AGENT__MAX_ITERATIONS=10`` sets ``agent.max_iterations``. The double
     underscore is the nesting separator, because single underscores already appear
     inside key names.
+
+    A variable whose top-level segment is not a real config field is ignored with a
+    warning rather than failing validation. The schema forbids unknown keys so that a
+    typo in a config *file* is loud, but the environment is shared with everything
+    else on the machine -- an unrelated ``RAMP_DEBUG=1`` must not make ramp
+    unstartable.
     """
+    known = set(Config.model_fields)
     layer: dict[str, Any] = {}
     for raw_key, raw_value in env.items():
         if not raw_key.startswith(ENV_PREFIX):
@@ -182,6 +189,9 @@ def _env_layer(env: Mapping[str, str]) -> dict[str, Any]:
 
         path = [part.lower() for part in suffix.split("__") if part]
         if not path:
+            continue
+        if path[0] not in known:
+            log.debug("ignoring %s: %r is not a configuration key", raw_key, path[0])
             continue
 
         cursor = layer
