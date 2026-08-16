@@ -39,6 +39,8 @@ DESCRIPTIONS: dict[str, str] = {
     "agent.compaction_threshold": "Context fraction at which history is summarised (0.85 = 85%).",
     "agent.compaction_reserve_tokens": "Headroom kept so a summary itself cannot overflow.",
     "agent.max_parallel_tools": "Independent tool calls run at once in a single turn.",
+    "agent.subagent_max_iterations": "Tool-call rounds a subagent gets before it reports back.",
+    "agent.max_subagents": "Subagents that may investigate at once.",
     "agent.checkpoint_enabled": "Take a git checkpoint before the first edit of a turn (`ramp undo`).",
     # tool
     "tool.max_result_chars": "Model-facing size cap per tool result; larger output spills to disk.",

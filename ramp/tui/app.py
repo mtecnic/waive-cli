@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -164,7 +165,10 @@ class RampApp(App[None]):
         self.loop: AgentLoop | None = None
         self.session_id: str | None = None
         self.last_context: str = ""
-        self._pending_ask: PendingAsk | None = None
+        # A queue, not a single slot. Parallel work (subagents, concurrent tools) can
+        # raise two questions at once; overwriting one orphans its future and the turn
+        # waiting on it hangs forever.
+        self._pending_asks: deque[PendingAsk] = deque()
         self._busy = False
         self._turn_started = 0.0
         self._assistant: AssistantMessage | None = None
@@ -242,11 +246,12 @@ class RampApp(App[None]):
     async def on_submit(self, event: PromptInput.Submitted) -> None:
         text = event.text
 
-        # An outstanding permission question takes priority over a new prompt.
-        if self._pending_ask is not None:
-            ask, self._pending_ask = self._pending_ask, None
+        # An outstanding question takes priority over a new prompt.
+        if self._pending_asks:
+            ask = self._pending_asks.popleft()
             if not ask.future.done():
                 ask.future.set_result(text)
+            await self._show_next_ask()
             return
 
         command = parse(text)
@@ -284,6 +289,10 @@ class RampApp(App[None]):
     # --- actions --------------------------------------------------------------------
 
     async def action_cancel(self) -> None:
+        released = self._release_pending_asks()
+        if released:
+            await self.write(f"dismissed {released} unanswered question(s)", "warning")
+
         if self.goal_running and self._goal_task is not None:
             self._goal_task.cancel()
             self._goal_task = None
@@ -350,13 +359,43 @@ class RampApp(App[None]):
         )
 
     async def _ask(self, text: str) -> str:
-        """Put a question on screen and await the next submitted line."""
-        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        self._pending_ask = PendingAsk(text=text, future=future)
+        """Put a question on screen and await the next submitted line.
 
-        await self.write(text, "warning")
-        self.prompt.focus()
+        Questions queue rather than replace each other. Two arriving at once is normal
+        -- parallel tool calls, or several subagents -- and losing one wedges whatever
+        was waiting on it.
+        """
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        ask = PendingAsk(text=text, future=future)
+        self._pending_asks.append(ask)
+
+        if len(self._pending_asks) == 1:
+            await self.write(text, "warning")
+            self.prompt.focus()
+        else:
+            await self.write(
+                f"[dim]({len(self._pending_asks) - 1} more question(s) queued)[/]"
+            )
         return await future
+
+    async def _show_next_ask(self) -> None:
+        if self._pending_asks:
+            await self.write(self._pending_asks[0].text, "warning")
+            self.prompt.focus()
+
+    def _release_pending_asks(self, answer: str = "") -> int:
+        """Answer every outstanding question, so nothing is left waiting.
+
+        Used by cancel: an unanswered question holds a turn open indefinitely, and the
+        UI reports "still working" with no way to proceed.
+        """
+        count = 0
+        while self._pending_asks:
+            ask = self._pending_asks.popleft()
+            if not ask.future.done():
+                ask.future.set_result(answer)
+                count += 1
+        return count
 
     # --- status ---------------------------------------------------------------------
 

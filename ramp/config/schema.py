@@ -68,6 +68,10 @@ class AgentConfig(BaseModel):
     # Reserve headroom so a compaction summary itself cannot overflow the window.
     compaction_reserve_tokens: int = 4096
     max_parallel_tools: int = 4
+    # Subagents are bounded harder than the parent, but exploring a large codebase
+    # legitimately takes steps -- too tight and every subagent ends on its cap.
+    subagent_max_iterations: int = 30
+    max_subagents: int = 3
     checkpoint_enabled: bool = True
 
 

@@ -200,11 +200,17 @@ class Runtime:
                     model_ref=self.config.model.default,
                 ),
                 tool_context=context,
-                escalator=self.escalator,
+                # Its own escalator, never the user's. A subagent that gets stuck
+                # returns what it has; it must not raise a prompt the user did not
+                # ask for, and two subagents must not race to ask at once.
+                escalator=Escalator(),
                 model_ref=self.config.model.default,
-                # Bounded harder than the parent: a subagent that cannot finish in
-                # this many steps is not going to, and it is burning the user's time.
-                max_iterations=min(self.config.agent.max_iterations, 15),
+                # Bounded harder than the parent, but not so hard that exploring a
+                # large codebase always ends on the cap.
+                max_iterations=min(
+                    self.config.agent.max_iterations,
+                    self.config.agent.subagent_max_iterations,
+                ),
                 max_parallel_tools=self.config.agent.max_parallel_tools,
                 doom_threshold=self.config.agent.doom_threshold,
             )
@@ -248,7 +254,12 @@ class Runtime:
             hooks=self.hooks,
             read_only=self.plan_mode if read_only is None else read_only,
             delegator=(
-                Delegator(self.subagent_runner(), max_concurrent=2) if delegate else None
+                Delegator(
+                    self.subagent_runner(),
+                    max_concurrent=self.config.agent.max_subagents,
+                )
+                if delegate
+                else None
             ),
             max_result_chars=self.config.tool.max_result_chars,
             max_output_bytes=self.config.terminal.max_output_bytes,
