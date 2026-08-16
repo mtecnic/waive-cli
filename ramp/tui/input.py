@@ -90,8 +90,19 @@ class PromptInput(TextArea):
             super().__init__()
             self.text = text
 
+    PLACEHOLDER = "Ask ramp to do something…   (/help for commands)"
+
     def __init__(self, completions: list[str] | None = None) -> None:
-        super().__init__("", soft_wrap=True, tab_behavior="focus", id="prompt")
+        # The placeholder is not decoration. Without it a TextArea with no border
+        # renders as a blank line, and there is no visible indication that the app
+        # accepts input at all.
+        super().__init__(
+            "",
+            soft_wrap=True,
+            tab_behavior="focus",
+            id="prompt",
+            placeholder=self.PLACEHOLDER,
+        )
         self.prompt_history = History()
         self.completions = completions or []
 

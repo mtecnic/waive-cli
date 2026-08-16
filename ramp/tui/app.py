@@ -127,8 +127,18 @@ class RampApp(App[None]):
     .thinking { color: $text-muted; margin: 0 0 0 1; }
 
     #status { height: 1; background: $panel; color: $text-muted; padding: 0 2; }
-    #hint { height: 1; padding: 0 2; }
-    #prompt { dock: bottom; border: none; padding: 0 1; max-height: 12; }
+    #hint { height: 1; padding: 0 3; color: $text-muted; }
+
+    /* The prompt needs visible chrome. A borderless TextArea with no content is an
+       invisible blank line, and the user cannot tell the app takes input. */
+    #prompt {
+        border: none;
+        border-left: thick $accent;
+        background: $boost;
+        padding: 0 1;
+        max-height: 12;
+    }
+    #prompt:focus { border-left: thick $success; }
     """
 
     BINDINGS: ClassVar = [
@@ -160,8 +170,8 @@ class RampApp(App[None]):
         yield Header(show_clock=False)
         yield VerticalScroll(id="transcript")
         yield StatusBar(id="status")
-        yield HintBar(HintBar.DEFAULT, id="hint")
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
+        yield HintBar(HintBar.DEFAULT, id="hint")
         yield Footer()
 
     @property
