@@ -63,10 +63,13 @@ class StatusBar(Static):
         context: str = "",
         modes: list[str] | None = None,
         elapsed: str = "",
+        tokens: str = "",
     ) -> None:
         left = [f"[bold]{state}[/]"]
         if elapsed:
             left.append(elapsed)
+        if tokens:
+            left.append(tokens)
 
         right = []
         if model:
@@ -144,10 +147,10 @@ class RampApp(App[None]):
     BINDINGS: ClassVar = [
         Binding("ctrl+c", "cancel", "Cancel", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
-        Binding("ctrl+l", "clear", "Clear", show=False),
+        Binding("ctrl+l", "clear", "Clear"),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
         Binding("ctrl+u", "undo", "Undo", priority=True),
-        Binding("ctrl+r", "show_diff", "Diff", priority=True, show=False),
+        Binding("ctrl+r", "show_diff", "Diff", priority=True),
     ]
 
     def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
@@ -163,6 +166,9 @@ class RampApp(App[None]):
         self._turn_started = 0.0
         self._assistant: AssistantMessage | None = None
         self._thinking: Thinking | None = None
+        self._reasoning = ""
+        self._last_reasoning = ""
+        self._tokens = ""
 
     # --- layout ---------------------------------------------------------------------
 
@@ -332,7 +338,13 @@ class RampApp(App[None]):
             context=self.last_context,
             modes=modes,
             elapsed=elapsed,
+            tokens=self._tokens,
         )
+
+    @property
+    def last_reasoning(self) -> str:
+        """The most recent turn's reasoning, for /reasoning."""
+        return self._reasoning or self._last_reasoning
 
     def current_context(self):  # type: ignore[no-untyped-def]
         """The ToolContext as it would be built right now, for /tools."""
@@ -359,7 +371,11 @@ class RampApp(App[None]):
                 self._assistant = None
                 self.refresh_status()
 
-            case ev.ReasoningDeltaEvent():
+            case ev.SessionReady() as ready:
+                await self._announce(ready)
+
+            case ev.ReasoningDeltaEvent(text=text):
+                self._reasoning += text
                 # A reasoning model can spend many seconds emitting only reasoning,
                 # which is deliberately not shown as answer text. Without a marker the
                 # UI looks frozen.
@@ -367,7 +383,7 @@ class RampApp(App[None]):
                     self._thinking = Thinking()
                     await self.mount_widget(self._thinking)
                 if self._thinking is not None:
-                    self._thinking.tick(1)
+                    self._thinking.tick(1, text if self.runtime.config.tui.show_reasoning else "")
 
             case ev.TextDeltaEvent(text=text):
                 await self._clear_thinking()
@@ -382,6 +398,10 @@ class RampApp(App[None]):
                 self._assistant = None
 
             case ev.ToolResultEvent(name=name, result=result, duration_ms=duration):
+                if result.metadata.get("hook_blocked"):
+                    await self.write(f"a pre_tool hook blocked {name}", "warning")
+                elif result.metadata.get("hook_fired"):
+                    await self.write(f"post_tool hook ran after {name}")
                 await self.mount_widget(
                     ToolOutput(
                         name,
@@ -408,7 +428,14 @@ class RampApp(App[None]):
 
             case ev.TurnComplete() as complete:
                 self.last_context = _context_text(complete)
+                self._tokens = _token_text(complete)
                 await self._finish_turn()
+                if complete.files_changed:
+                    await self.write(
+                        f"changed: {', '.join(complete.files_changed)}  ·  "
+                        "ctrl+r diff · ctrl+u undo",
+                        "success",
+                    )
 
             case ev.TurnCancelled(reason=reason):
                 await self._finish_turn()
@@ -421,7 +448,29 @@ class RampApp(App[None]):
             case _:
                 pass
 
+    async def _announce(self, ready: ev.SessionReady) -> None:
+        """Say what this session is carrying, rather than leaving it implicit."""
+        parts = [f"{ready.tools} tools"]
+        if ready.skills:
+            parts.append(f"skills: {', '.join(ready.skills)}")
+        if ready.memory_entries:
+            parts.append(f"{ready.memory_entries} memories")
+        if ready.hooks:
+            parts.append(f"{ready.hooks} hooks")
+        if ready.ignore_active:
+            parts.append(".rampignore active")
+        await self.write(" · ".join(parts))
+
+        if ready.recovered:
+            await self.write(
+                f"interrupted by an earlier crash: {'; '.join(ready.recovered)}", "warning"
+            )
+
     async def _finish_turn(self) -> None:
+        # Keep the reasoning around so /reasoning can show it after the fact.
+        if self._reasoning:
+            self._last_reasoning = self._reasoning
+            self._reasoning = ""
         await self._clear_thinking()
         self._busy = False
         self._assistant = None
@@ -435,6 +484,17 @@ class RampApp(App[None]):
 
 def _looks_like_diff(text: str | None) -> bool:
     return bool(text and text.lstrip().startswith(("---", "diff --git", "@@")))
+
+
+def _token_text(complete: ev.TurnComplete) -> str:
+    """Tokens in and out. Collected on every turn and previously discarded."""
+    if not (complete.prompt_tokens or complete.completion_tokens):
+        return ""
+    return f"{_short(complete.prompt_tokens)}↑ {_short(complete.completion_tokens)}↓"
+
+
+def _short(count: int) -> str:
+    return f"{count / 1000:.1f}k" if count >= 1000 else str(count)
 
 
 def _context_text(complete: ev.TurnComplete) -> str:

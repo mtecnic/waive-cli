@@ -275,6 +275,65 @@ async def _context(app: RampApp, rest: str) -> None:
     await app.write(f"  [dim]last turn: {app.last_context or 'unknown'}[/]")
 
 
+async def _reasoning(app: RampApp, rest: str) -> None:
+    """Show the thinking behind the last answer.
+
+    Reasoning is captured and stored on every turn but never rendered as answer
+    text, so without this it is written to the database and seen by nobody.
+    """
+    from ramp.tui.widgets import ToolOutput
+
+    text = app.last_reasoning
+    if not text.strip() and app.session_id:
+        # Fall back to the transcript, so this still works after a restart.
+        messages = await app.runtime.store.get_messages(app.session_id)
+        reasoned = [m for m in messages if m.reasoning.strip()]
+        text = reasoned[-1].reasoning if reasoned else ""
+
+    if not text.strip():
+        await app.write(
+            "[dim]no reasoning recorded — this model may not emit any[/]"
+        )
+        return
+
+    await app.mount_widget(ToolOutput("reasoning", text.strip()))
+
+
+async def _processes(app: RampApp, rest: str) -> None:
+    """Background processes the agent started.
+
+    Previously only the model could see these: it could start a dev server that the
+    user had no way to inspect, tail or kill.
+    """
+    terminal = app.runtime.terminal_for(app.session_id or "")
+    processes = terminal.manager.processes
+
+    if not processes:
+        await app.write("[dim]no background processes[/]")
+        return
+
+    action, _, target = rest.partition(" ")
+    target = target.strip()
+
+    if action in ("kill", "log") and target:
+        process = terminal.manager.get(target)
+        if process is None:
+            await app.write(f"[yellow]no process {target!r}[/]")
+            return
+        if action == "kill":
+            await process.kill()
+            await app.write(f"[green]killed {target}[/]")
+        else:
+            from ramp.tui.widgets import ToolOutput
+
+            await app.mount_widget(ToolOutput(f"log {target}", process.read_log(200)))
+        return
+
+    for process in processes:
+        await app.write(f"  {process.describe()}")
+    await app.write("  [dim]/processes log <id> · /processes kill <id>[/]")
+
+
 COMMANDS = Registry()
 for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
@@ -289,6 +348,13 @@ for _command in (
     Command("compact", "Summarise history now", _compact),
     Command("sessions", "Recent sessions", _sessions),
     Command("context", "Where the context window is going", _context),
+    Command("reasoning", "The thinking behind the last answer", _reasoning),
+    Command(
+        "processes",
+        "Background processes the agent started",
+        _processes,
+        usage="/processes [log|kill <id>]",
+    ),
 ):
     COMMANDS.add(_command)
 

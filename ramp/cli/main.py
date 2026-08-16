@@ -374,6 +374,9 @@ async def _sessions(limit: int, search: str | None) -> None:
 @app.command(name="config")
 def config_command(
     show_path: Annotated[bool, typer.Option("--path", help="Print the config file path")] = False,
+    explain: Annotated[
+        bool, typer.Option("--explain", help="Describe every setting, not just the set ones")
+    ] = False,
 ) -> None:
     """Show the effective configuration."""
     import yaml
@@ -383,6 +386,27 @@ def config_command(
         return
 
     config = load_config()
+
+    if explain:
+        from ramp.config.explain import explain as describe
+
+        table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        table.add_column("setting")
+        table.add_column("value")
+        table.add_column("what it does")
+        for setting in describe(config):
+            value = setting.render_value()
+            table.add_row(
+                setting.key,
+                f"[dim]{value}[/]" if setting.is_default else f"[green]{value}[/]",
+                setting.description,
+            )
+        console.print(table)
+        console.print(
+            f"\n[dim]green = changed from the default · file: {global_config_path()}[/]"
+        )
+        return
+
     console.print(f"[dim]profile: {config.profile}[/]")
     console.print(
         yaml.safe_dump(config.model_dump(mode="json", exclude_none=True), sort_keys=False)

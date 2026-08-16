@@ -1,0 +1,141 @@
+"""Human descriptions of every configuration key.
+
+``ramp config`` prints the effective values, which tells you what is set but not what
+*can* be set or what it means. Roughly twenty-five knobs previously existed only if you
+read ``schema.py``.
+
+Descriptions live here rather than as Pydantic ``Field(description=...)`` so the schema
+stays a data model, and so a missing description is a test failure rather than a
+silently blank column.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ramp.config.schema import Config
+
+DESCRIPTIONS: dict[str, str] = {
+    # model
+    "model.default": "Model to use, as provider/name. `ramp models` lists them.",
+    "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
+    "model.compaction_model": "Smaller model for summarising history. Empty uses the default.",
+    # providers
+    "providers": "Endpoints to talk to. Each needs a name and url; api_key is optional.",
+    # discovery
+    "discovery.auto_scan": "Probe common local LLM ports on startup.",
+    "discovery.scan_hosts": "Hosts `ramp scan` probes.",
+    "discovery.scan_ports": "Ports `ramp scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
+    "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
+    "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
+    # permission
+    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask.",
+    "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
+    # agent
+    "agent.max_iterations": "Tool-call rounds before the agent stops and asks.",
+    "agent.doom_threshold": "Identical repeated calls before ramp decides it is stuck.",
+    "agent.doom_window": "How many recent calls are examined for repetition.",
+    "agent.compaction_threshold": "Context fraction at which history is summarised (0.85 = 85%).",
+    "agent.compaction_reserve_tokens": "Headroom kept so a summary itself cannot overflow.",
+    "agent.max_parallel_tools": "Independent tool calls run at once in a single turn.",
+    "agent.checkpoint_enabled": "Take a git checkpoint before the first edit of a turn (`ramp undo`).",
+    # tool
+    "tool.max_result_chars": "Model-facing size cap per tool result; larger output spills to disk.",
+    "tool.check_ttl_seconds": "How long a tool's availability probe is cached.",
+    "tool.check_grace_seconds": "Window in which a flaky probe does not remove a tool.",
+    "tool.disabled": "Tool names to withhold entirely.",
+    "tool.packs": "Toolsets to allow: core, file, shell, memory, mcp, readonly. Empty = all.",
+    # hooks
+    "hooks": "Commands run around tool calls. pre_tool can block; post_tool annotates.",
+    # terminal
+    "terminal.default_timeout": "Seconds before a shell command is killed.",
+    "terminal.max_timeout": "Ceiling the agent may request for one command.",
+    "terminal.max_output_bytes": "Bytes captured from a command before truncation.",
+    "terminal.persist_env": "Carry cd and exported variables between commands.",
+    # tui
+    "tui.theme": "Colour theme name; ramp follows the terminal palette by default.",
+    "tui.show_tokens": "Show token counts in the status bar.",
+    "tui.show_reasoning": "Show the model's live reasoning while it thinks.",
+    # top level
+    "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs.",
+    "workdir": "Workspace root. Normally the directory ramp was started in.",
+}
+
+
+@dataclass(slots=True)
+class Setting:
+    key: str
+    value: Any
+    default: Any
+    description: str
+
+    @property
+    def is_default(self) -> bool:
+        return self.value == self.default
+
+    def render_value(self) -> str:
+        """A value short enough for a table cell.
+
+        Lists of objects (providers, hooks, rules) are summarised by their identifying
+        field; dumping the raw dicts makes the table unreadable and tells you nothing
+        `ramp config` does not already show.
+        """
+        if isinstance(self.value, list):
+            if not self.value:
+                return "(none)"
+            if isinstance(self.value[0], dict):
+                labels = [
+                    str(item.get("name") or item.get("action") or item.get("event") or "?")
+                    for item in self.value
+                ]
+                return f"{len(self.value)}: {', '.join(labels)}"
+            return ", ".join(str(v) for v in self.value)
+        if self.value is None or self.value == "":
+            return "(unset)"
+        return str(self.value)
+
+
+def explain(config: Config | None = None) -> list[Setting]:
+    """Every setting with its value, its default, and what it does."""
+    effective = _flatten((config or Config()).model_dump(mode="json"))
+    defaults = _flatten(Config().model_dump(mode="json"))
+
+    settings = []
+    for key, description in DESCRIPTIONS.items():
+        settings.append(
+            Setting(
+                key=key,
+                value=effective.get(key),
+                default=defaults.get(key),
+                description=description,
+            )
+        )
+    return settings
+
+
+def undocumented(config: Config | None = None) -> list[str]:
+    """Keys present in the schema with no description.
+
+    Used by a test: a knob nobody can discover is a knob nobody uses, so adding one
+    without documenting it should fail rather than pass quietly.
+    """
+    known = set(DESCRIPTIONS)
+    present = set(_flatten((config or Config()).model_dump(mode="json")))
+    return sorted(
+        key
+        for key in present - known
+        # List entries flatten to indexed paths; their container is documented.
+        if not any(key.startswith(f"{parent}.") for parent in ("providers", "hooks", "permission.rules"))
+    )
+
+
+def _flatten(payload: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    flat: dict[str, Any] = {}
+    for key, value in payload.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            flat.update(_flatten(value, path))
+        else:
+            flat[path] = value
+    return flat

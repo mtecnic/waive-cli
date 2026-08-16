@@ -155,13 +155,26 @@ class Thinking(Static):
 
     FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
+    # How much of the live reasoning to show when tui.show_reasoning is on. A tail
+    # rather than the whole thing: this is a one-line status, not a transcript.
+    TAIL_CHARS = 110
+
     def __init__(self) -> None:
         super().__init__("", classes="thinking")
         self._frame = 0
         self._tokens = 0
+        self._text = ""
 
-    def tick(self, added_tokens: int = 0) -> None:
+    def tick(self, added_tokens: int = 0, text: str = "") -> None:
         self._frame = (self._frame + 1) % len(self.FRAMES)
         self._tokens += added_tokens
+        self._text += text
+
+        spinner = f"[cyan]{self.FRAMES[self._frame]}[/]"
+        if self._text.strip():
+            tail = " ".join(self._text.split())[-self.TAIL_CHARS :]
+            self.update(f"{spinner} [dim italic]{tail}[/]")
+            return
+
         suffix = f" [dim]({self._tokens} tokens)[/]" if self._tokens else ""
-        self.update(f"[cyan]{self.FRAMES[self._frame]}[/] [dim]thinking…[/]{suffix}")
+        self.update(f"{spinner} [dim]thinking…[/]{suffix}")
