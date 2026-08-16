@@ -1,0 +1,156 @@
+"""Conversation message model (ARCH.md §4).
+
+The wire format is OpenAI's, but the stored form carries more: reasoning, token
+counts, timing, and whether a tool result was an error. Those are needed by the UI and
+by compaction, and are dropped on the way out to the model.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+
+class Role(StrEnum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+@dataclass(slots=True)
+class ToolCallRecord:
+    """A tool call as stored. ``arguments`` is the raw string the model produced."""
+
+    id: str
+    name: str
+    arguments: str
+
+    def to_openai(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ToolCallRecord:
+        function = payload.get("function", {})
+        return cls(
+            id=str(payload.get("id", "")),
+            name=str(function.get("name", payload.get("name", ""))),
+            arguments=str(function.get("arguments", payload.get("arguments", ""))),
+        )
+
+
+@dataclass(slots=True)
+class Message:
+    """One conversation entry."""
+
+    role: Role
+    content: str = ""
+    id: int | None = None
+    session_id: str = ""
+    reasoning: str = ""
+    tool_calls: list[ToolCallRecord] = field(default_factory=list)
+    tool_call_id: str | None = None
+    is_error: bool = False
+    model: str | None = None
+    tokens: int | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # Messages hidden from the model but kept for the transcript, and vice versa.
+    hidden: bool = False
+
+    def to_openai(self) -> dict[str, Any]:
+        """Render for the chat-completions API.
+
+        Reasoning is deliberately not sent back: providers reject unknown fields on
+        assistant messages, and replaying a model's own reasoning tends to make it
+        loop on the same thought.
+        """
+        payload: dict[str, Any] = {"role": self.role.value}
+
+        if self.role is Role.TOOL:
+            payload["tool_call_id"] = self.tool_call_id or ""
+            payload["content"] = self.content
+            return payload
+
+        if self.role is Role.ASSISTANT and self.tool_calls:
+            # The API requires content to be present but allows it to be null when
+            # the turn was purely tool calls.
+            payload["content"] = self.content or None
+            payload["tool_calls"] = [c.to_openai() for c in self.tool_calls]
+            return payload
+
+        payload["content"] = self.content
+        return payload
+
+    @property
+    def preview(self) -> str:
+        text = self.content.strip().replace("\n", " ")
+        if self.tool_calls and not text:
+            text = ", ".join(f"{c.name}(…)" for c in self.tool_calls)
+        return text[:120]
+
+    def encode_tool_calls(self) -> str | None:
+        if not self.tool_calls:
+            return None
+        return json.dumps([c.to_openai() for c in self.tool_calls])
+
+    @staticmethod
+    def decode_tool_calls(raw: str | None) -> list[ToolCallRecord]:
+        if not raw:
+            return []
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(payload, list):
+            return []
+        return [ToolCallRecord.from_dict(item) for item in payload if isinstance(item, dict)]
+
+
+def to_openai_messages(messages: list[Message], system: str | None = None) -> list[dict[str, Any]]:
+    """Render a transcript for the API, dropping hidden entries.
+
+    Orphan repair: a tool message whose call was compacted away, or an assistant turn
+    whose tool results were dropped, both make providers reject the request outright.
+    Rather than fail the turn, unmatched entries are pruned here.
+    """
+    visible = [m for m in messages if not m.hidden]
+
+    call_ids: set[str] = set()
+    for message in visible:
+        if message.role is Role.ASSISTANT:
+            call_ids.update(c.id for c in message.tool_calls)
+
+    result_ids = {
+        m.tool_call_id for m in visible if m.role is Role.TOOL and m.tool_call_id is not None
+    }
+
+    rendered: list[dict[str, Any]] = []
+    if system:
+        rendered.append({"role": Role.SYSTEM.value, "content": system})
+
+    for message in visible:
+        if message.role is Role.TOOL and message.tool_call_id not in call_ids:
+            continue  # result with no surviving call
+        if message.role is Role.ASSISTANT and message.tool_calls:
+            answered = [c for c in message.tool_calls if c.id in result_ids]
+            if not answered:
+                # No results survived; keep any text but drop the dangling calls.
+                if message.content.strip():
+                    rendered.append({"role": Role.ASSISTANT.value, "content": message.content})
+                continue
+            if len(answered) != len(message.tool_calls):
+                trimmed = Message(
+                    role=message.role, content=message.content, tool_calls=answered
+                )
+                rendered.append(trimmed.to_openai())
+                continue
+        rendered.append(message.to_openai())
+
+    return rendered

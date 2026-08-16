@@ -1,0 +1,272 @@
+"""Ripgrep-backed content and filename search (ARCH.md §6).
+
+ripgrep is a hard dependency of the design and is present on this machine (14.1.0 with
+PCRE2+JIT). ``fd`` is deliberately not used -- it is absent here, and ``rg --files``
+covers filename search adequately.
+
+Output is bounded at the ripgrep level rather than after the fact, so a search across a
+large tree does not buffer megabytes only to throw most of it away.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+RG = "rg"
+DEFAULT_TIMEOUT = 30.0
+
+
+class OutputMode(StrEnum):
+    CONTENT = "content"
+    FILES = "files"
+    COUNT = "count"
+
+
+@dataclass(slots=True)
+class Match:
+    path: str
+    line_number: int
+    line: str
+    before: list[str] = field(default_factory=list)
+    after: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SearchOutcome:
+    matches: list[Match] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    counts: dict[str, int] = field(default_factory=dict)
+    truncated: bool = False
+    total_found: int = 0
+
+
+def ripgrep_available() -> bool:
+    return shutil.which(RG) is not None
+
+
+async def search_content(
+    pattern: str,
+    root: Path,
+    *,
+    glob: str | None = None,
+    mode: OutputMode = OutputMode.CONTENT,
+    limit: int = 100,
+    context: int = 0,
+    case_insensitive: bool = False,
+    fixed_string: bool = False,
+    include_hidden: bool = False,
+    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - needed to kill the subprocess
+) -> SearchOutcome:
+    """Run ripgrep and parse its JSON output."""
+    if not ripgrep_available():
+        raise ToolError(
+            ToolErrorKind.SERVICE_UNAVAILABLE,
+            "ripgrep (rg) is not installed; it is required for search",
+        )
+
+    args = [RG, "--json", "--no-messages"]
+    if case_insensitive:
+        args.append("-i")
+    if fixed_string:
+        args.append("-F")
+    if include_hidden:
+        args.append("--hidden")
+    if glob:
+        args.extend(["--glob", glob])
+    if context and mode is OutputMode.CONTENT:
+        args.extend(["--context", str(context)])
+    # One extra so we can tell "exactly at the limit" from "more than the limit".
+    args.extend(["--max-count", str(limit + 1) if mode is OutputMode.CONTENT else "1000"])
+    args.extend(["--", pattern, str(root)])
+
+    stdout = await _run(args, timeout)
+    return _parse_json_output(stdout, root, mode, limit, context)
+
+
+async def search_files(
+    name_glob: str,
+    root: Path,
+    *,
+    limit: int = 200,
+    include_hidden: bool = False,
+    timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - needed to kill the subprocess
+) -> SearchOutcome:
+    """List files whose *name* matches a glob, using ``rg --files``."""
+    if not ripgrep_available():
+        raise ToolError(
+            ToolErrorKind.SERVICE_UNAVAILABLE,
+            "ripgrep (rg) is not installed; it is required for search",
+        )
+
+    args = [RG, "--files", "--no-messages"]
+    if include_hidden:
+        args.append("--hidden")
+    args.extend(["--glob", name_glob, "--", str(root)])
+
+    stdout = await _run(args, timeout)
+    paths = [line for line in stdout.splitlines() if line]
+    relative = [_relative(Path(p), root) for p in paths]
+
+    return SearchOutcome(
+        files=relative[:limit],
+        truncated=len(relative) > limit,
+        total_found=len(relative),
+    )
+
+
+async def _run(args: list[str], timeout: float) -> str:  # noqa: ASYNC109
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except OSError as exc:
+        raise ToolError(
+            ToolErrorKind.EXECUTION_ERROR, f"could not run ripgrep: {exc}", source=exc
+        ) from exc
+
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise ToolError(
+            ToolErrorKind.TIMEOUT, f"search timed out after {timeout:.0f}s"
+        ) from None
+
+    # rg exits 1 for "no matches", which is a normal result rather than a failure.
+    if process.returncode not in (0, 1):
+        detail = stderr.decode("utf-8", "replace").strip()[:300]
+        raise ToolError(ToolErrorKind.EXECUTION_ERROR, f"ripgrep failed: {detail}")
+
+    return stdout.decode("utf-8", "replace")
+
+
+def _parse_json_output(
+    stdout: str, root: Path, mode: OutputMode, limit: int, context: int
+) -> SearchOutcome:
+    outcome = SearchOutcome()
+    pending_before: list[str] = []
+    last_match: Match | None = None
+
+    for line in stdout.splitlines():
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        kind = event.get("type")
+        data = event.get("data", {})
+
+        if kind == "match":
+            path = _relative(Path(_text_of(data.get("path"))), root)
+            outcome.total_found += 1
+
+            if mode is OutputMode.FILES:
+                if path not in outcome.files:
+                    outcome.files.append(path)
+                continue
+            if mode is OutputMode.COUNT:
+                outcome.counts[path] = outcome.counts.get(path, 0) + 1
+                continue
+
+            if len(outcome.matches) >= limit:
+                outcome.truncated = True
+                continue
+
+            last_match = Match(
+                path=path,
+                line_number=int(data.get("line_number") or 0),
+                line=_text_of(data.get("lines")).rstrip("\n"),
+                before=pending_before[-context:] if context else [],
+            )
+            outcome.matches.append(last_match)
+            pending_before = []
+
+        elif kind == "context" and mode is OutputMode.CONTENT and context:
+            text = _text_of(data.get("lines")).rstrip("\n")
+            if last_match is not None and len(last_match.after) < context:
+                last_match.after.append(text)
+            else:
+                pending_before.append(text)
+                pending_before = pending_before[-context:]
+
+    if mode is OutputMode.FILES:
+        outcome.truncated = len(outcome.files) > limit
+        outcome.files = outcome.files[:limit]
+
+    return outcome
+
+
+def _text_of(node: object) -> str:
+    """ripgrep reports either ``{"text": ...}`` or ``{"bytes": <base64>}``."""
+    if isinstance(node, dict):
+        if isinstance(node.get("text"), str):
+            return node["text"]
+        if isinstance(node.get("bytes"), str):
+            import base64
+
+            return base64.b64decode(node["bytes"]).decode("utf-8", "replace")
+    return str(node) if node is not None else ""
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def render(outcome: SearchOutcome, mode: OutputMode) -> str:
+    """Format a search result for the model."""
+    if mode is OutputMode.FILES:
+        if not outcome.files:
+            return "[no matching files]"
+        body = "\n".join(outcome.files)
+        if outcome.truncated:
+            body += f"\n\n[showing {len(outcome.files)} of {outcome.total_found} files]"
+        return body
+
+    if mode is OutputMode.COUNT:
+        if not outcome.counts:
+            return "[no matches]"
+        return "\n".join(
+            f"{count:6d}  {path}"
+            for path, count in sorted(outcome.counts.items(), key=lambda kv: -kv[1])
+        )
+
+    if not outcome.matches:
+        return "[no matches]"
+
+    lines: list[str] = []
+    current: str | None = None
+    for match in outcome.matches:
+        if match.path != current:
+            if current is not None:
+                lines.append("")
+            lines.append(f"{match.path}:")
+            current = match.path
+        for text in match.before:
+            lines.append(f"       {text}")
+        lines.append(f"{match.line_number:6d}:{match.line}")
+        for text in match.after:
+            lines.append(f"       {text}")
+
+    if outcome.truncated:
+        lines.append("")
+        lines.append(
+            f"[showing {len(outcome.matches)} of {outcome.total_found} matches; "
+            "narrow the pattern or add a glob]"
+        )
+    return "\n".join(lines)

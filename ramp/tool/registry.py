@@ -76,6 +76,13 @@ class ToolRegistry:
         Returns the module names imported. Only files whose AST contains a
         ``register(...)`` call are imported, which keeps unrelated helper modules out
         of the import graph and avoids circular imports.
+
+        Self-registration at import time necessarily targets the process-wide default
+        registry, and ``sys.modules`` means each module executes only once per process
+        -- so a second registry cannot obtain tools by re-importing. Discovery
+        therefore populates the default registry and then copies from it. That keeps a
+        standalone ``ToolRegistry()`` usable (tests, subagents with their own tool
+        subsets) without making import-time registration depend on call order.
         """
         module = importlib.import_module(package)
         paths = [Path(p) for p in getattr(module, "__path__", [])]
@@ -94,6 +101,12 @@ class ToolRegistry:
                 imported.append(full)
             except Exception as exc:
                 log.error("could not import tool module %s: %s", full, exc)
+
+        default = default_registry()
+        if default is not self:
+            for tool in default.all_tools:
+                self._tools.setdefault(tool.name, tool)
+
         return imported
 
     def _registering_modules(self, files: list[Path]) -> list[str]:
