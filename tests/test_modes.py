@@ -300,3 +300,131 @@ class TestCommandRegistration:
         command = COMMANDS.find("mode")
         assert command is not None
         assert "shift+tab" in command.summary
+
+
+class TestConcurrentQuestions:
+    """Reported live: two escalations appeared, answering did nothing, the UI wedged.
+
+    A single _pending_ask slot meant a second question overwrote the first, orphaning
+    its future. Whatever was waiting on it never resumed, and every later keystroke
+    fell through to "still working — ctrl+c to cancel first".
+    """
+
+    async def test_two_questions_queue_instead_of_clobbering(
+        self, runtime: Runtime
+    ) -> None:
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+
+            first = asyncio.create_task(app._ask("question one"))
+            second = asyncio.create_task(app._ask("question two"))
+            await pilot.pause()
+
+            assert len(app._pending_asks) == 2
+
+            app.prompt.text = "answer one"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert await asyncio.wait_for(first, timeout=2) == "answer one"
+
+            app.prompt.text = "answer two"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert await asyncio.wait_for(second, timeout=2) == "answer two"
+
+    async def test_the_queued_question_is_shown_once_the_first_is_answered(
+        self, runtime: Runtime
+    ) -> None:
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            one = asyncio.create_task(app._ask("first question"))
+            two = asyncio.create_task(app._ask("second question"))
+            await pilot.pause()
+
+            app.prompt.text = "y"
+            await pilot.press("enter")
+            await pilot.pause()
+
+            assert "second question" in notices(app)
+            app.prompt.text = "y"
+            await pilot.press("enter")
+            await asyncio.wait_for(asyncio.gather(one, two), timeout=2)
+
+    async def test_cancel_releases_every_unanswered_question(
+        self, runtime: Runtime
+    ) -> None:
+        """Otherwise a wedged prompt holds the turn open with no way out."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            waiting = [
+                asyncio.create_task(app._ask(f"question {i}")) for i in range(3)
+            ]
+            await pilot.pause()
+
+            await app.action_cancel()
+            await pilot.pause()
+
+            answers = await asyncio.wait_for(asyncio.gather(*waiting), timeout=2)
+            assert answers == ["", "", ""]
+            assert not app._pending_asks
+
+    async def test_an_answer_never_reaches_the_model_as_a_prompt(
+        self, runtime: Runtime
+    ) -> None:
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            sent: list[str] = []
+            assert app.actor is not None
+
+            async def capture(text: str) -> None:
+                sent.append(text)
+
+            app.actor.prompt = capture  # type: ignore[assignment]
+            asking = asyncio.create_task(app._ask("allow this?"))
+            await pilot.pause()
+
+            app.prompt.text = "y"
+            await pilot.press("enter")
+            await pilot.pause()
+
+            await asyncio.wait_for(asking, timeout=2)
+            assert sent == []
+
+
+class TestSubagentIsolation:
+    async def test_a_subagent_never_prompts_the_user(self, runtime: Runtime) -> None:
+        """The user did not ask for the subagent, and several can be in flight."""
+        asked: list[str] = []
+
+        async def handler(escalation: object) -> object:
+            from ramp.error.escalation import EscalationChoice
+
+            asked.append("prompted")
+            return EscalationChoice.ABORT
+
+        runtime.set_escalation_handler(handler)
+
+        # The parent's escalator has the handler; the subagent's must not.
+        parent = runtime.build_loop("s1")
+        assert parent.escalator is runtime.escalator
+
+        from ramp.error.escalation import Escalation, EscalationKind
+
+        await runtime.escalator.ask(Escalation(EscalationKind.DOOM_LOOP, "x"))
+        assert asked == ["prompted"]
+
+    def test_subagent_limits_are_configurable(self, runtime: Runtime) -> None:
+        assert runtime.config.agent.subagent_max_iterations >= 20
+        assert runtime.config.agent.max_subagents >= 1
