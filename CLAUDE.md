@@ -88,6 +88,25 @@ Each of these was a real, shipped bug in the prior attempt at this spec. Do not 
 8. **The AST discovery cache is checked *before* parsing.**
 9. **Textual APIs are verified against the installed version**, never against ARCH.md's snippets.
 
+## TUI
+
+The transcript is a column of widgets (`tui/widgets.py`), not a flat log. That is
+deliberate: a `RichLog` cannot render markdown, cannot expand tool output, and cannot
+show a diff — so code blocks came out as literal fences and a failing test showed only
+its first line.
+
+- `AssistantMessage` is a `Markdown` widget; streamed text re-renders as it grows,
+  because markdown cannot be rendered incrementally.
+- `ToolOutput` is a `Collapsible`. Errors start expanded, long successes collapsed.
+- `PromptInput` is a `TextArea`: multi-line, history on up/down, tab-completes slash
+  commands. Its prompt history is `prompt_history` — `TextArea.history` is already the
+  editor's own undo stack.
+- `ENABLE_COMMAND_PALETTE = False`; Textual binds ctrl+p to its palette, which
+  collided with plan mode and duplicated the footer entry.
+
+Textual 8.x `Static` does not expose its content back, so widgets keep their text on
+themselves (`notice_text`, `prompt_text`, `body_text`, `last_text`) for tests.
+
 ## Working here
 
 - Every module needs a *behavioural* test — one that exercises what the module is for, not that objects construct.

@@ -62,12 +62,13 @@ def parse(text: str) -> tuple[str, str] | None:
 
 
 async def _help(app: RampApp, rest: str) -> None:
-    app.transcript.write("")
-    for command in sorted(COMMANDS.commands, key=lambda c: c.name):
-        usage = command.usage or f"/{command.name}"
-        app.transcript.write(f"  [bold cyan]{usage:<22}[/] [dim]{command.summary}[/]")
-    app.transcript.write("")
-    app.transcript.write("  [dim]ctrl+c cancel turn · ctrl+l clear · ctrl+d quit[/]")
+    lines = [
+        f"  [bold cyan]{(c.usage or '/' + c.name):<22}[/] [dim]{c.summary}[/]"
+        for c in sorted(COMMANDS.commands, key=lambda c: c.name)
+    ]
+    lines.append("")
+    lines.append("  [dim]ctrl+c cancel · ctrl+l clear · ctrl+p plan · ctrl+u undo[/]")
+    await app.write("\n".join(lines))
 
 
 async def _model(app: RampApp, rest: str) -> None:
@@ -76,26 +77,26 @@ async def _model(app: RampApp, rest: str) -> None:
         current = app.model_ref or app.runtime.config.model.default
         for name, result in results.items():
             if not result.healthy:
-                app.transcript.write(f"  [red]✗ {name}[/] {result.error}")
+                await app.write(f"  [red]✗ {name}[/] {result.error}")
                 continue
             for info in result.models:
                 ref = f"{name}/{info.short_name}"
                 mark = " [green]← active[/]" if ref == current else ""
-                app.transcript.write(f"  {ref}{mark}")
-        app.transcript.write("  [dim]/model <provider/name> to switch[/]")
+                await app.write(f"  {ref}{mark}")
+        await app.write("  [dim]/model <provider/name> to switch[/]")
         return
 
     app.model_ref = rest
     # Takes effect on the next turn: the loop is rebuilt per prompt, and changing it
     # mid-turn would swap models underneath a response already streaming.
-    app.transcript.write(f"[green]model set to {rest}[/] [dim](next turn)[/]")
+    await app.write(f"[green]model set to {rest}[/] [dim](next turn)[/]")
     app.refresh_status()
 
 
 async def _plan(app: RampApp, rest: str) -> None:
     wanted = rest.lower() not in ("off", "false", "no")
     app.runtime.plan_mode = wanted
-    app.transcript.write(
+    await app.write(
         "[yellow]plan mode ON[/] [dim]- investigating only; editing tools withheld[/]"
         if wanted
         else "[green]plan mode OFF[/] [dim]- editing enabled again[/]"
@@ -106,16 +107,16 @@ async def _plan(app: RampApp, rest: str) -> None:
 async def _mode(app: RampApp, rest: str) -> None:
     valid = ("safe", "dev", "auto")
     if rest not in valid:
-        app.transcript.write(
+        await app.write(
             f"  current: [bold]{app.runtime.permission.mode}[/]  "
             f"[dim]/mode {' | '.join(valid)}[/]"
         )
-        app.transcript.write("  [dim]safe: confirm every change · dev: confirm shell · "
+        await app.write("  [dim]safe: confirm every change · dev: confirm shell · "
                              "auto: never ask[/]")
         return
 
     app.runtime.permission.mode = rest  # type: ignore[assignment]
-    app.transcript.write(f"[green]permission mode: {rest}[/]")
+    await app.write(f"[green]permission mode: {rest}[/]")
     app.refresh_status()
 
 
@@ -125,53 +126,49 @@ async def _undo(app: RampApp, rest: str) -> None:
 
     record = await app.runtime.store.latest_checkpoint()
     if record is None:
-        app.transcript.write("[dim]no checkpoints — ramp has not edited anything[/]")
+        await app.write("[dim]no checkpoints — ramp has not edited anything[/]")
         return
 
     result = await preview(app.runtime.store, record, app.runtime.workdir)
     if result.is_empty:
-        app.transcript.write("[dim]nothing has changed since the last checkpoint[/]")
+        await app.write("[dim]nothing has changed since the last checkpoint[/]")
         return
 
     if rest.lower() not in ("yes", "y", "force"):
-        app.transcript.write(f"[bold]checkpoint {record.id}[/] [dim]{record.prompt[:60]}[/]")
+        await app.write(f"[bold]checkpoint {record.id}[/] [dim]{record.prompt[:60]}[/]")
         for name in result.modified:
-            app.transcript.write(f"  [yellow]M[/] {name}")
+            await app.write(f"  [yellow]M[/] {name}")
         for name in result.created:
-            app.transcript.write(f"  [green]+[/] {name} [dim](left in place)[/]")
-        app.transcript.write("  [dim]/undo yes to apply[/]")
+            await app.write(f"  [green]+[/] {name} [dim](left in place)[/]")
+        await app.write("  [dim]/undo yes to apply[/]")
         return
 
     try:
         restored = await restore(app.runtime.store, record, app.runtime.workdir)
     except CheckpointError as exc:
-        app.transcript.write(f"[red]{exc}[/]")
+        await app.write(f"[red]{exc}[/]")
         return
-    app.transcript.write(f"[green]✓ reverted {len(restored)} file(s)[/]")
+    await app.write(f"[green]✓ reverted {len(restored)} file(s)[/]")
 
 
 async def _diff(app: RampApp, rest: str) -> None:
     record = await app.runtime.store.latest_checkpoint()
     if record is None:
-        app.transcript.write("[dim]no checkpoint to diff against[/]")
+        await app.write("[dim]no checkpoint to diff against[/]")
         return
 
     from ramp.cli.undo import preview
 
     result = await preview(app.runtime.store, record, app.runtime.workdir)
     if not result.diff.strip():
-        app.transcript.write("[dim]no changes since the last checkpoint[/]")
+        await app.write("[dim]no changes since the last checkpoint[/]")
         return
 
-    for line in result.diff.splitlines()[:200]:
-        if line.startswith("+") and not line.startswith("+++"):
-            app.transcript.write(f"[green]{line}[/]")
-        elif line.startswith("-") and not line.startswith("---"):
-            app.transcript.write(f"[red]{line}[/]")
-        elif line.startswith("@@"):
-            app.transcript.write(f"[cyan]{line}[/]")
-        else:
-            app.transcript.write(f"[dim]{line}[/]")
+    from ramp.tui.widgets import ToolOutput
+
+    await app.mount_widget(
+        ToolOutput("changes since checkpoint", result.diff, diff=result.diff)
+    )
 
 
 async def _memory(app: RampApp, rest: str) -> None:
@@ -180,48 +177,48 @@ async def _memory(app: RampApp, rest: str) -> None:
 
     if action == "add" and value:
         app.runtime.memory.append("project", value)
-        app.transcript.write(f"[green]✓ remembered:[/] {value}")
+        await app.write(f"[green]✓ remembered:[/] {value}")
         return
     if action == "forget" and value:
         removed = app.runtime.memory.remove("project", value)
-        app.transcript.write(
+        await app.write(
             "[green]✓ removed[/]" if removed else "[yellow]nothing matched[/]"
         )
         return
 
     scopes = app.runtime.memory.scopes()
     if not scopes:
-        app.transcript.write("[dim]nothing remembered · /memory add <fact>[/]")
+        await app.write("[dim]nothing remembered · /memory add <fact>[/]")
         return
     for scope in scopes:
         content = app.runtime.memory.read(scope)
         if content:
-            app.transcript.write(f"[bold]{scope}[/]")
+            await app.write(f"[bold]{scope}[/]")
             for line in content.splitlines():
-                app.transcript.write(f"  {line}")
+                await app.write(f"  {line}")
 
 
 async def _tools(app: RampApp, rest: str) -> None:
     from ramp.tool.packs import describe
 
     for toolset, names in describe(app.runtime.registry).items():
-        app.transcript.write(f"[bold]{toolset}[/] [dim]{', '.join(names)}[/]")
+        await app.write(f"[bold]{toolset}[/] [dim]{', '.join(names)}[/]")
 
     available = {t.name for t in app.runtime.registry.available(app.current_context())}
     hidden = {t.name for t in app.runtime.registry.all_tools} - available
     if hidden:
-        app.transcript.write(f"[dim]withheld right now: {', '.join(sorted(hidden))}[/]")
+        await app.write(f"[dim]withheld right now: {', '.join(sorted(hidden))}[/]")
 
 
 async def _skills(app: RampApp, rest: str) -> None:
     loaded = app.runtime.skills.load()
     if not loaded:
-        app.transcript.write(f"[dim]no skills in {app.runtime.paths.skills_dir}[/]")
+        await app.write(f"[dim]no skills in {app.runtime.paths.skills_dir}[/]")
         return
     selected = {s.name for s in app.runtime.skills.select(rest)} if rest else set()
     for skill in loaded:
         mark = " [green]←[/]" if skill.name in selected else ""
-        app.transcript.write(f"  {skill.name}{mark} [dim]{skill.description[:60]}[/]")
+        await app.write(f"  {skill.name}{mark} [dim]{skill.description[:60]}[/]")
 
 
 async def _compact(app: RampApp, rest: str) -> None:
@@ -229,22 +226,22 @@ async def _compact(app: RampApp, rest: str) -> None:
     from ramp.agent.compaction import summary_message
 
     if app.loop is None or app.loop.compaction is None:
-        app.transcript.write("[dim]compaction is not configured[/]")
+        await app.write("[dim]compaction is not configured[/]")
         return
 
     messages = await app.runtime.store.get_messages(app.session_id or "")
-    app.transcript.write("[dim]summarising…[/]")
+    await app.write("[dim]summarising…[/]")
 
     outcome = await app.loop.compaction.compact(messages)
     if not outcome.performed:
-        app.transcript.write(f"[yellow]{outcome.reason}[/]")
+        await app.write(f"[yellow]{outcome.reason}[/]")
         return
 
     await app.runtime.store.add_message(
         app.session_id or "", summary_message(outcome.summary)
     )
     await app.runtime.store.hide_messages(outcome.hidden_ids)
-    app.transcript.write(
+    await app.write(
         f"[green]✓ compacted[/] [dim]{outcome.messages_before} → "
         f"{outcome.messages_after} messages[/]"
     )
@@ -253,12 +250,12 @@ async def _compact(app: RampApp, rest: str) -> None:
 async def _sessions(app: RampApp, rest: str) -> None:
     found = await app.runtime.store.list_sessions(limit=10, profile=app.runtime.config.profile)
     if not found:
-        app.transcript.write("[dim]no sessions[/]")
+        await app.write("[dim]no sessions[/]")
         return
     for item in found:
         count = await app.runtime.store.count_messages(item.id)
         mark = " [green]← this one[/]" if item.id == app.session_id else ""
-        app.transcript.write(
+        await app.write(
             f"  {item.id[:8]}  [dim]{item.updated_at:%m-%d %H:%M}  "
             f"{count} msgs[/]  {item.title or ''}{mark}"
         )
@@ -269,13 +266,13 @@ async def _context(app: RampApp, rest: str) -> None:
     builder = app.loop.context_builder if app.loop else None
     parts = builder.parts if builder else None
     if parts is None:
-        app.transcript.write("[dim]the prompt has not been built yet[/]")
+        await app.write("[dim]the prompt has not been built yet[/]")
         return
 
     for name, size in sorted(parts.sizes().items(), key=lambda kv: -kv[1]):
         if size:
-            app.transcript.write(f"  {name:<12} [dim]{size:,} chars[/]")
-    app.transcript.write(f"  [dim]last turn: {app.last_context or 'unknown'}[/]")
+            await app.write(f"  {name:<12} [dim]{size:,} chars[/]")
+    await app.write(f"  [dim]last turn: {app.last_context or 'unknown'}[/]")
 
 
 COMMANDS = Registry()
@@ -302,7 +299,7 @@ async def dispatch(app: RampApp, name: str, rest: str) -> bool:
     if command is None:
         near = COMMANDS.matching(name)
         suggestion = f" Did you mean /{near[0].name}?" if near else ""
-        app.transcript.write(f"[yellow]unknown command /{name}[/]{suggestion} [dim]/help[/]")
+        await app.write(f"[yellow]unknown command /{name}[/]{suggestion} [dim]/help[/]")
         return False
 
     await command.handler(app, rest)
