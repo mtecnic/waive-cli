@@ -451,6 +451,91 @@ async def _tools() -> None:
         await runtime.aclose()
 
 
+@app.command()
+def goal(
+    text: Annotated[list[str] | None, typer.Argument(help="What you want done")] = None,
+    turns: Annotated[int, typer.Option("--turns", "-n", help="Turn budget")] = 25,
+    until: Annotated[
+        str | None, typer.Option("--until", help="Stop when this command exits 0")
+    ] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Work toward a goal across many turns until it is done or the budget runs out.
+
+    With --until the stopping condition is objective. Without it, ramp asks the model
+    to judge -- in a turn of its own, because a model asked to declare itself finished
+    mid-answer says "done" about unfinished work.
+    """
+    goal_text = " ".join(text) if text else ""
+    if not goal_text:
+        console.print("[red]give it a goal[/]")
+        raise typer.Exit(2)
+    _run(_goal(goal_text, turns, until, model, workdir, yes))
+
+
+async def _goal(
+    goal_text: str,
+    turns: int,
+    until: str | None,
+    model: str | None,
+    workdir: Path | None,
+    assume_yes: bool,
+) -> None:
+    from ramp.agent.goal import GoalRunner, GoalTurn, TurnResult
+    from ramp.cli.loop import CommandCheck
+
+    runtime = await Runtime.create(workdir=workdir)
+    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    runtime.set_escalation_handler(make_escalation_handler(console))
+
+    try:
+        _, actor, _ = await runtime.start_session(model_ref=model)
+        renderer = HeadlessRenderer(console=console)
+        check = CommandCheck(command=until, workdir=runtime.workdir) if until else None
+
+        console.print(f"[bold]goal:[/] {goal_text}")
+        console.print(
+            f"[dim]up to {turns} turns · "
+            + (f"until `{until}` passes" if until else "judged each turn")
+            + "[/]\n"
+        )
+
+        async def one_turn(prompt: str) -> TurnResult:
+            text = await renderer.run(actor, prompt)
+            return TurnResult(
+                text=text,
+                files_changed=list(renderer.last_files_changed),
+                hit_limit=renderer.last_hit_limit,
+            )
+
+        def report(turn: GoalTurn) -> None:
+            mark = (
+                ""
+                if turn.verified is None
+                else (" [green]verified[/]" if turn.verified else " [yellow]not yet[/]")
+            )
+            console.print(f"[dim]— turn {turn.number}{mark} —[/]")
+
+        outcome = await GoalRunner(
+            runner=one_turn,
+            verify=(check.run if check else None),
+            max_turns=turns,
+            on_turn=report,
+        ).run(goal_text)
+
+        await actor.stop()
+
+        colour = "green" if outcome.succeeded else "yellow"
+        console.print(f"\n[{colour}]{outcome.summary()}[/]")
+        console.print(f"[dim]{outcome.seconds:.0f}s[/]")
+        if not outcome.succeeded:
+            raise typer.Exit(1)
+    finally:
+        await runtime.aclose()
+
+
 @app.command(name="continue")
 def continue_command(
     prompt: Annotated[list[str] | None, typer.Argument(help="What to do next")] = None,

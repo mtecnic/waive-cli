@@ -118,6 +118,10 @@ class TurnComplete:
     # Files a mutating tool touched this turn. Collected because after a ten-step
     # turn "what did it actually change?" is the first thing anyone asks.
     files_changed: list[str] = field(default_factory=list)
+    # True when the turn ran out of tool-call rounds rather than finishing. A goal
+    # loop must know: otherwise it re-prompts and the agent starts exploring again
+    # from scratch, and three of those look identical to being stuck.
+    hit_iteration_limit: bool = False
 
 
 @dataclass(slots=True)

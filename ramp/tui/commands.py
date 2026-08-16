@@ -334,6 +334,57 @@ async def _processes(app: RampApp, rest: str) -> None:
     await app.write("  [dim]/processes log <id> · /processes kill <id>[/]")
 
 
+async def _goal(app: RampApp, rest: str) -> None:
+    """Work toward a goal across many turns until it is done or the budget runs out."""
+    if not rest.strip():
+        await app.write(
+            "[dim]/goal <what you want done>  ·  /goal --turns 40 --until 'pytest -q' <goal>[/]"
+        )
+        return
+    if app.goal_running:
+        await app.write("[yellow]a goal loop is already running — ctrl+c to stop it[/]")
+        return
+
+    goal, turns, until = _parse_goal_args(rest)
+    if not goal:
+        await app.write("[yellow]give the goal some text[/]")
+        return
+
+    await app.start_goal(goal, max_turns=turns, verify_command=until)
+
+
+def _parse_goal_args(rest: str) -> tuple[str, int, str | None]:
+    """Pull --turns and --until out of the free text, leaving the goal."""
+    import shlex
+
+    from ramp.agent.goal import DEFAULT_MAX_TURNS
+
+    try:
+        parts = shlex.split(rest)
+    except ValueError:
+        parts = rest.split()
+
+    turns = DEFAULT_MAX_TURNS
+    until: str | None = None
+    words: list[str] = []
+
+    index = 0
+    while index < len(parts):
+        token = parts[index]
+        if token in ("--turns", "-n") and index + 1 < len(parts):
+            with_value = parts[index + 1]
+            turns = int(with_value) if with_value.isdigit() else turns
+            index += 2
+        elif token == "--until" and index + 1 < len(parts):
+            until = parts[index + 1]
+            index += 2
+        else:
+            words.append(token)
+            index += 1
+
+    return " ".join(words), turns, until
+
+
 COMMANDS = Registry()
 for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
@@ -348,6 +399,12 @@ for _command in (
     Command("compact", "Summarise history now", _compact),
     Command("sessions", "Recent sessions", _sessions),
     Command("context", "Where the context window is going", _context),
+    Command(
+        "goal",
+        "Work toward a goal across many turns",
+        _goal,
+        usage="/goal [--turns N] [--until CMD] <goal>",
+    ),
     Command("reasoning", "The thinking behind the last answer", _reasoning),
     Command(
         "processes",
