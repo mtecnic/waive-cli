@@ -1,0 +1,81 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ramp"
+version = "0.1.0"
+description = "Local-first, LLM-driven CLI IDE and coding agent"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "MIT" }
+authors = [{ name = "mtecnic", email = "85180457+mtecnic@users.noreply.github.com" }]
+
+# Pins are exact by policy (ARCH.md design principle 9, supply-chain hardening).
+# NOTE: textual is 8.x here, not the 0.87.1 ARCH.md names -- that spec predates several
+# major releases. Verify every Textual API against the installed version, never against
+# the spec's snippets.
+dependencies = [
+    "httpx==0.28.1",           # async HTTP + SSE streaming (single HTTP stack; no aiohttp)
+    "pydantic==2.13.4",        # typed tool I/O -> JSON Schema
+    "pydantic-settings==2.15.0",
+    "textual==8.2.8",          # TUI
+    "rich==15.0.0",            # rich text rendering
+    "typer==0.27.1",           # CLI
+    "shellingham==1.5.4",      # shell detection
+    "pyyaml==6.0.3",           # config
+    "aiosqlite==0.22.1",       # async SQLite
+    "aiofiles==25.1.0",        # async file I/O
+    "croniter==6.2.4",         # cron expression parsing
+    "python-dotenv==1.2.2",    # .env loading
+    "typing-extensions==4.16.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "ruff==0.16.3",
+    "mypy==2.3.1",
+    "types-PyYAML",
+    "types-aiofiles",
+]
+
+[project.scripts]
+ramp = "ramp.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ramp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "live: exercises a real LLM endpoint over the network (deselect with '-m \"not live\"')",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+ignore = [
+    "E501",    # line length is handled by the formatter
+    "B008",    # typer uses function calls in argument defaults by design
+]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+module = ["croniter.*", "shellingham.*"]
+ignore_missing_imports = true
