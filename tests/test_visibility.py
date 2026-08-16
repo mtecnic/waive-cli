@@ -1,0 +1,312 @@
+"""Tests for state that used to exist but was never shown.
+
+An audit found a cluster of features that worked and were unreachable in the UI --
+the same class of problem as an invisible prompt box. Each test below corresponds to
+something the agent knew and the user could not see.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ramp.cli.runtime import Runtime
+from ramp.config.explain import explain, undocumented
+from ramp.config.schema import Config
+from ramp.session import events as ev
+from ramp.tool.base import ToolResult
+from ramp.tui.app import RampApp, _token_text
+from ramp.tui.commands import COMMANDS, dispatch
+from ramp.tui.widgets import Notice, Thinking, ToolOutput
+
+
+@pytest.fixture
+async def runtime(workspace: Path, isolated_home: Path):  # type: ignore[no-untyped-def]
+    rt = await Runtime.create(workdir=workspace, home=isolated_home)
+    yield rt
+    await rt.aclose()
+
+
+def notices(app: RampApp) -> str:
+    return "\n".join(
+        w.notice_text for w in app.transcript.children if isinstance(w, Notice)
+    )
+
+
+class TestBindingsAreDiscoverable:
+    def test_no_binding_is_hidden_from_the_footer(self) -> None:
+        """A binding nobody can discover is a binding nobody uses."""
+        hidden = [b for b in RampApp.BINDINGS if getattr(b, "show", True) is False]
+        assert hidden == [], f"hidden bindings: {[b.key for b in hidden]}"
+
+    def test_the_footer_advertises_undo_and_diff(self) -> None:
+        keys = {b.key for b in RampApp.BINDINGS}
+        assert {"ctrl+u", "ctrl+r", "ctrl+l"} <= keys
+
+
+class TestFilesChanged:
+    async def test_a_turn_reports_what_it_changed(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.TurnComplete(
+                    "s", "done", 2, 100, 50, 500.0, 10, 1000, True,
+                    files_changed=["cli.py", "test_cli.py"],
+                )
+            )
+            await pilot.pause()
+
+            assert "cli.py" in notices(app)
+            assert "test_cli.py" in notices(app)
+
+    async def test_a_turn_that_changed_nothing_says_nothing(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            before = notices(app)
+            await app._render(ev.TurnComplete("s", "done", 1, 0, 0, 1.0, 1, 10, True))
+            await pilot.pause()
+            assert notices(app) == before
+
+    def test_only_mutating_tools_count_as_changes(self, workspace: Path) -> None:
+        """read_file reports paths too; a read is not a change."""
+        from ramp.agent.loop import AgentLoop, TurnStats
+        from ramp.provider.stream import ToolCall
+        from ramp.tool.base import ToolContext
+
+        loop = AgentLoop(
+            store=None,  # type: ignore[arg-type]
+            registry=None,  # type: ignore[arg-type]
+            providers=None,  # type: ignore[arg-type]
+            context_builder=None,  # type: ignore[arg-type]
+            tool_context=ToolContext(
+                session_id="s", workdir=workspace, permission=None  # type: ignore[arg-type]
+            ),
+        )
+        stats = TurnStats()
+
+        loop._record_touched(
+            ToolCall(id="1", name="read_file"),
+            ToolResult(content="", paths=[str(workspace / "seen.py")]),
+            stats,
+        )
+        loop._record_touched(
+            ToolCall(id="2", name="patch"),
+            ToolResult(content="", paths=[str(workspace / "edited.py")]),
+            stats,
+        )
+        loop._record_touched(
+            ToolCall(id="3", name="write_file"),
+            ToolResult(content="", paths=[str(workspace / "failed.py")], is_error=True),
+            stats,
+        )
+
+        assert stats.files_changed == ["edited.py"]
+
+
+class TestTokensAreShown:
+    def test_token_text_is_compact(self) -> None:
+        complete = ev.TurnComplete("s", "", 1, 1500, 320, 0.0, 0, 0, True)
+        assert _token_text(complete) == "1.5k↑ 320↓"
+
+    def test_no_tokens_means_no_clutter(self) -> None:
+        assert _token_text(ev.TurnComplete("s", "", 1, 0, 0, 0.0, 0, 0, True)) == ""
+
+    async def test_tokens_reach_the_status_bar(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.TurnComplete("s", "done", 1, 2000, 400, 1.0, 10, 100, True)
+            )
+            await pilot.pause()
+            assert "2.0k" in app.status.last_text
+
+
+class TestSessionAnnouncement:
+    async def test_a_session_says_what_it_carries(self, runtime: Runtime) -> None:
+        """Skills and memory are injected silently; the user could not tell which."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.SessionReady(
+                    "s", model="lan/qwen", skills=["python-testing"],
+                    memory_entries=3, tools=11, hooks=2, ignore_active=True,
+                )
+            )
+            await pilot.pause()
+
+            text = notices(app)
+            assert "python-testing" in text
+            assert "3 memories" in text
+            assert "2 hooks" in text
+            assert ".rampignore" in text
+
+    async def test_interrupted_work_is_reported_loudly(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.SessionReady("s", recovered=["write_file({'path': 'x.py'})"])
+            )
+            await pilot.pause()
+            assert "interrupted" in notices(app)
+
+    async def test_the_runtime_describes_a_real_session(self, runtime: Runtime) -> None:
+        ready = runtime.describe_session("s1")
+        assert ready.tools > 5
+        assert isinstance(ready.skills, list)
+
+
+class TestHookVisibility:
+    async def test_a_blocked_call_is_announced(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            result = ToolResult(content="denied", is_error=True)
+            result.metadata["hook_blocked"] = "pre_tool"
+
+            await app._render(ev.ToolResultEvent("c", "terminal", result, 1.0))
+            await pilot.pause()
+            assert "hook blocked" in notices(app)
+
+    async def test_a_post_tool_hook_is_announced(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            result = ToolResult(content="ok", metadata={"hook_fired": "post_tool"})
+
+            await app._render(ev.ToolResultEvent("c", "patch", result, 1.0))
+            await pilot.pause()
+            assert "hook ran" in notices(app)
+
+    async def test_the_registry_marks_a_blocked_call(self, workspace: Path) -> None:
+        from ramp.config.schema import PermissionConfig
+        from ramp.permission.manager import PermissionManager
+        from ramp.tool.base import ToolContext
+        from ramp.tool.hooks import Hook, HookEvent, HookRunner
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        context = ToolContext(
+            session_id="s",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            hooks=HookRunner(
+                [Hook(event=HookEvent.PRE_TOOL, command="exit 1", block_on_failure=True)],
+                workspace,
+            ),
+        )
+
+        result = await registry.execute("list_dir", {}, context)
+        assert result.metadata.get("hook_blocked") == "pre_tool"
+
+
+class TestReasoningIsReadable:
+    async def test_live_reasoning_shows_when_enabled(self, runtime: Runtime) -> None:
+        runtime.config.tui.show_reasoning = True
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ReasoningDeltaEvent("weighing the options"))
+            await pilot.pause()
+
+            thinking = next(w for w in app.transcript.children if isinstance(w, Thinking))
+            assert "weighing the options" in thinking._text
+
+    async def test_reasoning_command_shows_the_last_thinking(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ReasoningDeltaEvent("the tricky part is X"))
+            await app._render(ev.TurnComplete("s", "done", 1, 0, 0, 1.0, 1, 10, True))
+            await pilot.pause()
+
+            await dispatch(app, "reasoning", "")
+            await pilot.pause()
+
+            output = next(w for w in app.transcript.children if isinstance(w, ToolOutput))
+            assert "the tricky part is X" in output.body_text
+
+    async def test_no_reasoning_says_so_rather_than_failing(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "reasoning", "")
+            await pilot.pause()
+            assert "no reasoning" in notices(app)
+
+
+class TestProcessesCommand:
+    async def test_reports_when_there_are_none(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "processes", "")
+            await pilot.pause()
+            assert "no background processes" in notices(app)
+
+    async def test_lists_a_running_process(self, runtime: Runtime, workspace: Path) -> None:
+        """Previously only the model could see these."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            terminal = runtime.terminal_for(app.session_id or "")
+            process = await terminal.manager.spawn("sleep 30", workspace)
+
+            await dispatch(app, "processes", "")
+            await pilot.pause()
+            assert process.id in notices(app)
+
+            await dispatch(app, "processes", f"kill {process.id}")
+            await pilot.pause()
+            assert "killed" in notices(app)
+
+
+class TestConfigExplain:
+    def test_every_schema_key_is_documented(self) -> None:
+        """A knob nobody can discover is a knob nobody uses."""
+        assert undocumented() == []
+
+    def test_settings_carry_values_and_defaults(self) -> None:
+        config = Config()
+        config.agent.max_iterations = 99
+
+        settings = {s.key: s for s in explain(config)}
+        assert settings["agent.max_iterations"].value == 99
+        assert not settings["agent.max_iterations"].is_default
+        assert settings["agent.doom_threshold"].is_default
+
+    def test_object_lists_are_summarised_not_dumped(self) -> None:
+        from ramp.config.schema import ProviderConfig
+
+        config = Config(providers=[ProviderConfig(name="lan", url="http://x:1")])
+        setting = next(s for s in explain(config) if s.key == "providers")
+
+        rendered = setting.render_value()
+        assert "lan" in rendered
+        assert "api_key" not in rendered, "raw dicts make the table unreadable"
+
+    def test_empty_and_unset_values_read_clearly(self) -> None:
+        settings = {s.key: s for s in explain(Config())}
+        assert settings["tool.disabled"].render_value() == "(none)"
+        assert settings["model.default"].render_value() == "(unset)"
+
+    def test_descriptions_are_sentences_not_field_names(self) -> None:
+        for setting in explain():
+            assert len(setting.description) > 15, setting.key
+            assert setting.description[0].isupper() or setting.description.startswith("safe")
+
+
+class TestCommandCoverage:
+    def test_the_new_commands_are_registered(self) -> None:
+        names = {c.name for c in COMMANDS.commands}
+        assert {"reasoning", "processes"} <= names
+
+    def test_every_command_is_documented(self) -> None:
+        for command in COMMANDS.commands:
+            assert command.summary

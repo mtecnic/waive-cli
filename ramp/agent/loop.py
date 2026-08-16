@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, summary_message
@@ -75,6 +76,7 @@ class TurnStats:
     tool_calls: int = 0
     checkpoint: Checkpoint | None = None
     prompt: str = ""
+    files_changed: list[str] = field(default_factory=list)
     started: float = field(default_factory=time.monotonic)
 
     @property
@@ -223,6 +225,7 @@ class AgentLoop:
                 context_used=usage.used if usage else 0,
                 context_window=resolved.context_window,
                 context_measured=usage.measured if usage else False,
+                files_changed=list(stats.files_changed),
             )
         )
 
@@ -329,6 +332,7 @@ class AgentLoop:
 
         for call, result, duration in results:
             stats.tool_calls += 1
+            self._record_touched(call, result, stats)
             await self._record_tool_message(session_id, call, result)
             await actor.publish(
                 ev.ToolResultEvent(call.id, call.name, result, duration)
@@ -367,6 +371,21 @@ class AgentLoop:
             entry_id, result=result.content[:2000], failed=result.is_error
         )
         return call, result, (time.monotonic() - started) * 1000
+
+    def _record_touched(
+        self, call: ToolCall, result: ToolResult, stats: TurnStats
+    ) -> None:
+        """Note files a *mutating* tool touched.
+
+        read_file also reports paths, so filtering on the tool rather than on the
+        presence of paths is what keeps this a list of changes rather than of reads.
+        """
+        if result.is_error or call.name in READ_ONLY_TOOLS:
+            return
+        for path in result.paths:
+            name = _relative_to(path, self.tool_context.workdir)
+            if name not in stats.files_changed:
+                stats.files_changed.append(name)
 
     async def _record_tool_message(
         self, session_id: str, call: ToolCall, result: ToolResult
@@ -462,6 +481,13 @@ class AgentLoop:
 def _check_cancel(cancel: asyncio.Event) -> None:
     if cancel.is_set():
         raise Cancelled
+
+
+def _relative_to(path: str, workdir: Path) -> str:
+    try:
+        return str(Path(path).relative_to(workdir))
+    except ValueError:
+        return path
 
 
 def _short_args(arguments: object) -> str:

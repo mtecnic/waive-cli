@@ -35,7 +35,7 @@ from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
-from ramp.session.events import ErrorEvent, TurnCancelled, TurnComplete
+from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
 from ramp.tool.base import ToolContext
@@ -327,4 +327,26 @@ class Runtime:
 
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
+        await actor.publish(self.describe_session(session.id, model_ref, interrupted))
         return session, actor, loop
+
+    def describe_session(
+        self, session_id: str, model_ref: str | None = None, recovered: list[str] | None = None
+    ) -> SessionReady:
+        """What this session is carrying, so none of it is silent.
+
+        Skills and memory are injected into the system prompt; without announcing them
+        the user cannot tell which are shaping the answers.
+        """
+        return SessionReady(
+            session_id=session_id,
+            model=model_ref or self.config.model.default or "",
+            skills=[s.name for s in self.skills.load()],
+            memory_entries=len(
+                [line for line in self.memory.render().splitlines() if line.startswith("-")]
+            ),
+            tools=len(self.registry.available(self.tool_context(session_id))),
+            ignore_active=(self.workdir / ".rampignore").is_file(),
+            hooks=len(self.hooks.hooks),
+            recovered=list(recovered or []),
+        )

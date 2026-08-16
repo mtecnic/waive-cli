@@ -47,6 +47,34 @@ class ToolResultEvent:
 
 
 @dataclass(slots=True)
+class SessionReady:
+    """What the agent starts a session carrying.
+
+    Skills and memory are injected into the system prompt silently; without this the
+    user has no way to know which ones are shaping the answers.
+    """
+
+    session_id: str
+    model: str = ""
+    skills: list[str] = field(default_factory=list)
+    memory_entries: int = 0
+    tools: int = 0
+    ignore_active: bool = False
+    hooks: int = 0
+    recovered: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class HookFiredEvent:
+    """A user hook ran. Otherwise a hook rewriting files is completely invisible."""
+
+    event: str
+    tool_name: str
+    blocked: bool = False
+    output: str = ""
+
+
+@dataclass(slots=True)
 class PermissionAskEvent:
     action: str
     resource: str | None
@@ -87,6 +115,9 @@ class TurnComplete:
     context_used: int = 0
     context_window: int = 0
     context_measured: bool = True
+    # Files a mutating tool touched this turn. Collected because after a ten-step
+    # turn "what did it actually change?" is the first thing anyone asks.
+    files_changed: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -114,7 +145,9 @@ class StatusEvent:
 
 
 SessionEvent = (
-    TurnStart
+    SessionReady
+    | HookFiredEvent
+    | TurnStart
     | TextDeltaEvent
     | ReasoningDeltaEvent
     | ToolCallStartEvent

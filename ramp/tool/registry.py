@@ -259,9 +259,11 @@ class ToolRegistry:
         if hooks is not None:
             outcome = await hooks.run(HookEvent.PRE_TOOL, name, raw_args)
             if outcome.blocked:
-                return ToolResult.error(
+                result = ToolResult.error(
                     ToolError(ToolErrorKind.PERMISSION_DENIED, outcome.reason)
                 )
+                result.metadata["hook_blocked"] = "pre_tool"
+                return result
 
         try:
             result = await tool.run(args, context)
@@ -277,7 +279,7 @@ class ToolRegistry:
                     content=f"{result.content}\n\n{outcome.output}",
                     display=result.display,
                     paths=list(result.paths),
-                    metadata=result.metadata,
+                    metadata={**result.metadata, "hook_fired": "post_tool"},
                     is_error=result.is_error,
                 )
 
