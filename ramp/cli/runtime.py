@@ -1,0 +1,230 @@
+"""Composition root (ARCH.md §8, wiring for everything else).
+
+One place where every object is constructed and connected. Keeping it in one file
+makes the dependency graph legible and makes wiring bugs visible -- the previous
+implementation's fatal one (a confirmation dialog constructed with no handler, which
+made every "ask" auto-deny and left the terminal tool permanently unreachable) was
+exactly a wiring bug in a file like this.
+
+``Runtime.create`` is the only supported way to build a working agent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ramp.agent.checkpoint import GitCheckpointer
+from ramp.agent.compaction import CompactionEngine, build_summarizer
+from ramp.agent.loop import AgentLoop
+from ramp.config.loader import default_home, load_config
+from ramp.config.profile import ProfilePaths, ensure_profile
+from ramp.config.schema import Config
+from ramp.context.builder import ContextBuilder
+from ramp.context.memory import MemoryStore
+from ramp.context.skills import SkillManager
+from ramp.error.escalation import Escalator
+from ramp.file.concurrency import FileStateCache
+from ramp.permission.manager import ConfirmHandler, PermissionManager
+from ramp.provider.endpoint import ChatRequest
+from ramp.provider.registry import ProviderRegistry
+from ramp.session.actor import SessionActor
+from ramp.session.store import Session, SessionStore
+from ramp.terminal import TerminalSession
+from ramp.tool.base import ToolContext
+from ramp.tool.builtin.todo import TodoList
+from ramp.tool.registry import ToolRegistry, default_registry
+from ramp.util.log import configure_logging, get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass
+class Runtime:
+    """Everything one ramp process needs, wired together."""
+
+    config: Config
+    paths: ProfilePaths
+    store: SessionStore
+    registry: ToolRegistry
+    providers: ProviderRegistry
+    permission: PermissionManager
+    escalator: Escalator
+    memory: MemoryStore
+    skills: SkillManager
+    workdir: Path
+
+    _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
+
+    # --- construction ---------------------------------------------------------------
+
+    @classmethod
+    async def create(
+        cls,
+        workdir: Path | None = None,
+        *,
+        profile: str | None = None,
+        cli_overrides: dict[str, object] | None = None,
+        home: Path | None = None,
+        non_interactive: bool = False,
+    ) -> Runtime:
+        home = home or default_home()
+        workdir = (workdir or Path.cwd()).resolve()
+
+        config = load_config(
+            workdir=workdir, profile=profile, cli_overrides=cli_overrides, home=home
+        )
+        paths = ensure_profile(config.profile, home)
+        configure_logging(home / "ramp.log")
+
+        store = SessionStore(paths.sessions_db)
+        await store.open()
+
+        registry = default_registry()
+        registry.config = config.tool
+        registry._cache_path = paths.cache_dir / "tool_discovery.json"
+        registry.discover()
+
+        providers = ProviderRegistry(config, paths.cache_dir)
+
+        permission = PermissionManager(config.permission, non_interactive=non_interactive)
+
+        skills = SkillManager([workdir / ".ramp" / "skills", paths.skills_dir])
+
+        log.info(
+            "runtime ready: profile=%s workdir=%s tools=%d providers=%s",
+            config.profile,
+            workdir,
+            len(registry),
+            ",".join(providers.names) or "none",
+        )
+
+        return cls(
+            config=config,
+            paths=paths,
+            store=store,
+            registry=registry,
+            providers=providers,
+            permission=permission,
+            escalator=Escalator(),
+            memory=MemoryStore(directory=paths.memory_dir),
+            skills=skills,
+            workdir=workdir,
+        )
+
+    async def aclose(self) -> None:
+        for terminal in self._terminals.values():
+            await terminal.shutdown()
+        await self.providers.aclose()
+        await self.store.close()
+
+    # --- wiring the interactive surfaces --------------------------------------------
+
+    def set_confirm_handler(self, handler: ConfirmHandler) -> None:
+        """Install the permission prompt.
+
+        Not optional in an interactive session: without it the default ``dev`` preset
+        cannot run the terminal tool at all, because ``bash`` resolves to "ask" and an
+        unanswered ask denies.
+        """
+        self.permission.set_handler(handler)
+
+    def set_escalation_handler(
+        self, handler: Callable[..., Awaitable[object]]
+    ) -> None:
+        self.escalator.set_handler(handler)  # type: ignore[arg-type]
+
+    # --- per-session objects ---------------------------------------------------------
+
+    def terminal_for(self, session_id: str) -> TerminalSession:
+        if session_id not in self._terminals:
+            self._terminals[session_id] = TerminalSession.create(
+                self.paths.root / "processes" / session_id
+            )
+        return self._terminals[session_id]
+
+    def tool_context(self, session_id: str) -> ToolContext:
+        return ToolContext(
+            session_id=session_id,
+            workdir=self.workdir,
+            permission=self.permission,
+            file_state=FileStateCache(),
+            terminal=self.terminal_for(session_id),
+            todos=TodoList(),
+            memory=self.memory,
+            session_store=self.store,
+            max_result_chars=self.config.tool.max_result_chars,
+            max_output_bytes=self.config.terminal.max_output_bytes,
+        )
+
+    def build_loop(self, session_id: str, model_ref: str | None = None) -> AgentLoop:
+        """Assemble the agent loop for one session."""
+        return AgentLoop(
+            store=self.store,
+            registry=self.registry,
+            providers=self.providers,
+            context_builder=ContextBuilder(
+                workdir=self.workdir, memory=self.memory, skills=self.skills
+            ),
+            tool_context=self.tool_context(session_id),
+            compaction=self._build_compaction(),
+            checkpointer=(
+                GitCheckpointer(self.workdir) if self.config.agent.checkpoint_enabled else None
+            ),
+            escalator=self.escalator,
+            model_ref=model_ref or self.config.model.default,
+            max_iterations=self.config.agent.max_iterations,
+            max_parallel_tools=self.config.agent.max_parallel_tools,
+            doom_threshold=self.config.agent.doom_threshold,
+        )
+
+    def _build_compaction(self) -> CompactionEngine:
+        """Build the compaction engine with a real summariser.
+
+        A summariser is mandatory. The prior implementation passed None here, so
+        compaction silently degraded to truncation on every single call.
+        """
+        model_ref = self.config.model.compaction_model or self.config.model.default
+
+        async def complete(messages: list[dict[str, str]]) -> str:
+            resolved = await self.providers.resolve(model_ref)
+            completion = await resolved.endpoint.complete_nonstreaming(
+                ChatRequest(
+                    model=resolved.model_id,
+                    messages=list(messages),
+                    temperature=0.0,
+                    max_tokens=2000,
+                )
+            )
+            return completion.text
+
+        return CompactionEngine(
+            summarizer=build_summarizer(complete),
+            threshold=self.config.agent.compaction_threshold,
+        )
+
+    async def start_session(
+        self, session_id: str | None = None, model_ref: str | None = None
+    ) -> tuple[Session, SessionActor, AgentLoop]:
+        """Create or resume a session and return its actor, started."""
+        if session_id is not None:
+            session = await self.store.get_session(session_id)
+            if session is None:
+                raise ValueError(f"no session {session_id!r}")
+        else:
+            session = await self.store.create_session(
+                workdir=str(self.workdir),
+                profile=self.config.profile,
+                model=model_ref or self.config.model.default,
+            )
+
+        loop = self.build_loop(session.id, model_ref)
+
+        interrupted = await loop.recover(session.id)
+        if interrupted:
+            log.warning("session %s had interrupted work: %s", session.id, interrupted)
+
+        actor = SessionActor(session.id, loop.run_turn)
+        actor.start()
+        return session, actor, loop
