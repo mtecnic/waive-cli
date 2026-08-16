@@ -1,0 +1,566 @@
+"""SQLite session store with FTS5 search and a durable inbox (ARCH.md §4).
+
+Async throughout via aiosqlite -- a synchronous sqlite3 call inside the event loop
+blocks every other session in the process.
+
+The ``durable_inbox`` table is the load-bearing part. A tool call is written there
+*before* it executes and updated after, so a crash mid-execution leaves a row that
+recovery can find. That claim is only worth making if it is tested against a real
+SIGKILL, which ``tests/test_durability.py`` does.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+from ramp.session.message import Message, Role
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id         TEXT PRIMARY KEY,
+    title      TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    model      TEXT,
+    workdir    TEXT,
+    profile    TEXT NOT NULL DEFAULT 'default',
+    archived   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role          TEXT NOT NULL CHECK (role IN ('system','user','assistant','tool')),
+    content       TEXT NOT NULL DEFAULT '',
+    reasoning     TEXT NOT NULL DEFAULT '',
+    tool_calls    TEXT,
+    tool_call_id  TEXT,
+    is_error      INTEGER NOT NULL DEFAULT 0,
+    model         TEXT,
+    tokens        INTEGER,
+    hidden        INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+
+-- External-content FTS5: the index stores no copy of the text, it points at
+-- messages.rowid. The triggers below are mandatory for that to stay consistent.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content,
+    content='messages',
+    content_rowid='id',
+    tokenize='porter unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content)
+        VALUES ('delete', old.id, old.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content)
+        VALUES ('delete', old.id, old.content);
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+
+CREATE TABLE IF NOT EXISTS durable_inbox (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('prompt','tool_call')),
+    payload      TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending','executing','completed','failed','abandoned')),
+    result       TEXT,
+    created_at   TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_pending
+    ON durable_inbox(session_id, status, id);
+"""
+
+
+class InboxStatus(StrEnum):
+    PENDING = "pending"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    ABANDONED = "abandoned"
+
+
+class InboxKind(StrEnum):
+    PROMPT = "prompt"
+    TOOL_CALL = "tool_call"
+
+
+@dataclass(slots=True)
+class Session:
+    id: str
+    title: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    model: str | None = None
+    workdir: str | None = None
+    profile: str = "default"
+    archived: bool = False
+
+
+@dataclass(slots=True)
+class InboxEntry:
+    id: int
+    session_id: str
+    kind: InboxKind
+    payload: dict[str, Any]
+    status: InboxStatus
+    result: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(slots=True)
+class SearchHit:
+    session_id: str
+    message_id: int
+    role: Role
+    snippet: str
+    created_at: datetime
+    session_title: str | None = None
+
+
+class SessionStore:
+    """Async SQLite persistence for sessions, messages and the durable inbox."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._db: aiosqlite.Connection | None = None
+
+    async def open(self) -> SessionStore:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = await aiosqlite.connect(self.path)
+        self._db.row_factory = aiosqlite.Row
+
+        # WAL lets a reader (the TUI's session list) run while a turn writes.
+        await self._db.execute("PRAGMA journal_mode=WAL")
+        await self._db.execute("PRAGMA synchronous=NORMAL")
+        await self._db.execute("PRAGMA foreign_keys=ON")
+        await self._db.executescript(SCHEMA)
+        await self._db.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
+        await self._db.commit()
+        return self
+
+    async def close(self) -> None:
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
+    async def __aenter__(self) -> SessionStore:
+        return await self.open()
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+    @property
+    def db(self) -> aiosqlite.Connection:
+        if self._db is None:
+            raise RuntimeError("SessionStore.open() was never awaited")
+        return self._db
+
+    # --- sessions ------------------------------------------------------------------
+
+    async def create_session(
+        self,
+        workdir: str | None = None,
+        profile: str = "default",
+        model: str | None = None,
+        title: str | None = None,
+        session_id: str | None = None,
+    ) -> Session:
+        session = Session(
+            id=session_id or uuid.uuid4().hex[:16],
+            title=title,
+            model=model,
+            workdir=workdir,
+            profile=profile,
+        )
+        await self.db.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, model, workdir, profile)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (
+                session.id,
+                session.title,
+                session.created_at.isoformat(),
+                session.updated_at.isoformat(),
+                session.model,
+                session.workdir,
+                session.profile,
+            ),
+        )
+        await self.db.commit()
+        return session
+
+    async def get_session(self, session_id: str) -> Session | None:
+        async with self.db.execute(
+            "SELECT * FROM sessions WHERE id = ?", (session_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_session(row) if row else None
+
+    async def list_sessions(
+        self, limit: int = 20, profile: str | None = None, include_archived: bool = False
+    ) -> list[Session]:
+        query = "SELECT * FROM sessions WHERE 1=1"
+        params: list[Any] = []
+        if profile is not None:
+            query += " AND profile = ?"
+            params.append(profile)
+        if not include_archived:
+            query += " AND archived = 0"
+        query += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(limit)
+
+        async with self.db.execute(query, params) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_session(row) for row in rows]
+
+    async def touch_session(
+        self, session_id: str, *, title: str | None = None, model: str | None = None
+    ) -> None:
+        sets = ["updated_at = ?"]
+        params: list[Any] = [datetime.now(UTC).isoformat()]
+        if title is not None:
+            sets.append("title = ?")
+            params.append(title)
+        if model is not None:
+            sets.append("model = ?")
+            params.append(model)
+        params.append(session_id)
+
+        await self.db.execute(
+            f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", params
+        )
+        await self.db.commit()
+
+    async def delete_session(self, session_id: str) -> None:
+        await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        await self.db.commit()
+
+    async def archive_session(self, session_id: str) -> None:
+        await self.db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
+        await self.db.commit()
+
+    # --- messages ------------------------------------------------------------------
+
+    async def add_message(self, session_id: str, message: Message) -> Message:
+        message.session_id = session_id
+        cursor = await self.db.execute(
+            "INSERT INTO messages(session_id, role, content, reasoning, tool_calls,"
+            " tool_call_id, is_error, model, tokens, hidden, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                session_id,
+                message.role.value,
+                message.content,
+                message.reasoning,
+                message.encode_tool_calls(),
+                message.tool_call_id,
+                int(message.is_error),
+                message.model,
+                message.tokens,
+                int(message.hidden),
+                message.created_at.isoformat(),
+            ),
+        )
+        message.id = cursor.lastrowid
+        await self.db.execute(
+            "UPDATE sessions SET updated_at = ? WHERE id = ?",
+            (datetime.now(UTC).isoformat(), session_id),
+        )
+        await self.db.commit()
+        return message
+
+    async def get_messages(
+        self, session_id: str, offset: int = 0, limit: int = 1000
+    ) -> list[Message]:
+        async with self.db.execute(
+            "SELECT * FROM messages WHERE session_id = ? ORDER BY id LIMIT ? OFFSET ?",
+            (session_id, limit, offset),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_message(row) for row in rows]
+
+    async def count_messages(self, session_id: str) -> int:
+        async with self.db.execute(
+            "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["n"]) if row else 0
+
+    async def hide_messages(self, message_ids: list[int]) -> None:
+        """Mark messages invisible to the model, keeping them in the transcript.
+
+        Compaction uses this instead of DELETE so the user can still scroll back
+        through what actually happened.
+        """
+        if not message_ids:
+            return
+        placeholders = ",".join("?" * len(message_ids))
+        await self.db.execute(
+            f"UPDATE messages SET hidden = 1 WHERE id IN ({placeholders})", message_ids
+        )
+        await self.db.commit()
+
+    async def search(
+        self, query: str, limit: int = 20, session_id: str | None = None
+    ) -> list[SearchHit]:
+        """Full-text search across messages."""
+        sql = (
+            "SELECT m.id, m.session_id, m.role, m.created_at, s.title AS session_title,"
+            " snippet(messages_fts, 0, '[', ']', '…', 16) AS snippet"
+            " FROM messages_fts f"
+            " JOIN messages m ON m.id = f.rowid"
+            " JOIN sessions s ON s.id = m.session_id"
+            " WHERE messages_fts MATCH ?"
+        )
+        params: list[Any] = [_escape_fts(query)]
+        if session_id is not None:
+            sql += " AND m.session_id = ?"
+            params.append(session_id)
+        sql += " ORDER BY rank LIMIT ?"
+        params.append(limit)
+
+        try:
+            async with self.db.execute(sql, params) as cursor:
+                rows = await cursor.fetchall()
+        except aiosqlite.OperationalError as exc:
+            # A malformed FTS expression is user input, not a bug.
+            log.debug("fts query %r rejected: %s", query, exc)
+            return []
+
+        return [
+            SearchHit(
+                session_id=row["session_id"],
+                message_id=row["id"],
+                role=Role(row["role"]),
+                snippet=row["snippet"],
+                created_at=_parse_dt(row["created_at"]),
+                session_title=row["session_title"],
+            )
+            for row in rows
+        ]
+
+    # --- durable inbox -------------------------------------------------------------
+
+    async def admit_prompt(self, session_id: str, text: str) -> int:
+        return await self._admit(session_id, InboxKind.PROMPT, {"text": text})
+
+    async def record_tool_call(
+        self, session_id: str, call_id: str, name: str, arguments: dict[str, Any]
+    ) -> int:
+        """Write a tool call before it executes.
+
+        The row is created as ``executing`` in one step: a separate pending->executing
+        transition would leave a window where a crash is indistinguishable from a call
+        that never started.
+        """
+        return await self._admit(
+            session_id,
+            InboxKind.TOOL_CALL,
+            {"call_id": call_id, "name": name, "arguments": arguments},
+            status=InboxStatus.EXECUTING,
+        )
+
+    async def _admit(
+        self,
+        session_id: str,
+        kind: InboxKind,
+        payload: dict[str, Any],
+        status: InboxStatus = InboxStatus.PENDING,
+    ) -> int:
+        cursor = await self.db.execute(
+            "INSERT INTO durable_inbox(session_id, kind, payload, status, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (
+                session_id,
+                kind.value,
+                json.dumps(payload),
+                status.value,
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+        await self.db.commit()
+        return int(cursor.lastrowid or 0)
+
+    async def complete_entry(
+        self, entry_id: int, result: str | None = None, failed: bool = False
+    ) -> None:
+        await self.db.execute(
+            "UPDATE durable_inbox SET status = ?, result = ?, completed_at = ? WHERE id = ?",
+            (
+                (InboxStatus.FAILED if failed else InboxStatus.COMPLETED).value,
+                result,
+                datetime.now(UTC).isoformat(),
+                entry_id,
+            ),
+        )
+        await self.db.commit()
+
+    async def pending_entries(self, session_id: str) -> list[InboxEntry]:
+        """Entries left unfinished, oldest first.
+
+        Anything still ``pending`` or ``executing`` when a session is loaded was
+        interrupted -- the process died between writing the row and completing it.
+        """
+        async with self.db.execute(
+            "SELECT * FROM durable_inbox WHERE session_id = ? AND status IN (?, ?)"
+            " ORDER BY id",
+            (session_id, InboxStatus.PENDING.value, InboxStatus.EXECUTING.value),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_entry(row) for row in rows]
+
+    async def abandon_entries(self, entry_ids: list[int]) -> None:
+        """Mark interrupted entries as abandoned so recovery is not offered twice."""
+        if not entry_ids:
+            return
+        placeholders = ",".join("?" * len(entry_ids))
+        await self.db.execute(
+            f"UPDATE durable_inbox SET status = ?, completed_at = ? WHERE id IN ({placeholders})",
+            [InboxStatus.ABANDONED.value, datetime.now(UTC).isoformat(), *entry_ids],
+        )
+        await self.db.commit()
+
+    async def prune_inbox(self, session_id: str, keep_days: int = 7) -> int:
+        """Delete settled entries older than ``keep_days``.
+
+        Without this the inbox grows forever; the prior implementation leaked every
+        prompt row it ever admitted because nothing ever transitioned them.
+        """
+        cutoff = datetime.fromtimestamp(time.time() - keep_days * 86400, UTC).isoformat()
+        cursor = await self.db.execute(
+            "DELETE FROM durable_inbox WHERE session_id = ? AND created_at < ?"
+            " AND status NOT IN (?, ?)",
+            (session_id, cutoff, InboxStatus.PENDING.value, InboxStatus.EXECUTING.value),
+        )
+        await self.db.commit()
+        return cursor.rowcount or 0
+
+    async def inbox_stats(self, session_id: str) -> dict[str, int]:
+        async with self.db.execute(
+            "SELECT status, COUNT(*) AS n FROM durable_inbox WHERE session_id = ?"
+            " GROUP BY status",
+            (session_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return {row["status"]: int(row["n"]) for row in rows}
+
+
+@asynccontextmanager
+async def open_store(path: Path) -> AsyncIterator[SessionStore]:
+    store = SessionStore(path)
+    await store.open()
+    try:
+        yield store
+    finally:
+        await store.close()
+
+
+def _row_to_session(row: aiosqlite.Row) -> Session:
+    return Session(
+        id=row["id"],
+        title=row["title"],
+        created_at=_parse_dt(row["created_at"]),
+        updated_at=_parse_dt(row["updated_at"]),
+        model=row["model"],
+        workdir=row["workdir"],
+        profile=row["profile"],
+        archived=bool(row["archived"]),
+    )
+
+
+def _row_to_message(row: aiosqlite.Row) -> Message:
+    return Message(
+        id=row["id"],
+        session_id=row["session_id"],
+        role=Role(row["role"]),
+        content=row["content"],
+        reasoning=row["reasoning"],
+        tool_calls=Message.decode_tool_calls(row["tool_calls"]),
+        tool_call_id=row["tool_call_id"],
+        is_error=bool(row["is_error"]),
+        model=row["model"],
+        tokens=row["tokens"],
+        hidden=bool(row["hidden"]),
+        created_at=_parse_dt(row["created_at"]),
+    )
+
+
+def _row_to_entry(row: aiosqlite.Row) -> InboxEntry:
+    try:
+        payload = json.loads(row["payload"])
+    except json.JSONDecodeError:
+        payload = {}
+    return InboxEntry(
+        id=row["id"],
+        session_id=row["session_id"],
+        kind=InboxKind(row["kind"]),
+        payload=payload if isinstance(payload, dict) else {},
+        status=InboxStatus(row["status"]),
+        result=row["result"],
+        created_at=_parse_dt(row["created_at"]),
+    )
+
+
+def _parse_dt(raw: str | None) -> datetime:
+    if not raw:
+        return datetime.now(UTC)
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return datetime.now(UTC)
+
+
+def _escape_fts(query: str) -> str:
+    """Quote bare terms so user text cannot be read as FTS5 syntax.
+
+    Someone searching for ``foo(bar)`` or ``a-b`` should get results, not a syntax
+    error, so each whitespace-separated term is quoted unless it is an operator.
+    """
+    operators = {"AND", "OR", "NOT", "NEAR"}
+    terms = []
+    for term in query.split():
+        if term.upper() in operators:
+            terms.append(term.upper())
+        elif term.startswith('"') and term.endswith('"'):
+            terms.append(term)
+        else:
+            escaped = term.replace('"', '""')
+            terms.append(f'"{escaped}"')
+    return " ".join(terms)

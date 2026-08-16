@@ -1,0 +1,130 @@
+"""Typed session events (ARCH.md §4).
+
+The agent loop publishes; the UI subscribes. Nothing in the loop imports the TUI, and
+nothing in the TUI drives the loop -- that decoupling is what lets ramp run headless,
+under cron, or behind a TUI without changing the loop.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from ramp.error.types import LLMError, ToolError
+from ramp.tool.base import ToolResult
+
+
+@dataclass(slots=True)
+class TurnStart:
+    session_id: str
+    iteration: int
+    model: str
+
+
+@dataclass(slots=True)
+class TextDeltaEvent:
+    text: str
+
+
+@dataclass(slots=True)
+class ReasoningDeltaEvent:
+    text: str
+
+
+@dataclass(slots=True)
+class ToolCallStartEvent:
+    call_id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ToolResultEvent:
+    call_id: str
+    name: str
+    result: ToolResult
+    duration_ms: float = 0.0
+
+
+@dataclass(slots=True)
+class PermissionAskEvent:
+    action: str
+    resource: str | None
+    tool_name: str | None
+
+
+@dataclass(slots=True)
+class CompactionEvent:
+    messages_before: int
+    messages_after: int
+    tokens_before: int
+    tokens_after: int
+    method: str
+
+
+@dataclass(slots=True)
+class DoomLoopEvent:
+    tool_name: str
+    repeat_count: int
+
+
+@dataclass(slots=True)
+class CheckpointEvent:
+    """A git checkpoint was taken before the turn's first mutating tool call."""
+
+    ref: str
+    files_tracked: int
+
+
+@dataclass(slots=True)
+class TurnComplete:
+    session_id: str
+    text: str
+    iterations: int
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    duration_ms: float = 0.0
+    context_used: int = 0
+    context_window: int = 0
+    context_measured: bool = True
+
+
+@dataclass(slots=True)
+class TurnCancelled:
+    session_id: str
+    reason: str = "cancelled by user"
+
+
+@dataclass(slots=True)
+class ErrorEvent:
+    error: LLMError | ToolError | Exception
+    fatal: bool = False
+
+    @property
+    def message(self) -> str:
+        return str(self.error)
+
+
+@dataclass(slots=True)
+class StatusEvent:
+    """Free-form progress line for the status bar (discovery, retries, waiting)."""
+
+    text: str
+    level: str = "info"
+
+
+SessionEvent = (
+    TurnStart
+    | TextDeltaEvent
+    | ReasoningDeltaEvent
+    | ToolCallStartEvent
+    | ToolResultEvent
+    | PermissionAskEvent
+    | CompactionEvent
+    | DoomLoopEvent
+    | CheckpointEvent
+    | TurnComplete
+    | TurnCancelled
+    | ErrorEvent
+    | StatusEvent
+)
