@@ -104,6 +104,24 @@ async def _run_agent(
 
 
 @app.command()
+def tui(
+    model: Annotated[str | None, typer.Option("--model", "-m", help="provider/model")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    profile: Annotated[str | None, typer.Option("--profile", "-p")] = None,
+) -> None:
+    """Launch the interactive terminal UI."""
+    _run(_tui(model, workdir, profile))
+
+
+async def _tui(model: str | None, workdir: Path | None, profile: str | None) -> None:
+    from ramp.tui import launch
+
+    runtime = await Runtime.create(workdir=workdir, profile=profile)
+    # launch() owns the runtime from here; RampApp.on_unmount closes it.
+    await launch(runtime, model)
+
+
+@app.command()
 def discover(
     address: Annotated[str, typer.Argument(help="host:port of an OpenAI-compatible server")],
     refresh: Annotated[bool, typer.Option("--refresh", help="Ignore the cache")] = False,
@@ -305,6 +323,215 @@ async def _tools() -> None:
         console.print(table)
     finally:
         await runtime.aclose()
+
+
+cron_app = typer.Typer(help="Manage scheduled agent jobs.")
+mcp_app = typer.Typer(help="Manage MCP tool servers.")
+app.add_typer(cron_app, name="cron")
+app.add_typer(mcp_app, name="mcp")
+
+
+@cron_app.command("add")
+def cron_add(
+    name: Annotated[str, typer.Argument(help="A short name for the job")],
+    prompt: Annotated[str, typer.Argument(help="The self-contained task")],
+    schedule: Annotated[str, typer.Option("--schedule", "-s", help="cron, or 'daily'/'2h'")],
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+) -> None:
+    """Schedule a job. The prompt must be self-contained -- nobody is there to answer."""
+    from ramp.config.profile import ensure_profile
+    from ramp.cron import CronJob, ScheduleError, job_store_for
+
+    config = load_config()
+    paths = ensure_profile(config.profile)
+    try:
+        job = CronJob(
+            name=name,
+            prompt=prompt,
+            schedule=schedule,
+            model=model,
+            workdir=str((workdir or Path.cwd()).resolve()),
+            profile=config.profile,
+        )
+    except ScheduleError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from exc
+
+    job_store_for(paths.cron_dir).add(job)
+    console.print(f"[green]✓[/] {job.name} ({job.id}) — next run {job.next_run():%Y-%m-%d %H:%M}")
+
+
+@cron_app.command("list")
+def cron_list() -> None:
+    """List scheduled jobs."""
+    from ramp.config.profile import ensure_profile
+    from ramp.cron import job_store_for
+
+    paths = ensure_profile(load_config().profile)
+    jobs = job_store_for(paths.cron_dir).load()
+    if not jobs:
+        console.print("[dim]no scheduled jobs[/]")
+        return
+
+    table = Table(show_header=True, header_style="bold", box=None)
+    table.add_column("id")
+    table.add_column("name")
+    table.add_column("schedule")
+    table.add_column("next run")
+    table.add_column("runs", justify="right")
+    table.add_column("last")
+    for job in jobs:
+        table.add_row(
+            job.id,
+            job.name if job.enabled else f"[dim]{job.name} (off)[/]",
+            job.schedule,
+            f"{job.next_run():%m-%d %H:%M}" if job.enabled else "[dim]—[/]",
+            str(job.run_count),
+            job.last_status or "[dim]—[/]",
+        )
+    console.print(table)
+
+
+@cron_app.command("remove")
+def cron_remove(job_id: Annotated[str, typer.Argument(help="Job id or name")]) -> None:
+    """Remove a scheduled job."""
+    from ramp.config.profile import ensure_profile
+    from ramp.cron import job_store_for
+
+    paths = ensure_profile(load_config().profile)
+    if job_store_for(paths.cron_dir).remove(job_id):
+        console.print(f"[green]✓[/] removed {job_id}")
+    else:
+        console.print(f"[yellow]no job {job_id!r}[/]")
+        raise typer.Exit(1)
+
+
+@cron_app.command("run")
+def cron_run(
+    job_id: Annotated[str | None, typer.Argument(help="Run one job now")] = None,
+    watch: Annotated[bool, typer.Option("--watch", help="Stay running and poll")] = False,
+) -> None:
+    """Run due jobs once, a specific job now, or poll continuously."""
+    _run(_cron_run(job_id, watch))
+
+
+async def _cron_run(job_id: str | None, watch: bool) -> None:
+    from ramp.config.profile import ensure_profile
+    from ramp.cron import CronJob, CronScheduler, job_store_for
+
+    config = load_config()
+    paths = ensure_profile(config.profile)
+    store = job_store_for(paths.cron_dir)
+
+    async def runner(job: CronJob) -> str:
+        # non_interactive: a scheduled job has nobody to answer a permission prompt,
+        # so "ask" must refuse cleanly rather than hang forever.
+        runtime = await Runtime.create(
+            workdir=Path(job.workdir) if job.workdir else None,
+            profile=job.profile,
+            non_interactive=True,
+        )
+        try:
+            _, actor, _ = await runtime.start_session(model_ref=job.model)
+            renderer = HeadlessRenderer(console=console, quiet=True)
+            text = await renderer.run(actor, job.prompt)
+            await actor.stop()
+            return text
+        finally:
+            await runtime.aclose()
+
+    scheduler = CronScheduler(store, runner)
+
+    if job_id is not None:
+        job = store.get(job_id)
+        if job is None:
+            console.print(f"[red]no job {job_id!r}[/]")
+            raise typer.Exit(1)
+        outcome = await scheduler.run_job(job)
+        console.print(outcome.output if outcome.ok else f"[red]{outcome.error}[/]")
+        return
+
+    if watch:
+        console.print("[dim]polling for due jobs; Ctrl+C to stop[/]")
+        await scheduler.start()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await scheduler.stop()
+        return
+
+    outcomes = await scheduler.run_due()
+    if not outcomes:
+        console.print("[dim]nothing due[/]")
+    for outcome in outcomes:
+        mark = "[green]✓[/]" if outcome.ok else "[red]✗[/]"
+        console.print(f"{mark} {outcome.name}: {outcome.output or outcome.error}")
+
+
+@mcp_app.command("add")
+def mcp_add(
+    name: Annotated[str, typer.Argument(help="A short name for the server")],
+    command: Annotated[str, typer.Argument(help="The executable to run")],
+    args: Annotated[list[str] | None, typer.Argument(help="Arguments")] = None,
+) -> None:
+    """Register an MCP tool server."""
+    from ramp.config.profile import ensure_profile
+    from ramp.mcp import MCPServerConfig, load_server_configs, save_server_configs
+
+    paths = ensure_profile(load_config().profile)
+    configs = [c for c in load_server_configs(paths.mcp_file) if c.name != name]
+    configs.append(MCPServerConfig(name=name, command=command, args=list(args or [])))
+    save_server_configs(paths.mcp_file, configs)
+    console.print(f"[green]✓[/] registered {name} — it will load on the next run")
+
+
+@mcp_app.command("list")
+def mcp_list() -> None:
+    """List registered MCP servers and probe each one."""
+    _run(_mcp_list())
+
+
+async def _mcp_list() -> None:
+    from ramp.config.profile import ensure_profile
+    from ramp.mcp import MCPClient, load_server_configs
+
+    paths = ensure_profile(load_config().profile)
+    configs = load_server_configs(paths.mcp_file)
+    if not configs:
+        console.print("[dim]no MCP servers registered[/]")
+        return
+
+    for config in configs:
+        if not config.enabled:
+            console.print(f"[dim]○ {config.name} (disabled)[/]")
+            continue
+        client = MCPClient(config)
+        try:
+            tools = await client.connect()
+            console.print(f"[green]✓ {config.name}[/] — {len(tools)} tool(s)")
+            for spec in tools:
+                console.print(f"    {config.name}__{spec.name}  [dim]{spec.description[:60]}[/]")
+        except Exception as exc:
+            console.print(f"[red]✗ {config.name}[/] — {exc}")
+        finally:
+            await client.disconnect()
+
+
+@mcp_app.command("remove")
+def mcp_remove(name: Annotated[str, typer.Argument()]) -> None:
+    """Unregister an MCP server."""
+    from ramp.config.profile import ensure_profile
+    from ramp.mcp import load_server_configs, save_server_configs
+
+    paths = ensure_profile(load_config().profile)
+    configs = load_server_configs(paths.mcp_file)
+    remaining = [c for c in configs if c.name != name]
+    if len(remaining) == len(configs):
+        console.print(f"[yellow]no server {name!r}[/]")
+        raise typer.Exit(1)
+    save_server_configs(paths.mcp_file, remaining)
+    console.print(f"[green]✓[/] removed {name}")
 
 
 if __name__ == "__main__":

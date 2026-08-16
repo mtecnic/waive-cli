@@ -26,6 +26,7 @@ from ramp.context.memory import MemoryStore
 from ramp.context.skills import SkillManager
 from ramp.error.escalation import Escalator
 from ramp.file.concurrency import FileStateCache
+from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
@@ -54,6 +55,7 @@ class Runtime:
     memory: MemoryStore
     skills: SkillManager
     workdir: Path
+    mcp: MCPManager
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
 
@@ -100,6 +102,11 @@ class Runtime:
             ",".join(providers.names) or "none",
         )
 
+        mcp = MCPManager(registry)
+        connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
+        if connected:
+            log.info("MCP servers: %s", ", ".join(f"{k}({v})" for k, v in connected.items()))
+
         return cls(
             config=config,
             paths=paths,
@@ -111,9 +118,11 @@ class Runtime:
             memory=MemoryStore(directory=paths.memory_dir),
             skills=skills,
             workdir=workdir,
+            mcp=mcp,
         )
 
     async def aclose(self) -> None:
+        await self.mcp.disconnect_all()
         for terminal in self._terminals.values():
             await terminal.shutdown()
         await self.providers.aclose()

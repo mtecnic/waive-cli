@@ -1,0 +1,129 @@
+"""MCP wire protocol types (ARCH.md §13).
+
+JSON-RPC 2.0 over stdio or HTTP. Implemented directly rather than via the ``mcp``
+package: the surface ramp needs is small (initialize, tools/list, tools/call), and a
+direct implementation avoids a dependency that would pull in a large tree for three
+methods.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+PROTOCOL_VERSION = "2024-11-05"
+JSONRPC_VERSION = "2.0"
+
+
+@dataclass(slots=True)
+class Request:
+    method: str
+    params: dict[str, Any] = field(default_factory=dict)
+    id: int = 0
+
+    def encode(self) -> bytes:
+        payload = {
+            "jsonrpc": JSONRPC_VERSION,
+            "id": self.id,
+            "method": self.method,
+            "params": self.params,
+        }
+        return (json.dumps(payload) + "\n").encode()
+
+
+@dataclass(slots=True)
+class Notification:
+    method: str
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def encode(self) -> bytes:
+        payload = {"jsonrpc": JSONRPC_VERSION, "method": self.method, "params": self.params}
+        return (json.dumps(payload) + "\n").encode()
+
+
+@dataclass(slots=True)
+class Response:
+    id: int | None
+    result: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    @property
+    def error_message(self) -> str:
+        if self.error is None:
+            return ""
+        return str(self.error.get("message") or self.error)
+
+    @classmethod
+    def decode(cls, line: str) -> Response | None:
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        return cls(
+            id=payload.get("id"),
+            result=payload.get("result") if isinstance(payload.get("result"), dict) else None,
+            error=payload.get("error") if isinstance(payload.get("error"), dict) else None,
+        )
+
+
+@dataclass(slots=True)
+class MCPToolSpec:
+    """A tool as advertised by an MCP server."""
+
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> MCPToolSpec | None:
+        name = payload.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        schema = payload.get("inputSchema") or payload.get("input_schema") or {}
+        return cls(
+            name=name,
+            description=str(payload.get("description") or ""),
+            input_schema=schema if isinstance(schema, dict) else {},
+        )
+
+
+def initialize_params(client_name: str = "ramp", version: str = "0.1.0") -> dict[str, Any]:
+    return {
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": client_name, "version": version},
+    }
+
+
+def extract_text(result: dict[str, Any]) -> str:
+    """Flatten an MCP tool result into text for the model.
+
+    Content is a list of typed parts; non-text parts are described rather than
+    dropped silently, so the model knows something came back it cannot read.
+    """
+    content = result.get("content")
+    if not isinstance(content, list):
+        return json.dumps(result)[:4000]
+
+    parts: list[str] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text" and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+        elif kind == "image":
+            parts.append("[image returned; ramp cannot display it]")
+        elif kind == "resource":
+            resource = item.get("resource")
+            uri = resource.get("uri") if isinstance(resource, dict) else None
+            parts.append(f"[resource: {uri or 'unknown'}]")
+
+    return "\n".join(parts) if parts else "[empty result]"

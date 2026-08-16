@@ -1,0 +1,322 @@
+"""MCP client tests, run against a real stdio server.
+
+The plan requires MCP be "fully wired to real call sites and integration-tested against
+a live MCP server". The server below is a genuine JSON-RPC-over-stdio process spawned
+as a subprocess -- not a mock -- so the transport, id correlation and handshake all run
+for real. The prior implementation's MCP module had zero call sites anywhere.
+"""
+
+from __future__ import annotations
+
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from ramp.config.schema import PermissionConfig
+from ramp.error.types import ToolError
+from ramp.mcp.client import MCPClient, MCPServerConfig
+from ramp.mcp.protocol import MCPToolSpec, extract_text
+from ramp.mcp.registry import MCPManager, load_server_configs, model_from_schema, save_server_configs
+from ramp.permission.manager import PermissionManager
+from ramp.tool.base import ToolContext
+from ramp.tool.registry import ToolRegistry
+
+# A minimal but real MCP server: reads JSON-RPC lines on stdin, writes to stdout.
+SERVER = """
+import json, sys
+
+TOOLS = [
+    {
+        "name": "echo",
+        "description": "Echo a message back",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"message": {"type": "string"}},
+            "required": ["message"],
+        },
+    },
+    {
+        "name": "add",
+        "description": "Add two numbers",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"],
+        },
+    },
+    {
+        "name": "explode",
+        "description": "Always fails",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+def reply(rid, result=None, error=None):
+    msg = {"jsonrpc": "2.0", "id": rid}
+    if error is not None:
+        msg["error"] = error
+    else:
+        msg["result"] = result
+    sys.stdout.write(json.dumps(msg) + "\\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method, rid, params = req.get("method"), req.get("id"), req.get("params") or {}
+
+    if rid is None:
+        continue  # a notification
+
+    if method == "initialize":
+        reply(rid, {"protocolVersion": "2024-11-05", "capabilities": {},
+                    "serverInfo": {"name": "test", "version": "1"}})
+    elif method == "tools/list":
+        reply(rid, {"tools": TOOLS})
+    elif method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "echo":
+            reply(rid, {"content": [{"type": "text", "text": args.get("message", "")}]})
+        elif name == "add":
+            total = args.get("a", 0) + args.get("b", 0)
+            reply(rid, {"content": [{"type": "text", "text": str(total)}]})
+        elif name == "explode":
+            reply(rid, {"content": [{"type": "text", "text": "it broke"}], "isError": True})
+        else:
+            reply(rid, error={"code": -32601, "message": f"no tool {name}"})
+    else:
+        reply(rid, error={"code": -32601, "message": f"unknown method {method}"})
+"""
+
+
+@pytest.fixture
+def server_script(tmp_path: Path) -> Path:
+    path = tmp_path / "mcp_server.py"
+    path.write_text(textwrap.dedent(SERVER), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def server_config(server_script: Path) -> MCPServerConfig:
+    return MCPServerConfig(name="test", command=sys.executable, args=[str(server_script)])
+
+
+@pytest.fixture
+async def client(server_config: MCPServerConfig):  # type: ignore[no-untyped-def]
+    c = MCPClient(server_config)
+    yield c
+    await c.disconnect()
+
+
+class TestLiveConnection:
+    async def test_handshake_and_tool_listing(self, client: MCPClient) -> None:
+        tools = await client.connect()
+
+        assert client.connected
+        assert {t.name for t in tools} == {"echo", "add", "explode"}
+        assert next(t for t in tools if t.name == "add").description == "Add two numbers"
+
+    async def test_calling_a_tool(self, client: MCPClient) -> None:
+        await client.connect()
+        assert await client.call("echo", {"message": "hello mcp"}) == "hello mcp"
+        assert await client.call("add", {"a": 2, "b": 40}) == "42"
+
+    async def test_concurrent_calls_are_correlated_by_id(self, client: MCPClient) -> None:
+        """A write-then-read-one-line client would mismatch these."""
+        import asyncio
+
+        await client.connect()
+        results = await asyncio.gather(
+            client.call("add", {"a": 1, "b": 1}),
+            client.call("add", {"a": 10, "b": 10}),
+            client.call("echo", {"message": "third"}),
+        )
+        assert results == ["2", "20", "third"]
+
+    async def test_a_tool_error_becomes_a_ToolError(self, client: MCPClient) -> None:
+        await client.connect()
+        with pytest.raises(ToolError, match="it broke"):
+            await client.call("explode", {})
+
+    async def test_an_unknown_tool_is_reported(self, client: MCPClient) -> None:
+        await client.connect()
+        with pytest.raises(ToolError, match="no tool"):
+            await client.call("nonexistent", {})
+
+    async def test_calling_before_connecting_is_refused(self, client: MCPClient) -> None:
+        with pytest.raises(ToolError, match="not connected"):
+            await client.call("echo", {"message": "x"})
+
+    async def test_disconnect_is_idempotent(self, client: MCPClient) -> None:
+        await client.connect()
+        await client.disconnect()
+        await client.disconnect()
+        assert not client.connected
+
+
+class TestFailureModes:
+    async def test_a_missing_binary_is_a_clean_error(self) -> None:
+        client = MCPClient(MCPServerConfig(name="ghost", command="/nonexistent/binary"))
+        with pytest.raises(ToolError, match="could not start"):
+            await client.connect()
+
+    async def test_a_server_that_exits_immediately_fails_the_handshake(
+        self, tmp_path: Path
+    ) -> None:
+        script = tmp_path / "quitter.py"
+        script.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+        client = MCPClient(
+            MCPServerConfig(name="quitter", command=sys.executable, args=[str(script)])
+        )
+        with pytest.raises(ToolError):
+            await client.connect()
+        await client.disconnect()
+
+
+class TestRegistryIntegration:
+    async def test_mcp_tools_register_and_execute_like_builtins(
+        self, server_config: MCPServerConfig, workspace: Path
+    ) -> None:
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+
+        try:
+            counts = await manager.connect_all([server_config])
+            assert counts == {"test": 3}
+            assert "test__echo" in registry
+
+            context = ToolContext(
+                session_id="s1",
+                workdir=workspace,
+                permission=PermissionManager(PermissionConfig(mode="auto")),
+            )
+            result = await registry.execute(
+                "test__echo", {"message": "through the registry"}, context
+            )
+            assert result.content == "through the registry"
+            assert not result.is_error
+        finally:
+            await manager.disconnect_all()
+
+    async def test_missing_required_argument_is_caught_before_the_call(
+        self, server_config: MCPServerConfig, workspace: Path
+    ) -> None:
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+        try:
+            await manager.connect_all([server_config])
+            context = ToolContext(
+                session_id="s1",
+                workdir=workspace,
+                permission=PermissionManager(PermissionConfig(mode="auto")),
+            )
+            result = await registry.execute("test__add", {"a": 1}, context)
+
+            assert result.is_error
+            assert "invalid arguments" in result.content
+        finally:
+            await manager.disconnect_all()
+
+    async def test_disconnect_unregisters_the_tools(
+        self, server_config: MCPServerConfig
+    ) -> None:
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+        await manager.connect_all([server_config])
+        assert len(registry) == 3
+
+        await manager.disconnect_all()
+        assert len(registry) == 0
+
+    async def test_one_broken_server_does_not_block_the_others(
+        self, server_config: MCPServerConfig
+    ) -> None:
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+        broken = MCPServerConfig(name="broken", command="/nonexistent/binary")
+
+        try:
+            counts = await manager.connect_all([broken, server_config])
+            assert "broken" not in counts
+            assert counts["test"] == 3
+        finally:
+            await manager.disconnect_all()
+
+    async def test_disabled_servers_are_skipped(self, server_config: MCPServerConfig) -> None:
+        server_config.enabled = False
+        manager = MCPManager(ToolRegistry())
+        assert await manager.connect_all([server_config]) == {}
+
+    async def test_mcp_tools_require_permission(
+        self, server_config: MCPServerConfig, workspace: Path
+    ) -> None:
+        """An MCP server can do anything, so it is gated like a shell command."""
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+        try:
+            await manager.connect_all([server_config])
+            tool = registry.get("test__echo")
+            assert tool is not None
+            assert tool.permission_action == "bash"
+        finally:
+            await manager.disconnect_all()
+
+
+class TestSchemaTranslation:
+    def test_required_and_optional_fields(self) -> None:
+        model = model_from_schema(
+            "T",
+            {
+                "type": "object",
+                "properties": {"a": {"type": "string"}, "b": {"type": "integer"}},
+                "required": ["a"],
+            },
+        )
+        instance = model.model_validate({"a": "x"})
+        assert instance.a == "x"  # type: ignore[attr-defined]
+        assert instance.b is None  # type: ignore[attr-defined]
+
+    def test_a_schema_with_no_properties_accepts_anything(self) -> None:
+        model = model_from_schema("T", {"type": "object"})
+        assert model.model_validate({"whatever": 1}) is not None
+
+
+class TestProtocolHelpers:
+    def test_text_content_is_joined(self) -> None:
+        assert extract_text({"content": [{"type": "text", "text": "a"},
+                                         {"type": "text", "text": "b"}]}) == "a\nb"
+
+    def test_non_text_content_is_described_not_dropped(self) -> None:
+        assert "image" in extract_text({"content": [{"type": "image", "data": "..."}]})
+
+    def test_empty_content(self) -> None:
+        assert extract_text({"content": []}) == "[empty result]"
+
+    def test_spec_without_a_name_is_rejected(self) -> None:
+        assert MCPToolSpec.from_payload({"description": "no name"}) is None
+
+
+class TestServerConfigFile:
+    def test_round_trip(self, tmp_path: Path) -> None:
+        path = tmp_path / "mcp_servers.yaml"
+        save_server_configs(
+            path, [MCPServerConfig(name="fs", command="npx", args=["-y", "server-fs"])]
+        )
+        [loaded] = load_server_configs(path)
+
+        assert loaded.name == "fs"
+        assert loaded.args == ["-y", "server-fs"]
+
+    def test_missing_file_is_empty(self, tmp_path: Path) -> None:
+        assert load_server_configs(tmp_path / "absent.yaml") == []
+
+    def test_entries_without_a_command_are_skipped(self, tmp_path: Path) -> None:
+        path = tmp_path / "mcp_servers.yaml"
+        path.write_text("servers:\n  - name: broken\n  - name: ok\n    command: x\n",
+                        encoding="utf-8")
+        assert [c.name for c in load_server_configs(path)] == ["ok"]

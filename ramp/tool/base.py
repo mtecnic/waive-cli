@@ -115,6 +115,11 @@ class ToolBase(ABC, Generic[InputT]):
     check_fn: ClassVar[Any] = None
     check_ttl: ClassVar[float] = 30.0
 
+    # Set True by subclasses whose name/description/input_model are only known per
+    # instance -- MCP tools, whose identity comes from a server at connect time. It
+    # suppresses the class-definition-time declaration check below, and nothing else.
+    dynamic_declaration: ClassVar[bool] = False
+
     @classmethod
     def service_probe(cls) -> Callable[[], bool] | None:
         """The availability probe as a plain callable, or None."""
@@ -128,7 +133,7 @@ class ToolBase(ABC, Generic[InputT]):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         # Catch a missing declaration at import time rather than at first use.
-        if not getattr(cls, "__abstractmethods__", None):
+        if not getattr(cls, "__abstractmethods__", None) and not cls.dynamic_declaration:
             for required in ("name", "description", "input_model"):
                 if not hasattr(cls, required):
                     raise TypeError(f"{cls.__name__} must declare {required!r}")
