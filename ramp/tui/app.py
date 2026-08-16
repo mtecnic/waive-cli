@@ -3,8 +3,11 @@
 Every Textual API used here was verified against the *installed* version (8.2.8), not
 against ARCH.md's snippets, which were written for the 0.x line. The prior
 implementation's only logged crash was ``'CLIIDE2App' object has no attribute
-'is_screen_active'`` -- an API that genuinely does not exist in 8.x. Checking first is
-the whole lesson.
+'is_screen_active'`` -- an API that genuinely does not exist in 8.x.
+
+The transcript is a scrollable column of widgets rather than one flat log, so
+assistant text renders as markdown, tool output expands, and diffs are highlighted.
+See ``widgets.py`` for why a flat log made all three impossible.
 
 The UI is a pure event consumer. It never drives the loop; it renders what the actor
 publishes and sends commands back on the queue. That separation is what keeps the
@@ -14,14 +17,16 @@ headless path (cli/headless.py) working from exactly the same events.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import ClassVar
 
-from textual import on
+from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
-from textual.widgets import Footer, Header, Input, RichLog, Static
+from textual.containers import VerticalScroll
+from textual.widget import Widget
+from textual.widgets import Footer, Header, Static
 
 from ramp.agent.loop import AgentLoop
 from ramp.cli.runtime import Runtime
@@ -30,7 +35,9 @@ from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
-from ramp.tui.commands import dispatch, parse
+from ramp.tui.commands import COMMANDS, dispatch, parse
+from ramp.tui.input import PromptInput
+from ramp.tui.widgets import AssistantMessage, Notice, Thinking, ToolOutput, UserMessage
 
 
 @dataclass(slots=True)
@@ -42,7 +49,7 @@ class PendingAsk:
 
 
 class StatusBar(Static):
-    """Model, context usage and turn state."""
+    """Model, context usage, timing and active modes."""
 
     # The last text rendered. Textual's Static does not expose its content back, and
     # both the tests and /context need to read what the user is currently shown.
@@ -50,34 +57,87 @@ class StatusBar(Static):
 
     def show(
         self,
+        *,
+        state: str = "ready",
         model: str = "",
         context: str = "",
-        state: str = "ready",
+        modes: list[str] | None = None,
+        elapsed: str = "",
     ) -> None:
-        parts = [f"[bold]{state}[/]"]
+        left = [f"[bold]{state}[/]"]
+        if elapsed:
+            left.append(elapsed)
+
+        right = []
         if model:
-            parts.append(model)
+            right.append(f"[dim]{model.rsplit('/', 1)[-1]}[/]")
         if context:
-            parts.append(f"ctx {context}")
-        self.last_text = "  ·  ".join(parts)
+            right.append(f"[dim]ctx {context}[/]")
+        right.extend(f"[reverse] {mode} [/]" for mode in modes or [])
+
+        self.last_text = "  ·  ".join(left) + ("   " + "  ".join(right) if right else "")
         self.update(self.last_text)
+
+
+class HintBar(Static):
+    """One line under the prompt: slash-command matches, or the key hints."""
+
+    DEFAULT = "[dim]/help · enter sends · shift+enter newline · tab completes[/]"
+
+    def show(self, matches: list[str]) -> None:
+        if not matches:
+            self.update(self.DEFAULT)
+            return
+        shown = "  ".join(f"[cyan]/{m}[/]" for m in matches[:8])
+        more = f" [dim]+{len(matches) - 8} more[/]" if len(matches) > 8 else ""
+        self.update(f"{shown}{more}")
 
 
 class RampApp(App[None]):
     """The ramp terminal UI."""
 
+    # Textual binds ctrl+p to its own command palette, which both collides with the
+    # plan-mode key and shows a duplicate entry in the footer. Slash commands already
+    # cover discovery, so the palette is redundant here.
+    ENABLE_COMMAND_PALETTE = False
+
     CSS = """
     Screen { layout: vertical; }
-    #transcript { height: 1fr; border: none; padding: 0 1; }
-    #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
-    #prompt { dock: bottom; }
+
+    #transcript { height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }
+
+    .user-message {
+        margin: 1 0 0 0;
+        padding: 0 0 0 1;
+        border-left: thick $accent;
+    }
+    .assistant-message { margin: 0 0 1 0; padding: 0; }
+
+    .tool-output { margin: 0 0 1 0; }
+    .tool-body {
+        padding: 0 0 0 2;
+        color: $text-muted;
+        border-left: solid $primary-darken-2;
+    }
+
+    .notice { color: $text-muted; margin: 0 0 0 1; }
+    .notice.warning { color: $warning; }
+    .notice.error { color: $error; }
+    .notice.success { color: $success; }
+    .thinking { color: $text-muted; margin: 0 0 0 1; }
+
+    #status { height: 1; background: $panel; color: $text-muted; padding: 0 2; }
+    #hint { height: 1; padding: 0 2; }
+    #prompt { dock: bottom; border: none; padding: 0 1; max-height: 12; }
     """
 
     BINDINGS: ClassVar = [
-        Binding("ctrl+c", "cancel", "Cancel turn", priority=True),
+        Binding("ctrl+c", "cancel", "Cancel", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
         Binding("ctrl+l", "clear", "Clear", show=False),
-        Binding("ctrl+p", "toggle_plan", "Plan mode", priority=True),
+        Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
+        Binding("ctrl+u", "undo", "Undo", priority=True),
+        Binding("ctrl+r", "show_diff", "Diff", priority=True, show=False),
     ]
 
     def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
@@ -90,25 +150,39 @@ class RampApp(App[None]):
         self.last_context: str = ""
         self._pending_ask: PendingAsk | None = None
         self._busy = False
-        self._text_buffer = ""
+        self._turn_started = 0.0
+        self._assistant: AssistantMessage | None = None
+        self._thinking: Thinking | None = None
 
     # --- layout ---------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with Vertical():
-            yield RichLog(id="transcript", wrap=True, markup=True, auto_scroll=True)
-            yield StatusBar(id="status")
-            yield Input(placeholder="Ask ramp to do something…", id="prompt")
+        yield VerticalScroll(id="transcript")
+        yield StatusBar(id="status")
+        yield HintBar(HintBar.DEFAULT, id="hint")
+        yield PromptInput(completions=[c.name for c in COMMANDS.commands])
         yield Footer()
 
     @property
-    def transcript(self) -> RichLog:
-        return self.query_one("#transcript", RichLog)
+    def transcript(self) -> VerticalScroll:
+        return self.query_one("#transcript", VerticalScroll)
 
     @property
     def status(self) -> StatusBar:
         return self.query_one("#status", StatusBar)
+
+    @property
+    def prompt(self) -> PromptInput:
+        return self.query_one(PromptInput)
+
+    async def write(self, text: str, level: str = "info") -> None:
+        """Append a one-line notice -- the common case for commands and events."""
+        await self.mount_widget(Notice(text, level))
+
+    async def mount_widget(self, widget: Widget) -> None:
+        await self.transcript.mount(widget)
+        self.transcript.scroll_end(animate=False)
 
     # --- lifecycle ------------------------------------------------------------------
 
@@ -116,7 +190,6 @@ class RampApp(App[None]):
         self.title = "ramp"
         self.sub_title = str(self.runtime.workdir)
 
-        # Route permission prompts and escalations into the input line.
         self.runtime.set_confirm_handler(self._confirm)
         self.runtime.set_escalation_handler(self._escalate)
 
@@ -127,12 +200,11 @@ class RampApp(App[None]):
         self.sub_title = f"{self.runtime.workdir}  ·  {session.id[:8]}"
 
         self.refresh_status()
-        self.transcript.write(
-            "[dim]ramp ready. [bold]/help[/bold] for commands · ctrl+c cancels · ctrl+d quits[/]"
+        await self.write(
+            "ready — /help for commands · ctrl+p plan · ctrl+u undo", "success"
         )
-        self.query_one("#prompt", Input).focus()
-
-        self.run_worker(self._consume_events(), name="events", exit_on_error=False)
+        self.prompt.focus()
+        self.consume_events()
 
     async def on_unmount(self) -> None:
         if self.actor is not None:
@@ -141,12 +213,9 @@ class RampApp(App[None]):
 
     # --- input ----------------------------------------------------------------------
 
-    @on(Input.Submitted, "#prompt")
-    async def on_submit(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
-        event.input.value = ""
-        if not text:
-            return
+    @on(PromptInput.Submitted)
+    async def on_submit(self, event: PromptInput.Submitted) -> None:
+        text = event.text
 
         # An outstanding permission question takes priority over a new prompt.
         if self._pending_ask is not None:
@@ -157,62 +226,56 @@ class RampApp(App[None]):
 
         command = parse(text)
         if command is not None:
-            self.transcript.write(f"\n[bold cyan]>[/] {text}")
+            await self.mount_widget(UserMessage(text))
             await dispatch(self, *command)
             return
 
         if self._busy:
-            self.transcript.write("[yellow]still working — Ctrl+C to cancel first[/]")
+            await self.write("still working — ctrl+c to cancel first", "warning")
             return
 
         expansion = expand(text, self.runtime.workdir)
-        self.transcript.write(f"\n[bold cyan]>[/] {text}")
+        await self.mount_widget(UserMessage(text))
         if expansion.included:
-            self.transcript.write(f"[dim]  included: {', '.join(expansion.included)}[/]")
+            await self.write(f"included: {', '.join(expansion.included)}")
+
         if self.actor is not None:
             await self.actor.prompt(expansion.prompt)
 
-    async def action_toggle_plan(self) -> None:
-        await dispatch(self, "plan", "off" if self.runtime.plan_mode else "")
+    @on(PromptInput.Changed)
+    def on_prompt_changed(self) -> None:
+        # A Changed message can still be in flight while the screen is being torn
+        # down, so the hint bar may already be gone.
+        hint = self.query("#hint")
+        if hint:
+            hint.first(HintBar).show(self.prompt.suggestions())
+
+    # --- actions --------------------------------------------------------------------
 
     async def action_cancel(self) -> None:
         if self.actor is not None and self._busy:
-            self.transcript.write("[yellow]cancelling…[/]")
+            await self.write("cancelling…", "warning")
             await self.actor.request_cancel()
         else:
             self.exit()
 
-    def action_clear(self) -> None:
-        self.transcript.clear()
+    async def action_clear(self) -> None:
+        await self.transcript.remove_children()
 
-    # --- status ---------------------------------------------------------------------
+    async def action_toggle_plan(self) -> None:
+        await dispatch(self, "plan", "off" if self.runtime.plan_mode else "")
 
-    def refresh_status(self) -> None:
-        """Redraw the status bar from current state, including the active modes."""
-        flags = []
-        if self.runtime.plan_mode:
-            flags.append("PLAN")
-        mode = self.runtime.permission.mode
-        if mode != "dev":
-            flags.append(mode.upper())
+    async def action_undo(self) -> None:
+        await dispatch(self, "undo", "")
 
-        self.status.show(
-            model=self.model_ref or self.runtime.config.model.default or "",
-            context=self.last_context,
-            state=("working" if self._busy else "ready") + (
-                "  " + " ".join(f"[reverse] {f} [/]" for f in flags) if flags else ""
-            ),
-        )
-
-    def current_context(self):  # type: ignore[no-untyped-def]
-        """The ToolContext as it would be built right now, for /tools."""
-        return self.runtime.tool_context(self.session_id or "preview")
+    async def action_show_diff(self) -> None:
+        await dispatch(self, "diff", "")
 
     # --- prompting ------------------------------------------------------------------
 
     async def _confirm(self, request: PermissionRequest) -> tuple[bool, bool]:
         answer = await self._ask(
-            f"[yellow]allow[/] {request.describe()}?  [y]es / [n]o / [a]lways"
+            f"allow [bold]{request.describe()}[/]?  y / n / a (always this session)"
         )
         answer = answer.strip().lower()
         if answer.startswith("a"):
@@ -220,7 +283,7 @@ class RampApp(App[None]):
         return answer.startswith("y"), False
 
     async def _escalate(self, escalation: Escalation) -> EscalationChoice:
-        answer = await self._ask(f"[yellow]{escalation.summary}[/]  [c]ontinue / [a]bort")
+        answer = await self._ask(f"{escalation.summary}  c (continue) / a (abort)")
         return (
             EscalationChoice.CONTINUE
             if answer.strip().lower().startswith("c")
@@ -232,100 +295,136 @@ class RampApp(App[None]):
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._pending_ask = PendingAsk(text=text, future=future)
 
-        self.transcript.write(f"\n{text}")
-        self.query_one("#prompt", Input).focus()
+        await self.write(text, "warning")
+        self.prompt.focus()
         return await future
+
+    # --- status ---------------------------------------------------------------------
+
+    def refresh_status(self) -> None:
+        modes = []
+        if self.runtime.plan_mode:
+            modes.append("PLAN")
+        if self.runtime.permission.mode != "dev":
+            modes.append(self.runtime.permission.mode.upper())
+        if self.runtime.config.tool.packs:
+            modes.append("+".join(self.runtime.config.tool.packs).upper())
+
+        elapsed = (
+            f"{time.monotonic() - self._turn_started:.0f}s"
+            if self._busy and self._turn_started
+            else ""
+        )
+
+        self.status.show(
+            state="working" if self._busy else "ready",
+            model=self.model_ref or self.runtime.config.model.default or "",
+            context=self.last_context,
+            modes=modes,
+            elapsed=elapsed,
+        )
+
+    def current_context(self):  # type: ignore[no-untyped-def]
+        """The ToolContext as it would be built right now, for /tools."""
+        return self.runtime.tool_context(self.session_id or "preview")
 
     # --- event rendering -------------------------------------------------------------
 
-    async def _consume_events(self) -> None:
+    @work
+    async def consume_events(self) -> None:
         if self.actor is None:
             return
         async for event in self.actor.events():
-            self._render(event)
+            try:
+                await self._render(event)
+            except Exception as exc:
+                await self.write(f"render error: {exc}", "error")
 
-    def _render(self, event: ev.SessionEvent) -> None:
-        log = self.transcript
-
+    async def _render(self, event: ev.SessionEvent) -> None:
         match event:
             case ev.TurnStart(iteration=iteration):
+                if iteration == 1:
+                    self._turn_started = time.monotonic()
                 self._busy = True
+                self._assistant = None
                 self.refresh_status()
-                if iteration > 1:
-                    self.status.show(state=f"working (step {iteration})")
 
             case ev.ReasoningDeltaEvent():
-                if self.runtime.config.tui.show_reasoning:
-                    self.status.show(state="thinking")
+                # A reasoning model can spend many seconds emitting only reasoning,
+                # which is deliberately not shown as answer text. Without a marker the
+                # UI looks frozen.
+                if self._thinking is None and self._assistant is None:
+                    self._thinking = Thinking()
+                    await self.mount_widget(self._thinking)
+                if self._thinking is not None:
+                    self._thinking.tick(1)
 
             case ev.TextDeltaEvent(text=text):
-                # RichLog is line-oriented; buffering deltas into whole lines keeps
-                # the transcript readable rather than one word per row.
-                self._buffer_text(text)
+                await self._clear_thinking()
+                if self._assistant is None:
+                    self._assistant = AssistantMessage()
+                    await self.mount_widget(self._assistant)
+                await self._assistant.add_text(text)
+                self.transcript.scroll_end(animate=False)
 
-            case ev.ToolCallStartEvent(name=name):
-                self._flush_text()
-                log.write(f"[cyan]▸[/] {name}")
+            case ev.ToolCallStartEvent():
+                await self._clear_thinking()
+                self._assistant = None
 
-            case ev.ToolResultEvent(result=result, duration_ms=duration):
-                if result.is_error:
-                    log.write(f"  [red]✗[/] {_first_line(result.content)}")
-                else:
-                    log.write(
-                        f"  [green]✓[/] [dim]{_first_line(result.display or result.content)}"
-                        f" ({duration:.0f}ms)[/]"
+            case ev.ToolResultEvent(name=name, result=result, duration_ms=duration):
+                await self.mount_widget(
+                    ToolOutput(
+                        name,
+                        result.content,
+                        is_error=result.is_error,
+                        duration_ms=duration,
+                        diff=result.display if _looks_like_diff(result.display) else None,
                     )
+                )
 
             case ev.CheckpointEvent(ref=ref, files_tracked=count):
-                log.write(f"  [dim]checkpoint {ref} ({count} files)[/]")
+                await self.write(f"checkpoint {ref} ({count} files) · ctrl+u to undo")
 
             case ev.CompactionEvent(messages_before=before, messages_after=after):
-                log.write(f"[yellow]compacted context: {before} → {after} messages[/]")
+                await self.write(f"compacted: {before} → {after} messages", "warning")
 
             case ev.DoomLoopEvent(tool_name=name, repeat_count=count):
-                log.write(f"[yellow]⚠ {name} repeated {count} times without progress[/]")
+                await self.write(
+                    f"{name} repeated {count} times without progress", "warning"
+                )
 
             case ev.StatusEvent(text=text, level=level):
-                colour = {"warning": "yellow", "error": "red"}.get(level, "dim")
-                log.write(f"[{colour}]{text}[/]")
+                await self.write(text, level)
 
             case ev.TurnComplete() as complete:
-                self._flush_text()
-                self._busy = False
                 self.last_context = _context_text(complete)
-                self.refresh_status()
-                log.write("")
+                await self._finish_turn()
 
             case ev.TurnCancelled(reason=reason):
-                self._flush_text()
-                self._busy = False
-                self.refresh_status()
-                log.write(f"[yellow]{reason}[/]")
+                await self._finish_turn()
+                await self.write(reason, "warning")
 
             case ev.ErrorEvent() as error:
-                self._flush_text()
-                self._busy = False
-                self.refresh_status()
-                log.write(f"[red]error:[/] {error.message}")
+                await self._finish_turn()
+                await self.write(error.message, "error")
 
             case _:
                 pass
 
-    def _buffer_text(self, text: str) -> None:
-        self._text_buffer += text
-        while "\n" in self._text_buffer:
-            line, _, self._text_buffer = self._text_buffer.partition("\n")
-            self.transcript.write(line)
+    async def _finish_turn(self) -> None:
+        await self._clear_thinking()
+        self._busy = False
+        self._assistant = None
+        self.refresh_status()
 
-    def _flush_text(self) -> None:
-        if self._text_buffer:
-            self.transcript.write(self._text_buffer)
-            self._text_buffer = ""
+    async def _clear_thinking(self) -> None:
+        if self._thinking is not None:
+            await self._thinking.remove()
+            self._thinking = None
 
 
-def _first_line(text: str, limit: int = 90) -> str:
-    line = text.strip().split("\n", 1)[0]
-    return line if len(line) <= limit else line[:limit] + "…"
+def _looks_like_diff(text: str | None) -> bool:
+    return bool(text and text.lstrip().startswith(("---", "diff --git", "@@")))
 
 
 def _context_text(complete: ev.TurnComplete) -> str:

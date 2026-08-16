@@ -10,7 +10,6 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input
 
 from ramp.cli.loop import CommandCheck, WatchState, run_until, watch
 from ramp.cli.runtime import Runtime
@@ -54,13 +53,18 @@ async def runtime(workspace: Path, isolated_home: Path):  # type: ignore[no-unty
 
 class TestSlashCommands:
     async def test_help_lists_everything(self, runtime: Runtime) -> None:
+        from ramp.tui.widgets import Notice
+
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            before = len(app.transcript.lines)
             await dispatch(app, "help", "")
             await pilot.pause()
-            assert len(app.transcript.lines) >= before + len(COMMANDS.commands)
+
+            notices = [w for w in app.transcript.children if isinstance(w, Notice)]
+            rendered = "\n".join(n.notice_text for n in notices)
+            for command in COMMANDS.commands:
+                assert f"/{command.name}" in rendered
 
     async def test_unknown_command_suggests_a_near_match(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
@@ -151,9 +155,13 @@ class TestSlashCommands:
             await pilot.pause()
             sent: list[str] = []
             assert app.actor is not None
-            app.actor.prompt = lambda text: sent.append(text)  # type: ignore[assignment]
 
-            app.query_one("#prompt", Input).value = "/help"
+            async def capture(text: str) -> None:
+                sent.append(text)
+
+            app.actor.prompt = capture  # type: ignore[assignment]
+
+            app.prompt.text = "/help"
             await pilot.press("enter")
             await pilot.pause()
 
