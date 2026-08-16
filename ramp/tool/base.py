@@ -1,0 +1,216 @@
+"""Tool base class and execution contract (ARCH.md §2).
+
+A tool declares a Pydantic input model; the registry validates against it before
+``run`` is called, so implementations receive typed, already-checked arguments.
+
+Two contracts matter and are easy to get wrong:
+
+- ``permission_action`` names the coarse verb the permission system gates on.
+  ``None`` means the tool is unconditionally safe and never prompts.
+- ``check_fn`` is a service gate: the tool is hidden from the model's schema list
+  while it returns False. It must be cheap, because it runs on every turn.
+"""
+
+from __future__ import annotations
+
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from ramp.error.types import ToolError, ToolErrorKind
+from ramp.tool.schema import model_to_json_schema
+
+if TYPE_CHECKING:
+    from ramp.permission.manager import PermissionManager
+
+InputT = TypeVar("InputT", bound=BaseModel)
+
+
+@dataclass(slots=True)
+class ToolResult:
+    """What a tool hands back to the loop.
+
+    ``content`` is what the model sees. ``display`` is an optional richer rendering
+    for the UI -- a diff, a table -- which is never sent to the model.
+    """
+
+    content: str
+    display: str | None = None
+    paths: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    is_error: bool = False
+
+    @classmethod
+    def error(cls, error: ToolError) -> ToolResult:
+        return cls(content=error.to_model_text(), is_error=True, metadata=dict(error.metadata))
+
+    def truncated(self, limit: int) -> ToolResult:
+        """Bound the model-facing content, telling the model what it lost.
+
+        Silent truncation is worse than none: the model reasons over what it sees and
+        has no way to know it saw a fragment.
+        """
+        if limit <= 0 or len(self.content) <= limit:
+            return self
+
+        kept = self.content[:limit]
+        dropped = len(self.content) - limit
+        note = (
+            f"\n\n[output truncated: {dropped} of {len(self.content)} characters omitted. "
+            f"Narrow the request or read in ranges to see the rest.]"
+        )
+        return ToolResult(
+            content=kept + note,
+            display=self.display,
+            paths=list(self.paths),
+            metadata={**self.metadata, "truncated_chars": dropped},
+            is_error=self.is_error,
+        )
+
+
+@dataclass(slots=True)
+class ToolContext:
+    """Ambient state a tool may need.
+
+    Passed per call rather than held on the tool, so one registry can serve several
+    sessions with different working directories and permissions.
+    """
+
+    session_id: str
+    workdir: Path
+    permission: PermissionManager
+    file_state: Any = None  # FileStateCache; Phase 6 owns the type
+    env: dict[str, str] = field(default_factory=dict)
+    max_result_chars: int = 8192
+    allow_outside_workspace: bool = False
+
+
+class ToolBase(ABC, Generic[InputT]):
+    """Base class for all tools."""
+
+    name: ClassVar[str]
+    description: ClassVar[str]
+    toolset: ClassVar[str] = "general"
+    permission_action: ClassVar[str | None] = None
+    input_model: ClassVar[type[BaseModel]]
+
+    # Service gate: a zero-argument callable, or None for "always available".
+    #
+    # Typed as Any rather than ClassVar[Callable[[], bool] | None] because Python's
+    # descriptor protocol turns a plain function assigned to a class attribute into a
+    # method -- it would silently receive `self`. Declare it with `staticmethod(...)`
+    # at the subclass, and see `_probe_for` below for the safe accessor.
+    check_fn: ClassVar[Any] = None
+    check_ttl: ClassVar[float] = 30.0
+
+    @classmethod
+    def service_probe(cls) -> Callable[[], bool] | None:
+        """The availability probe as a plain callable, or None."""
+        probe = cls.__dict__.get("check_fn", cls.check_fn)
+        if probe is None:
+            return None
+        if isinstance(probe, staticmethod):
+            return probe.__func__
+        return probe if callable(probe) else None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # Catch a missing declaration at import time rather than at first use.
+        if not getattr(cls, "__abstractmethods__", None):
+            for required in ("name", "description", "input_model"):
+                if not hasattr(cls, required):
+                    raise TypeError(f"{cls.__name__} must declare {required!r}")
+
+    @abstractmethod
+    async def run(self, args: InputT, context: ToolContext) -> ToolResult:
+        """Execute the tool. ``args`` is already validated against ``input_model``."""
+
+    def parse_args(self, raw: dict[str, Any]) -> InputT:
+        """Validate raw arguments, raising a model-facing error on failure."""
+        try:
+            return self.input_model.model_validate(raw)  # type: ignore[return-value]
+        except ValidationError as exc:
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS,
+                f"invalid arguments for {self.name}: {_format_validation_error(exc)}",
+                source=exc,
+            ) from exc
+
+    def json_schema(self) -> dict[str, Any]:
+        """The OpenAI function-calling definition for this tool."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": model_to_json_schema(self.input_model),
+            },
+        }
+
+    def resource_for(self, args: InputT) -> str | None:
+        """The resource a permission check should be scoped to, if any.
+
+        Tools that touch a path override this so rules can match on path patterns.
+        """
+        return None
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.name}>"
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    """Render Pydantic errors compactly enough for a model to act on."""
+    parts = []
+    for error in exc.errors()[:5]:
+        location = ".".join(str(p) for p in error["loc"]) or "(root)"
+        parts.append(f"{location}: {error['msg']}")
+    return "; ".join(parts)
+
+
+class ServiceGate:
+    """TTL-cached availability probe with transient-failure suppression.
+
+    The grace window matters: without it a probe that blips False for one turn strips
+    the tool from the schema mid-conversation, and the model -- which was just told the
+    tool exists -- starts hallucinating around its absence.
+    """
+
+    def __init__(self, ttl: float = 30.0, grace: float = 60.0) -> None:
+        self.ttl = ttl
+        self.grace = grace
+        self._cache: dict[str, tuple[float, bool]] = {}
+        self._last_ok: dict[str, float] = {}
+
+    def check(self, name: str, probe: Callable[[], bool], now: float | None = None) -> bool:
+        now = now if now is not None else time.monotonic()
+
+        cached = self._cache.get(name)
+        if cached is not None and now - cached[0] < self.ttl:
+            return cached[1]
+
+        try:
+            available = bool(probe())
+        except Exception:
+            available = False
+
+        if available:
+            self._last_ok[name] = now
+        else:
+            last_ok = self._last_ok.get(name)
+            if last_ok is not None and now - last_ok < self.grace:
+                # Recently healthy: treat as a blip rather than removing the tool.
+                available = True
+
+        self._cache[name] = (now, available)
+        return available
+
+    def invalidate(self, name: str | None = None) -> None:
+        if name is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(name, None)
