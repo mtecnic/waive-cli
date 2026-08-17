@@ -11,6 +11,7 @@ prompt does not waste half the screen.
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -90,7 +91,20 @@ class PromptInput(TextArea):
             super().__init__()
             self.text = text
 
-    PLACEHOLDER = "Ask ramp to do something…   (/help for commands)"
+    # One is picked per session. Rotating on every keystroke would be motion for its
+    # own sake; a different greeting each time you open the app is just pleasant. The
+    # /help hint never rotates -- discoverability is not the place for variety.
+    OPENINGS = (
+        "Ask ramp to do something",
+        "What are we working on",
+        "Point ramp at something",
+        "What needs doing",
+    )
+    HINT = "(/help for commands)"
+
+    @classmethod
+    def opening(cls) -> str:
+        return f"{random.choice(cls.OPENINGS)}…   {cls.HINT}"
 
     def __init__(self, completions: list[str] | None = None) -> None:
         # The placeholder is not decoration. Without it a TextArea with no border
@@ -101,7 +115,7 @@ class PromptInput(TextArea):
             soft_wrap=True,
             tab_behavior="focus",
             id="prompt",
-            placeholder=self.PLACEHOLDER,
+            placeholder=self.opening(),
         )
         self.prompt_history = History()
         self.completions = completions or []

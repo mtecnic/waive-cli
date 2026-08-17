@@ -401,3 +401,13 @@ class TestOnePalette:
         assert resolved["ramp-text"] == "#e0e0e0"
         assert resolved["ramp-muted"] < resolved["ramp-text"]
         assert resolved["ramp-faint"] < resolved["ramp-muted"]
+
+
+class TestTheOpeningLine:
+    def test_the_help_hint_never_rotates(self) -> None:
+        """Variety is fine in the greeting. Discoverability is not the place for it."""
+        from ramp.tui.input import PromptInput
+
+        openings = {PromptInput.opening() for _ in range(40)}
+        assert len(openings) > 1, "it should vary between sessions"
+        assert all("/help" in opening for opening in openings)

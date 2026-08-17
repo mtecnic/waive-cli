@@ -16,6 +16,8 @@ per role.
 
 from __future__ import annotations
 
+import time
+
 from rich.text import Text
 from textual.widgets import Collapsible, Markdown, Static
 
@@ -25,6 +27,9 @@ from ramp.tui.theme import styled
 # Tool output longer than this starts collapsed; short output is always visible,
 # because collapsing three lines costs a keystroke and saves nothing.
 COLLAPSE_OVER_LINES = 6
+
+# Below this, how long a call took is telemetry rather than information.
+SHOW_DURATION_OVER_MS = 1000.0
 MAX_BODY_LINES = 400
 
 
@@ -101,7 +106,7 @@ class ToolOutput(Collapsible):
         # model. Callers outside the event stream (a /diff preview, a process log)
         # pass their own name and get the old shape.
         summary = headline or f"{safe(name)}  {_summary(content, diff)}"
-        timing = styled("faint", f"  {duration_ms:.0f}ms") if duration_ms else ""
+        timing = styled("faint", f"  {_duration(duration_ms)}") if _duration(duration_ms) else ""
         title = f"{mark}{styled('muted', summary)}{timing}"
 
         classes = "tool-output error" if is_error else "tool-output quiet"
@@ -127,6 +132,18 @@ def _summary(content: str, diff: str | None) -> str:
     extra = styled("faint", f"  +{lines - 1} lines") if lines > 1 else ""
     clipped = first if len(first) <= 70 else first[:70] + "…"
     return f"{styled('muted', safe(clipped))}{extra}"
+
+
+def _duration(duration_ms: float) -> str:
+    """How long it took, when that is worth a person's attention.
+
+    "3ms" on a file read is telemetry, not information -- it appeared on every row and
+    told you nothing you would ever act on. A number shows up once the call took long
+    enough that you noticed it happening.
+    """
+    if duration_ms < SHOW_DURATION_OVER_MS:
+        return ""
+    return f"{duration_ms / 1000:.1f}s"
 
 
 def looks_like_diff(text: str | None) -> bool:
@@ -258,22 +275,42 @@ class Thinking(Static):
     # rather than the whole thing: this is a one-line status, not a transcript.
     TAIL_CHARS = 110
 
+    # Seconds of thinking before the elapsed time is worth showing.
+    SHOW_ELAPSED_AFTER = 3.0
+
     def __init__(self) -> None:
         super().__init__("", classes="thinking")
         self._frame = 0
-        self._tokens = 0
         self._text = ""
+        self._started = time.monotonic()
+
+    def on_mount(self) -> None:
+        # On a timer, not on arriving reasoning. The spinner used to advance once per
+        # delta, so it froze during exactly the pauses it exists to cover -- and sped
+        # up when the model was already visibly producing.
+        self.set_interval(1 / 8, self._advance)
 
     def tick(self, added_tokens: int = 0, text: str = "") -> None:
-        self._frame = (self._frame + 1) % len(self.FRAMES)
-        self._tokens += added_tokens
+        """Record newly arrived reasoning. Animation is the timer's job."""
+        del added_tokens  # counted deltas, not tokens; see _elapsed below
         self._text += text
+        self._repaint()
 
+    def _advance(self) -> None:
+        self._frame = (self._frame + 1) % len(self.FRAMES)
+        self._repaint()
+
+    def _repaint(self) -> None:
         spinner = styled("accent", self.FRAMES[self._frame])
         if self._text.strip():
             tail = " ".join(self._text.split())[-self.TAIL_CHARS :]
             self.update(f"{spinner} {styled('faint', safe(tail))}")
             return
 
-        suffix = styled("faint", f"  ({self._tokens} tokens)") if self._tokens else ""
+        # This used to read "(N tokens)" while counting stream deltas, which is a
+        # different number entirely and one nobody could act on. Seconds are true.
+        waited = time.monotonic() - self._started
+        suffix = (
+            styled("faint", f"  {waited:.0f}s") if waited >= self.SHOW_ELAPSED_AFTER else ""
+        )
         self.update(f"{spinner} {styled('muted', 'thinking…')}{suffix}")

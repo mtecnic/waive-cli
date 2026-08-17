@@ -584,6 +584,9 @@ class RampApp(App[None]):
 
         for name in ("compact", "normal", "airy"):
             self.set_class(name == resolved, name)
+        # Personality goes with the spacing: if you asked for compact you did not ask
+        # for company.
+        self.lane.set_charms(resolved != "compact")
         return resolved
 
     def on_resize(self) -> None:
