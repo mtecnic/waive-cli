@@ -1,0 +1,150 @@
+"""The shipped skill set, and the corpora on this machine.
+
+Two jobs. First, guard the skills ramp ships: a skill is instructions the model is told
+to follow, so one naming a tool ramp does not have is worse than no skill at all -- it
+produces a failed call and a confused turn. Second, prove the loader actually reads the
+layouts other agents write, since that was the whole reason it read nothing before.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS
+from ramp.context.skills import SkillManager, parse_skill
+
+# Tools ramp does not have. A shipped skill telling the model to call one of these is a
+# porting mistake -- the corpora were written for agents with a different tool surface.
+FOREIGN_TOOLS = re.compile(
+    r"\b(web_search|web_extract|browser_\w+|delegate_task|skill_view|skills_list"
+    r"|execute_code|image_generate|video_generate|vision_analyze|computer_use|kanban_\w+)\b"
+)
+
+# Both layouts, because skills that carry scripts ship as a directory. Globbing only
+# top-level *.md silently skipped every one of those -- including the ones most likely
+# to reference a file that is not there.
+SHIPPED = [s.path for s in SkillManager([PACKAGED_SKILLS]).load() if s.path]
+
+# Support files that ship alongside a skill, so a step naming one is not a lie.
+BUNDLED = sorted(
+    p
+    for p in PACKAGED_SKILLS.rglob("*")
+    if p.is_file() and p.name != "SKILL.md" and p.suffix != ".md"
+)
+
+
+class TestTheShippedSet:
+    def test_some_skills_ship(self) -> None:
+        """They used to sit in the repo root, off the load path and out of the wheel."""
+        assert SHIPPED, f"no skills found in {PACKAGED_SKILLS}"
+
+    def test_the_packaged_directory_is_inside_the_package(self) -> None:
+        """`packages = ["ramp"]` is what puts them in the wheel. Outside it they ship
+        to nobody."""
+        assert PACKAGED_SKILLS.name == "skills"
+        assert PACKAGED_SKILLS.parent.name == "ramp"
+
+    @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.parent.name)
+    def test_every_shipped_skill_parses(self, path: Path) -> None:
+        skill = parse_skill(path)
+        expected = path.parent.name if path.name == "SKILL.md" else path.stem
+        assert skill is not None
+        assert skill.name == expected, "name must match the file or directory"
+        assert skill.description, "a skill with no description is invisible in the index"
+        assert skill.content.strip(), "empty body"
+
+    @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.parent.name)
+    def test_descriptions_fit_the_index(self, path: Path) -> None:
+        skill = parse_skill(path)
+        assert skill is not None
+        assert len(skill.description) <= 70, (
+            f"{skill.description!r} is {len(skill.description)} chars; "
+            "the index clips at 70 and the tail is where the meaning usually is"
+        )
+
+    @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.parent.name)
+    def test_no_shipped_skill_names_a_tool_ramp_lacks(self, path: Path) -> None:
+        """The guard against a bad port. These files came from agents whose tool surface
+        is not ours; an unfixed reference tells the model to call something absent."""
+        offenders = sorted(set(FOREIGN_TOOLS.findall(path.read_text(encoding="utf-8"))))
+        assert not offenders, f"{path.name} references {offenders}"
+
+    @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.parent.name)
+    def test_referenced_support_files_exist(self, path: Path) -> None:
+        """A step that says `python scripts/foo.py` when scripts/foo.py is not shipped
+        is worse than no step: the model runs it and gets a confusing failure."""
+        body = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"(?<![\w/])(scripts|references|templates|assets)/([\w.-]+)", body):
+            referenced = path.parent / match.group(0)
+            # `scripts/run_tests.sh` in a debugging skill means the *user's* repo script,
+            # not ours -- only enforce it when the skill ships that directory at all.
+            if (path.parent / match.group(1)).is_dir():
+                assert referenced.exists(), f"{path.parent.name} references missing {match.group(0)}"
+
+    def test_no_bundled_file_carries_a_credential(self) -> None:
+        """One skill in the corpora on this machine ships a plaintext admin password in
+        its frontmatter. Nothing like that goes in the wheel."""
+        # A *quoted literal* assigned to a secret-shaped name. Without the quotes this
+        # fires on `token = _token_from_url(line)` and on a claimToken= in an example
+        # URL, which is how a guard like this gets switched off for being noisy.
+        pattern = re.compile(
+            r"\b(password|passwd|secret|api_key|apikey|token)\s*[:=]\s*"
+            r"[\"'][A-Za-z0-9!@#$%^&*_-]{8,}[\"']",
+            re.I,
+        )
+        placeholders = ("YOUR", "EXAMPLE", "XXX", "CHANGEME", "REPLACE", "<")
+        offenders = []
+        for path in [*SHIPPED, *BUNDLED]:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for line in text.splitlines():
+                if pattern.search(line) and not any(p in line.upper() for p in placeholders):
+                    offenders.append(f"{path.name}: {line.strip()[:70]}")
+        assert not offenders, "possible credential in a shipped file:\n" + "\n".join(offenders[:5])
+
+    def test_the_shipped_set_leaves_room_for_the_users_own(self) -> None:
+        """Past the budget the index degrades to bare names, which loses the routing
+        signal. Testing the shipped set alone is not enough -- it is never alone. A live
+        run with the packaged set plus one user corpus came to 3.1 KB and silently fell
+        back to names under the original 2500-char default.
+        """
+        from ramp.config.schema import SkillConfig
+
+        budget = SkillConfig().index_budget
+        shipped = SkillManager([PACKAGED_SKILLS]).load()
+        used = sum(len(s.index_line()) + 1 for s in shipped)
+        headroom = budget - used
+        assert headroom > 800, (
+            f"{len(shipped)} shipped skills use {used} of {budget} chars, leaving "
+            f"{headroom} for the user's own -- about {headroom // 78} skills"
+        )
+
+
+class TestRealCorpora:
+    """The layouts that made the old loader read nothing: `<name>/SKILL.md` nested in
+    category folders, and `description: |` block scalars. Covered hermetically in
+    test_context.py; these run against the real thing when it is present."""
+
+    @pytest.mark.parametrize("directory", DEFAULT_SKILL_PATHS, ids=lambda p: p.name)
+    def test_a_present_corpus_loads_with_descriptions(self, directory: Path) -> None:
+        if not directory.is_dir():
+            pytest.skip(f"{directory} is not installed on this machine")
+
+        skills = SkillManager([directory]).load()
+        assert skills, f"{directory} has skills on disk but none loaded"
+
+        described = [s for s in skills if s.description]
+        assert len(described) >= len(skills) - 1, (
+            "most skills should have a parsed description; a bare frontmatter parser "
+            "silently drops block scalars"
+        )
+
+    def test_the_default_paths_are_other_agents_directories(self) -> None:
+        """Read in place rather than copied. A copy is a fork that goes stale."""
+        names = {p.parent.name for p in DEFAULT_SKILL_PATHS}
+        assert {".claude", ".agents", ".openclaw"} <= names

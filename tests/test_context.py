@@ -10,12 +10,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.prompt import format_section
-from ramp.context.skills import SkillManager, extract_terms, parse_skill
+from ramp.context.skills import SkillManager, parse_skill
 from ramp.context.workspace import snapshot
 
 
@@ -143,15 +141,22 @@ class TestMemory:
 
 
 class TestSkills:
-    def _write(self, directory: Path, name: str, triggers: str, body: str) -> None:
+    """Skills are indexed in the prompt and fetched by the model, not keyword-matched
+    into it. The old scorer picked from the FIRST user message and froze the result, so
+    a skill that became relevant at turn five could never load."""
+
+    def _write(self, directory: Path, name: str, body: str, description: str = "") -> None:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{name}.md").write_text(
-            f"---\nname: {name}\ndescription: about {name}\ntriggers: {triggers}\n---\n{body}\n",
+            f"---\nname: {name}\ndescription: {description or f'about {name}'}\n---\n{body}\n",
             encoding="utf-8",
         )
 
     def test_frontmatter_is_parsed(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "testing", "pytest, fixtures", "Use pytest fixtures.")
+        (tmp_path / "testing.md").write_text(
+            "---\nname: testing\ndescription: d\ntriggers: pytest, fixtures\n---\nUse pytest fixtures.\n",
+            encoding="utf-8",
+        )
         skill = parse_skill(tmp_path / "testing.md")
 
         assert skill is not None
@@ -166,46 +171,133 @@ class TestSkills:
         assert skill is not None
         assert skill.name == "plain"
 
-    def test_relevant_skill_is_selected(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "testing", "pytest, fixtures", "body")
-        self._write(tmp_path, "docker", "container, dockerfile", "body")
+    def test_nested_skill_md_is_found(self, tmp_path: Path) -> None:
+        """`<name>/SKILL.md` is the layout every other corpus uses; a non-recursive
+        glob for `*.md` could not see a single one of them."""
+        nested = tmp_path / "research" / "arxiv"
+        nested.mkdir(parents=True)
+        (nested / "SKILL.md").write_text(
+            "---\nname: arxiv\ndescription: search papers\n---\nbody\n", encoding="utf-8"
+        )
 
-        selected = SkillManager([tmp_path]).select("write pytest fixtures for this module")
-        assert [s.name for s in selected] == ["testing"]
+        found = SkillManager([tmp_path]).load()
+        assert [s.name for s in found] == ["arxiv"]
 
-    def test_irrelevant_task_selects_nothing(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "docker", "container, dockerfile", "body")
-        assert SkillManager([tmp_path]).select("rename a css class") == []
+    def test_a_nested_skill_falls_back_to_its_directory_name(self, tmp_path: Path) -> None:
+        nested = tmp_path / "category" / "unnamed"
+        nested.mkdir(parents=True)
+        (nested / "SKILL.md").write_text("no frontmatter here\n", encoding="utf-8")
 
-    def test_selection_is_capped(self, tmp_path: Path) -> None:
-        for index in range(10):
-            self._write(tmp_path, f"skill{index}", "pytest", "body")
-        assert len(SkillManager([tmp_path]).select("pytest")) <= 3
+        skill = parse_skill(nested / "SKILL.md")
+        assert skill is not None and skill.name == "unnamed"
+
+    def test_block_scalar_descriptions_survive(self, tmp_path: Path) -> None:
+        """openclaw writes `description: |` across its corpus. The hand-rolled
+        partition(':') parser turned those into an empty description plus junk keys."""
+        (tmp_path / "research.md").write_text(
+            "---\nname: research\ndescription: |\n  Deep research skill with\n  two lines.\n---\nbody\n",
+            encoding="utf-8",
+        )
+        skill = parse_skill(tmp_path / "research.md")
+
+        assert skill is not None
+        assert "Deep research skill" in skill.description
+        assert "two lines" in skill.description
+
+    def test_a_list_valued_key_does_not_crash(self, tmp_path: Path) -> None:
+        (tmp_path / "s.md").write_text(
+            "---\nname: s\ndescription: d\nplatforms: [linux, macos]\n"
+            "metadata:\n  vendor:\n    tags: [a, b]\n---\nbody\n",
+            encoding="utf-8",
+        )
+        assert parse_skill(tmp_path / "s.md") is not None
 
     def test_earlier_directory_wins(self, tmp_path: Path) -> None:
         project_dir, global_dir = tmp_path / "project", tmp_path / "global"
-        self._write(project_dir, "testing", "pytest", "PROJECT VERSION")
-        self._write(global_dir, "testing", "pytest", "GLOBAL VERSION")
+        self._write(project_dir, "testing", "PROJECT VERSION")
+        self._write(global_dir, "testing", "GLOBAL VERSION")
 
         skill = SkillManager([project_dir, global_dir]).get("testing")
         assert skill is not None
         assert "PROJECT VERSION" in skill.content
 
-    @pytest.mark.parametrize("word", ["this", "that", "file", "help"])
-    def test_stopwords_are_excluded(self, word: str) -> None:
-        assert word not in extract_terms(f"{word} something")
+    def test_an_edited_skill_is_picked_up(self, tmp_path: Path) -> None:
+        """The cache used to be permanent, and its refresh flag was never passed."""
+        manager = SkillManager([tmp_path])
+        self._write(tmp_path, "one", "body")
+        assert [s.name for s in manager.load()] == ["one"]
 
-    def test_short_words_are_excluded(self) -> None:
-        assert extract_terms("a an the go") == set()
+        self._write(tmp_path, "two", "body")
+        assert [s.name for s in manager.load()] == ["one", "two"]
 
-    async def test_selected_skill_reaches_the_prompt(
+    def test_matching_filters_by_name_and_description(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "docker-management", "body", description="containers")
+        self._write(tmp_path, "pytest-conventions", "body", description="testing")
+
+        manager = SkillManager([tmp_path])
+        assert [s.name for s in manager.matching("docker")] == ["docker-management"]
+        assert [s.name for s in manager.matching("testing")] == ["pytest-conventions"]
+        assert len(manager.matching("")) == 2
+
+
+class TestSkillIndex:
+    def _write(self, directory: Path, name: str, description: str) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{name}.md").write_text(
+            f"---\nname: {name}\ndescription: {description}\n---\nBODY OF {name}\n",
+            encoding="utf-8",
+        )
+
+    def test_the_index_names_skills_without_their_bodies(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "debugging", "diagnose a failure")
+        index = SkillManager([tmp_path]).index(2500)
+
+        assert "debugging" in index
+        assert "diagnose a failure" in index
+        assert "BODY OF debugging" not in index
+
+    def test_long_descriptions_are_clipped(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "verbose", "x" * 200)
+        line = SkillManager([tmp_path]).load()[0].index_line()
+        assert len(line) < 120
+
+    def test_over_budget_degrades_to_names_not_silence(self, tmp_path: Path) -> None:
+        """Dropping the tail would hide skills the model then never asks for."""
+        for i in range(60):
+            self._write(tmp_path, f"skill-{i:02d}", "a reasonably long description here")
+
+        index = SkillManager([tmp_path]).index(400)
+        assert "skill-00" in index
+        assert "skill-59" in index
+        assert "action='list'" in index
+
+    async def test_the_index_reaches_the_prompt_and_the_body_does_not(
         self, workspace: Path, tmp_path: Path
     ) -> None:
-        self._write(tmp_path, "testing", "pytest", "SKILL BODY HERE")
+        self._write(tmp_path, "testing", "pytest conventions")
         builder = ContextBuilder(workdir=workspace, skills=SkillManager([tmp_path]))
-
         prompt = await builder.build("add pytest coverage")
-        assert "SKILL BODY HERE" in prompt
+
+        assert "testing" in prompt
+        assert "pytest conventions" in prompt
+        assert "BODY OF testing" not in prompt, "bodies belong in messages, not the prompt"
+
+    async def test_the_prompt_no_longer_varies_with_the_first_message(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        """The old selector keyed the frozen prompt on whatever the user typed first,
+        which is a prompt-cache defect as well as a correctness one."""
+        self._write(tmp_path, "docker-management", "containers and compose")
+        self._write(tmp_path, "pytest-conventions", "testing conventions")
+
+        first = await ContextBuilder(
+            workdir=workspace, skills=SkillManager([tmp_path])
+        ).build("something about docker")
+        second = await ContextBuilder(
+            workdir=workspace, skills=SkillManager([tmp_path])
+        ).build("something about pytest")
+
+        assert first == second
 
 
 class TestWorkspaceSnapshot:

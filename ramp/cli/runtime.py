@@ -44,6 +44,18 @@ from ramp.tool.hooks import HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
 
+# Skills that ship inside the wheel. Lowest precedence, so a user copy of the same name
+# always wins.
+PACKAGED_SKILLS = Path(__file__).resolve().parent.parent / "skills"
+
+# Corpora other agents install to. Read if present -- a skill the user already wrote for
+# another harness works here unchanged, and copying it would just create a stale fork.
+DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
+    Path.home() / ".claude" / "skills",
+    Path.home() / ".agents" / "skills",
+    Path.home() / ".openclaw" / "skills",
+)
+
 log = get_logger(__name__)
 
 
@@ -107,7 +119,18 @@ class Runtime:
 
         permission = PermissionManager(config.permission, non_interactive=non_interactive)
 
-        skills = SkillManager([workdir / ".ramp" / "skills", paths.skills_dir])
+        # First match wins, so a project skill beats a user one and both beat the
+        # packaged set. `skills.paths` is where a corpus already on disk gets pointed at
+        # -- ~/.claude/skills, ~/.openclaw/skills, or anything else.
+        skills = SkillManager(
+            [
+                workdir / ".ramp" / "skills",
+                paths.skills_dir,
+                *(Path(p).expanduser() for p in config.skills.paths),
+                *DEFAULT_SKILL_PATHS,
+                PACKAGED_SKILLS,
+            ]
+        )
 
         log.info(
             "runtime ready: profile=%s workdir=%s tools=%d providers=%s",
@@ -266,6 +289,8 @@ class Runtime:
             memory=self.memory,
             session_store=self.store,
             output_store=self.output_store,
+            skills=self.skills,
+            skills_dir=self.paths.skills_dir,
             ignore=self.ignore,
             hooks=self.hooks,
             read_only=self.plan_mode if read_only is None else read_only,

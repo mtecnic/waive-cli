@@ -55,6 +55,9 @@ DESCRIPTIONS: dict[str, str] = {
     "terminal.max_timeout": "Ceiling the agent may request for one command.",
     "terminal.max_output_bytes": "Bytes captured from a command before truncation.",
     "terminal.persist_env": "Carry cd and exported variables between commands.",
+    "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills).",
+    "skills.index_budget": "Characters the skill index may take in the system prompt.",
+
     # tui
     "tui.theme": "Colour theme name; ramp follows the terminal palette by default.",
     "tui.show_tokens": "Show token counts in the status bar.",

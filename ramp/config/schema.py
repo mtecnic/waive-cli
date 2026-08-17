@@ -99,6 +99,18 @@ class TerminalConfig(BaseModel):
     persist_env: bool = True
 
 
+class SkillConfig(BaseModel):
+    # Extra directories to read skills from, beyond the project and profile dirs.
+    # Point this at ~/.claude/skills, ~/.openclaw/skills, or any corpus on disk.
+    paths: list[Path] = Field(default_factory=list)
+    # How much of the system prompt the skill index may occupy. Past this the index
+    # degrades to bare names rather than dropping skills the model would never then ask
+    # for -- but names alone lose the routing signal, so the default is sized for the
+    # real case rather than the packaged one: ~31 shipped skills plus a user corpus of
+    # a dozen came to 3.1 KB, which the first default of 2500 silently truncated.
+    index_budget: int = 4000
+
+
 class TuiConfig(BaseModel):
     theme: str = "dark"
     show_tokens: bool = True
@@ -117,6 +129,7 @@ class Config(BaseModel):
     tool: ToolConfig = Field(default_factory=ToolConfig)
     hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
+    skills: SkillConfig = Field(default_factory=SkillConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
 
     profile: str = "default"

@@ -225,17 +225,22 @@ async def _tools(app: RampApp, rest: str) -> None:
 
 
 async def _skills(app: RampApp, rest: str) -> None:
-    loaded = app.runtime.skills.load()
-    if not loaded:
-        await app.write(f"[$ramp-faint]no skills in {app.runtime.paths.skills_dir}[/]")
+    """List skills, optionally filtered.
+
+    A filter, not a prediction. This used to show which skills *would* be auto-selected
+    for a task; nothing is auto-selected any more -- the model reads the index and asks
+    for what it wants.
+    """
+    found = app.runtime.skills.matching(rest)
+    if not found:
+        if rest:
+            await app.write(f"[$ramp-faint]no skill matching {rest!r}[/]")
+        else:
+            await app.write(f"[$ramp-faint]no skills in {app.runtime.paths.skills_dir}[/]")
         return
-    selected = {s.name for s in app.runtime.skills.select(rest)} if rest else set()
-    await app.write_block([
-        f"  {skill.name}"
-        + (" [$ramp-accent]←[/]" if skill.name in selected else "")
-        + f" [$ramp-faint]{skill.description[:60]}[/]"
-        for skill in loaded
-    ])
+    await app.write_block(
+        [f"  {skill.name} [$ramp-faint]{skill.description[:60]}[/]" for skill in found]
+    )
 
 
 async def _compact(app: RampApp, rest: str) -> None:
