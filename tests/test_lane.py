@@ -470,3 +470,32 @@ class TestHonestNumbers:
             before = thinking._frame
             thinking._advance()
             assert thinking._frame != before
+
+
+class TestTheClockKeepsRunning:
+    async def test_elapsed_advances_without_any_event(self, runtime: Runtime) -> None:
+        """A live run showed "working · 11s" in the status bar beside a lane counting
+        68s: the bar was only recomputed when an event happened to refresh it."""
+        import time
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._busy = True
+            app._turn_started = time.monotonic() - 30
+            app._tick_status()
+            first = app.status.last_text
+            assert "30s" in first
+
+            app._turn_started = time.monotonic() - 45
+            app._tick_status()
+            assert "45s" in app.status.last_text
+
+    async def test_an_idle_app_does_not_repaint(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._busy = False
+            app.status.last_text = "sentinel"
+            app._tick_status()
+            assert app.status.last_text == "sentinel"
