@@ -17,6 +17,8 @@ headless path (cli/headless.py) working from exactly the same events.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -269,6 +271,10 @@ class RampApp(App[None]):
         Binding("ctrl+r", "show_diff", "Diff", priority=True),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
         Binding("ctrl+l", "clear", "Clear"),
+        # priority, because TextArea binds ctrl+z to its own undo stack and the prompt
+        # almost always has focus. Job control wins the key: it is what ctrl+z means
+        # everywhere else in a terminal, and the prompt keeps up/down history anyway.
+        Binding("ctrl+z", "suspend", "Suspend", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
     ]
 
@@ -374,6 +380,9 @@ class RampApp(App[None]):
         self.session_id = session.id
         self.apply_density()
         self.refresh_status()
+        # Textual's driver re-enters application mode on SIGCONT and publishes this;
+        # without a handler the app comes back correct but with nothing focused.
+        self.app_resume_signal.subscribe(self, self._on_resumed)
         # The elapsed time was only recomputed when some event happened to refresh the
         # bar, so during a long wait -- a shell command, an unanswered permission
         # prompt -- it froze at whatever it last happened to say. A live run showed
@@ -465,6 +474,47 @@ class RampApp(App[None]):
             await self.actor.request_cancel()
         else:
             self.exit()
+
+    async def action_suspend(self) -> None:
+        """Drop to the shell. ``fg`` brings the session back exactly as it was.
+
+        Not Textual's ``action_suspend_process``, which signals *this process only*.
+        Raw mode is what makes any of this necessary -- it takes ^Z away from the tty,
+        so the stop has to be re-issued by hand -- and what the tty would have done is
+        signal the whole foreground process group. That is only the same thing when
+        ramp is the entire job.
+
+        Measured in a real pty (scratch harness, not a unit test -- job control needs a
+        controlling terminal, which ``run_test`` has no way to give it):
+
+        - ``ramp tui`` from the installed console script: stops, shell comes back, ``fg``
+          redraws with the prompt focused. Works with either signal, since ramp is the
+          whole job.
+        - ``uv run ramp tui``: with the single-process signal the wrapper keeps running,
+          bash never counts the job as stopped, and the terminal is simply dead. With
+          the group signal both stop and the shell is usable again -- but ``fg`` resumes
+          only the wrapper. Resuming the child is uv's to do, so suspend is best used
+          on the installed binary.
+
+        Background processes ramp started are unaffected either way: they spawn with
+        ``start_new_session=True``, so they are in neither this group nor this session.
+        """
+        driver = self._driver
+        if driver is None or not driver.can_suspend:
+            await self.write(
+                "this terminal cannot suspend ramp — ctrl+d quits instead", "warning"
+            )
+            return
+
+        # Leave application mode first, while still able to draw, so the shell inherits
+        # a sane terminal rather than the remains of an alternate screen.
+        self._suspend_signal()
+        os.killpg(os.getpgrp(), signal.SIGTSTP)
+
+    def _on_resumed(self, _app: App[None]) -> None:
+        """Back from the shell. Put the cursor where the user left it."""
+        self.prompt.focus()
+        self.refresh_status()
 
     async def action_clear(self) -> None:
         await self.transcript.remove_children()

@@ -411,3 +411,44 @@ class TestTheOpeningLine:
         openings = {PromptInput.opening() for _ in range(40)}
         assert len(openings) > 1, "it should vary between sessions"
         assert all("/help" in opening for opening in openings)
+
+
+class TestSuspend:
+    """ctrl+z drops to the shell and `fg` brings the session back, the way every
+    other terminal program behaves."""
+
+    def test_ctrl_z_is_bound_and_takes_priority(self) -> None:
+        """TextArea binds ctrl+z to its own undo, and the prompt almost always has
+        focus, so without priority the keystroke never reaches the app."""
+        from textual.binding import Binding
+
+        binding = next(
+            b for b in RampApp.BINDINGS if isinstance(b, Binding) and b.key == "ctrl+z"
+        )
+        assert binding.action == "suspend"
+        assert binding.priority
+
+    async def test_an_unsupported_terminal_says_so(self, runtime: Runtime) -> None:
+        """Textual's own action is a silent no-op where suspending is impossible,
+        which reads as a broken key."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # The headless driver used by run_test cannot suspend.
+            await app.action_suspend()
+            await pilot.pause()
+            assert "cannot suspend" in notices(app)
+
+    async def test_resuming_puts_the_cursor_back_in_the_prompt(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.set_focus(None)
+            await pilot.pause()
+            assert not app.prompt.has_focus
+
+            app._on_resumed(app)
+            await pilot.pause()
+            assert app.prompt.has_focus
