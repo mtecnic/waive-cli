@@ -59,6 +59,7 @@ DESCRIPTIONS: dict[str, str] = {
     "tui.theme": "Colour theme name; ramp follows the terminal palette by default.",
     "tui.show_tokens": "Show token counts in the status bar.",
     "tui.show_reasoning": "Show the model's live reasoning while it thinks.",
+    "tui.density": "Spacing: compact, normal, airy, or auto (follows terminal height).",
     # top level
     "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs.",
     "workdir": "Workspace root. Normally the directory ramp was started in.",

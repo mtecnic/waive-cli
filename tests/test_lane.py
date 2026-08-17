@@ -293,3 +293,88 @@ def _loop_with_todos(runtime: Runtime, items: list[tuple[str, str]]):  # type: i
     context = runtime.tool_context("test")
     context.todos.items = list(items)  # type: ignore[arg-type]
     return SimpleNamespace(tool_context=context)
+
+
+class TestSpacingAndDensity:
+    """Uniform per-widget margins spent a blank line between every pair of tool
+    summaries. Spacing now marks boundaries between *kinds* of content instead."""
+
+    async def test_a_run_of_the_same_kind_stays_flush(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.write("one")
+            await app.write("two")
+            await pilot.pause()
+
+            from ramp.tui.widgets import Notice
+
+            notices = [w for w in app.transcript.children if isinstance(w, Notice)]
+            assert not notices[-1].has_class("boundary")
+
+    async def test_a_change_of_kind_earns_a_blank_line(self, runtime: Runtime) -> None:
+        from ramp.tui.widgets import UserMessage
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.write("a notice")
+            await app.mount_widget(UserMessage("and now a question"))
+            await pilot.pause()
+
+            user = next(w for w in app.transcript.children if isinstance(w, UserMessage))
+            assert user.has_class("boundary")
+
+    async def test_density_switches_the_root_class(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.apply_density("airy") == "airy"
+            assert app.has_class("airy") and not app.has_class("compact")
+
+            assert app.apply_density("compact") == "compact"
+            assert app.has_class("compact") and not app.has_class("airy")
+
+    async def test_auto_follows_the_terminal_and_does_not_overwrite_the_setting(
+        self, runtime: Runtime
+    ) -> None:
+        """Derived, not written back -- otherwise growing the window leaves the layout
+        stuck in whatever shape the terminal was first opened at."""
+        app = RampApp(runtime)
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause()
+            assert app.apply_density("auto") == "compact"
+            assert runtime.config.tui.density == "auto"
+
+    async def test_an_unknown_density_is_refused(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+        from ramp.tui.widgets import Notice
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "density", "enormous")
+            await pilot.pause()
+
+            text = "\n".join(
+                w.notice_text for w in app.transcript.children if isinstance(w, Notice)
+            )
+            assert "must be one of" in text
+            assert runtime.config.tui.density == "auto"
+
+
+class TestTokensAreOptional:
+    async def test_show_tokens_false_hides_them(self, runtime: Runtime) -> None:
+        """The setting was documented and read by nothing."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._tokens = "1.2k↑ 300↓"
+
+            runtime.config.tui.show_tokens = True
+            app.refresh_status()
+            assert "1.2k" in app.status.last_text
+
+            runtime.config.tui.show_tokens = False
+            app.refresh_status()
+            assert "1.2k" not in app.status.last_text

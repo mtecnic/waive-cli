@@ -357,6 +357,20 @@ async def _processes(app: RampApp, rest: str) -> None:
     )
 
 
+async def _density(app: RampApp, rest: str) -> None:
+    """How much room the transcript is given."""
+    choices = ("compact", "normal", "airy", "auto")
+    wanted = rest.strip().lower()
+    if wanted and wanted not in choices:
+        await app.write(f"[$ramp-warning]density must be one of {', '.join(choices)}[/]")
+        return
+
+    resolved = app.apply_density(wanted or None)
+    setting = app.runtime.config.tui.density
+    note = f" [$ramp-faint](auto → {resolved})[/]" if setting == "auto" else ""
+    await app.write(f"density {setting}{note}")
+
+
 async def _last(app: RampApp, rest: str) -> None:
     """Reprint the most recent run of tool work in full.
 
@@ -494,6 +508,12 @@ for _command in (
     ),
     Command("reasoning", "The thinking behind the last answer", _reasoning),
     Command("last", "Reprint the last run of tool output in full", _last),
+    Command(
+        "density",
+        "How much room the transcript gets",
+        _density,
+        usage="/density [compact|normal|airy|auto]",
+    ),
     Command(
         "processes",
         "Background processes the agent started",
