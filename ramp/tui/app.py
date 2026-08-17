@@ -41,9 +41,17 @@ from ramp.session.actor import SessionActor
 from ramp.tui import modes
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.input import PromptInput
-from ramp.tui.presentation import title_for
+from ramp.tui.lane import ActivityGroup, ActivityLane
+from ramp.tui.presentation import kind_of, title_for
 from ramp.tui.theme import resolve, styled
-from ramp.tui.widgets import AssistantMessage, Notice, Thinking, ToolOutput, UserMessage
+from ramp.tui.widgets import (
+    AssistantMessage,
+    Notice,
+    Thinking,
+    ToolOutput,
+    UserMessage,
+    looks_like_diff,
+)
 
 
 @dataclass(slots=True)
@@ -200,6 +208,24 @@ class RampApp(App[None]):
     .notice.error   { color: $ramp-error; }
     .notice.success { color: $ramp-success; }
 
+    /* The lane occupies no rows when nothing is running: it sets display=False, and
+       a hidden widget in a vertical layout takes no height. */
+    #lane { height: auto; padding: 0 2; }
+
+    /* A folded run of work is one line. It gets the same stripped-back treatment as a
+       single tool block, and its members indent inside it. */
+    .activity-group { border: none; background: transparent; padding: 0; margin: 0; }
+    .activity-group > CollapsibleTitle {
+        padding: 0;
+        color: $ramp-muted;
+        text-style: none;
+    }
+    .activity-group > CollapsibleTitle:focus {
+        background: transparent;
+        color: $ramp-accent;
+    }
+    .activity-group > Contents { padding: 0 0 0 2; }
+
     #status { height: 1; background: $panel; color: $ramp-muted; padding: 0 2; }
     #hint   { height: 1; padding: 0 2; color: $ramp-faint; }
 
@@ -248,6 +274,10 @@ class RampApp(App[None]):
         self._last_reasoning = ""
         self._tokens = ""
         self._turn_done: asyncio.Future[TurnResult] | None = None
+        # The run of same-kind tool calls currently folding into one transcript line,
+        # and the last one completed -- /last reprints it in full.
+        self._group: ActivityGroup | None = None
+        self.last_group: ActivityGroup | None = None
         self._goal_task: asyncio.Task[None] | None = None
 
     # --- layout ---------------------------------------------------------------------
@@ -257,6 +287,7 @@ class RampApp(App[None]):
         # coloured band -- the most terminal-ish element on screen -- and Footer
         # permanently listed seven bindings that the hint bar carries contextually.
         yield VerticalScroll(id="transcript")
+        yield ActivityLane()
         yield StatusBar(id="status")
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
         yield HintBar(HintBar.DEFAULT, id="hint")
@@ -289,6 +320,10 @@ class RampApp(App[None]):
             await self.mount_widget(Notice("\n".join(rendered), level))
 
     async def mount_widget(self, widget: Widget) -> None:
+        # Anything else reaching the transcript ends the current fold, so a summary
+        # line can never swallow work that happened after the text below it.
+        if self._group is not None and widget is not self._group:
+            self._group = None
         await self.transcript.mount(widget)
         self.transcript.scroll_end(animate=False)
 
@@ -490,6 +525,10 @@ class RampApp(App[None]):
         """The bindings, typed. BINDINGS also accepts tuples, which /help cannot read."""
         return [b for b in self.BINDINGS if isinstance(b, Binding)]
 
+    @property
+    def lane(self) -> ActivityLane:
+        return self.query_one(ActivityLane)
+
     def refresh_status(self) -> None:
         spec = modes.spec_for(self.mode)
         badges = [spec.badge]
@@ -649,25 +688,41 @@ class RampApp(App[None]):
                 await self._assistant.add_text(text)
                 self.transcript.scroll_end(animate=False)
 
-            case ev.ToolCallStartEvent():
+            case ev.ToolCallStartEvent(name=name, arguments=arguments):
                 await self._clear_thinking()
                 self._assistant = None
+                # The lane narrates in the present tense while the call runs. Nothing
+                # reaches the transcript until it finishes, so the scroll position
+                # stays where the user left it.
+                self.lane.start(kind_of(name), _running_detail(arguments))
 
             case ev.ToolResultEvent(name=name, result=result, duration_ms=duration):
+                self.lane.finish()
                 if result.metadata.get("hook_blocked"):
                     await self.write(f"a pre_tool hook blocked {name}", "warning")
                 elif result.metadata.get("hook_fired"):
                     await self.write(f"post_tool hook ran after {name}")
-                await self.mount_widget(
-                    ToolOutput(
-                        name,
-                        result.content,
-                        is_error=result.is_error,
-                        duration_ms=duration,
-                        diff=result.display if _looks_like_diff(result.display) else None,
-                        headline=title_for(name, result, self.runtime.workdir),
+
+                if result.is_error:
+                    # A failure is the thing you are watching for. It never folds, never
+                    # collapses, and never dims.
+                    await self.mount_widget(
+                        ToolOutput(
+                            name,
+                            result.content,
+                            is_error=True,
+                            duration_ms=duration,
+                            diff=result.display if looks_like_diff(result.display) else None,
+                            headline=title_for(name, result, self.runtime.workdir),
+                        )
                     )
-                )
+                else:
+                    kind = kind_of(name)
+                    if self._group is None or self._group.kind is not kind:
+                        self._group = ActivityGroup(kind, self.runtime.workdir)
+                        await self.mount_widget(self._group)
+                        self.last_group = self._group
+                    await self._group.add(name, result, duration)
 
             case ev.CheckpointEvent(ref=ref, files_tracked=count):
                 await self.write(f"checkpoint {ref} ({count} files) · ctrl+u to undo")
@@ -733,6 +788,7 @@ class RampApp(App[None]):
             )
 
     async def _finish_turn(self) -> None:
+        self.lane.clear()
         # Keep the reasoning around so /reasoning can show it after the fact.
         if self._reasoning:
             self._last_reasoning = self._reasoning
@@ -757,8 +813,21 @@ class RampApp(App[None]):
             self._thinking = None
 
 
-def _looks_like_diff(text: str | None) -> bool:
-    return bool(text and text.lstrip().startswith(("---", "diff --git", "@@")))
+def _running_detail(arguments: dict[str, object]) -> str:
+    """What to name in the lane while a call is still running.
+
+    Only the result carries metadata, so this is the one place a summary reads model
+    arguments. It takes the first of a few known keys and nothing else -- guessing at
+    an unfamiliar argument shape is how a status line ends up asserting something
+    untrue about what is happening.
+    """
+    for key in ("path", "command", "pattern", "prompt"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            text = value.strip().replace("\n", " ")
+            shortened = Path(text).name if key == "path" else text
+            return shortened if len(shortened) <= 40 else shortened[:40] + "…"
+    return ""
 
 
 def _token_text(complete: ev.TurnComplete) -> str:

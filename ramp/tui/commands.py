@@ -357,6 +357,25 @@ async def _processes(app: RampApp, rest: str) -> None:
     )
 
 
+async def _last(app: RampApp, rest: str) -> None:
+    """Reprint the most recent run of tool work in full.
+
+    Folding work into a summary line is only defensible while the detail stays
+    reachable. Enter on the line opens it; this is the way back to it once the line
+    has scrolled off.
+    """
+    group = app.last_group
+    if group is None or not group.members:
+        await app.write("[$ramp-faint]no tool output yet[/]")
+        return
+
+    from ramp.tui.widgets import ToolOutput
+
+    await app.mount_widget(
+        ToolOutput(f"last: {group.kind}", group.transcript_text)
+    )
+
+
 async def _goal(app: RampApp, rest: str) -> None:
     """Work toward a goal across many turns until it is done or the budget runs out."""
     if not rest.strip():
@@ -474,6 +493,7 @@ for _command in (
         usage="/goal [--turns N] [--until CMD] <goal>",
     ),
     Command("reasoning", "The thinking behind the last answer", _reasoning),
+    Command("last", "Reprint the last run of tool output in full", _last),
     Command(
         "processes",
         "Background processes the agent started",

@@ -129,6 +129,11 @@ def _summary(content: str, diff: str | None) -> str:
     return f"{styled('muted', safe(clipped))}{extra}"
 
 
+def looks_like_diff(text: str | None) -> bool:
+    """Whether ``ToolResult.display`` should render as a diff rather than plain text."""
+    return bool(text and text.lstrip().startswith(("---", "diff --git", "@@")))
+
+
 def _body_text(content: str, diff: str | None) -> str:
     """The body as plain text, bounded so one runaway result cannot stall rendering."""
     text = diff if diff else content
