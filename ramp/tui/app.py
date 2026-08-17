@@ -550,7 +550,17 @@ class RampApp(App[None]):
             f"Allow {styled('accent', safe(request.describe()))}?",
             PERMISSION_CHOICES,
             detail=request.detail or "",
+            escape_value="no",
         )
+
+        if answer == "auto":
+            # Turn the dial rather than remember a rule. A standing rule for this one
+            # action would outlive the mode and quietly grant it again after the user
+            # stepped back to NORMAL; the mode is the thing they asked to change, and
+            # shift+tab reverses it.
+            await self.set_mode(modes.Mode.AUTO)
+            return True, False
+
         if answer == "always":
             return True, True
         return answer == "yes", False
@@ -576,7 +586,10 @@ class RampApp(App[None]):
         )
         answer = await self._choose(
             styled("warning", safe(escalation.summary)),
-            choices or PERMISSION_CHOICES,
+            # Never fall back to the permission choices: they now include the button
+            # that stops all asking, which has no business appearing on a question
+            # about whether to retry.
+            choices or (Choice("a", "Abort", "abort", variant="error"),),
             detail=escalation.detail,
             escape_value=EscalationChoice.ABORT.value,
         )

@@ -59,7 +59,10 @@ class ChoiceDialog(ModalScreen[str]):
     }
     ChoiceDialog > #dialog {
         width: auto;
-        max-width: 80%;
+        /* 90%, and the labels below are kept short, because a Horizontal row does
+           not wrap: an over-long choice is silently clipped mid-word rather than
+           moved to the next line. Checked by render at 80 columns. */
+        max-width: 90%;
         height: auto;
         border: round $ramp-accent;
         background: $surface;
@@ -136,8 +139,13 @@ class ChoiceDialog(ModalScreen[str]):
             buttons.first().focus()
 
     def on_key(self, event: Key) -> None:
+        # Match on the character, not the key name. Textual names punctuation keys --
+        # "!" arrives as "exclamation_mark" -- so comparing against event.key silently
+        # never fires for anything but a letter, which is how the auto-mode button was
+        # unreachable by keyboard the first time round.
+        pressed = event.character or event.key
         for choice in self.choices:
-            if event.key == choice.key:
+            if pressed == choice.key:
                 event.stop()
                 self.dismiss(choice.value)
                 return
@@ -154,8 +162,19 @@ class ChoiceDialog(ModalScreen[str]):
 
 # The two questions ramp actually asks. Kept here so the letters and their meanings
 # live next to the dialog that renders them, rather than being rebuilt at each call.
+#
+# Order is deliberate. The first three keep the positions they have had, so the
+# muscle memory of y/a/n still works, and the one that turns off asking altogether
+# sits last, past Deny, where it will not be hit by reflex. Its key is "!" for the
+# same reason: no neighbouring letter, and nothing you type by accident. It carries
+# the warning colour because that is what the AUTO badge already uses -- see
+# modes.py -- so the mode and the button that reaches it look like the same thing.
+#
+# Deny stays the escape value; callers pass it explicitly rather than relying on
+# "last choice wins", which this ordering would otherwise turn into consent.
 PERMISSION_CHOICES: tuple[Choice, ...] = (
     Choice("y", "Allow once", "yes", variant="primary"),
-    Choice("a", "Allow all session", "always"),
+    Choice("a", "Always this", "always"),
     Choice("n", "Deny", "no", variant="error"),
+    Choice("!", "Auto mode", "auto", variant="warning"),
 )
