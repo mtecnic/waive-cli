@@ -56,7 +56,7 @@ class SessionReady:
 
     session_id: str
     model: str = ""
-    skills: list[str] = field(default_factory=list)
+    skill_count: int = 0
     memory_entries: int = 0
     tools: int = 0
     ignore_active: bool = False

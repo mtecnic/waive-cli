@@ -10,9 +10,23 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 
+from ramp.agent.loop import AgentLoop
+from ramp.config.schema import Config, PermissionConfig, ProviderConfig
+from ramp.context.builder import ContextBuilder
+from ramp.file.concurrency import FileStateCache
+from ramp.permission.manager import PermissionManager
+from ramp.provider.cache import DiscoveryResult
+from ramp.provider.endpoint import ModelInfo
+from ramp.provider.registry import ProviderRegistry
+from ramp.session.store import SessionStore
+from ramp.terminal import TerminalSession
+from ramp.tool.base import ToolContext
+from ramp.tool.registry import ToolRegistry
 from ramp.util.log import reset_logging_for_tests
+from tests.scripted import ScriptedProvider
 
 
 @pytest.fixture(autouse=True)
@@ -39,3 +53,46 @@ def workspace(tmp_path: Path) -> Path:
     ws = tmp_path / "workspace"
     ws.mkdir()
     return ws
+
+
+@pytest.fixture
+async def harness(tmp_path: Path, workspace: Path):  # type: ignore[no-untyped-def]
+    store = SessionStore(tmp_path / "s.db")
+    await store.open()
+
+    registry = ToolRegistry()
+    registry.discover()
+
+    permission = PermissionManager(PermissionConfig(mode="auto"))
+    terminal = TerminalSession.create(tmp_path / "proc-logs")
+    tool_context = ToolContext(
+        session_id="s1",
+        workdir=workspace,
+        permission=permission,
+        file_state=FileStateCache(),
+        terminal=terminal,
+    )
+
+    def build(provider: ScriptedProvider, **kwargs: object) -> AgentLoop:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handler))
+        config = Config(providers=[ProviderConfig(name="test", url="http://test.invalid")])
+        providers = ProviderRegistry(config, tmp_path / "cache")
+        providers._endpoints["test"]._client = client  # serve scripted bytes
+        providers._discovered["test"] = DiscoveryResult(
+            address="http://test.invalid",
+            healthy=True,
+            models=[ModelInfo(id="test", context_window=100000)],
+        )
+        return AgentLoop(
+            store=store,
+            registry=registry,
+            providers=providers,
+            context_builder=ContextBuilder(workdir=workspace),
+            tool_context=tool_context,
+            model_ref="test/test",
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    yield store, build, workspace
+    await terminal.shutdown()
+    await store.close()

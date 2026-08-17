@@ -47,10 +47,11 @@ from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
 from ramp.tui.presentation import kind_of, title_for
-from ramp.tui.theme import resolve, styled
+from ramp.tui.theme import RAMP_THEME, mark, pill, resolve, styled
 from ramp.tui.widgets import (
     AssistantMessage,
     Notice,
+    SessionCard,
     Thinking,
     TodoPanel,
     ToolOutput,
@@ -68,12 +69,21 @@ class PendingAsk:
     dialog: ChoiceDialog | None = None
 
 
-class StatusBar(Static):
-    """Model, context usage, timing and active modes."""
+class StatusBar(Widget):
+    """Model, context usage, timing and active modes, split left and right.
+
+    Two cells in a grid rather than one string. The previous version concatenated the
+    "right" group after three literal spaces, so it drifted with the width of whatever
+    was on the left and was never actually right-aligned.
+    """
 
     # The last text rendered. Textual's Static does not expose its content back, and
     # both the tests and /context need to read what the user is currently shown.
     last_text: str = ""
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="status-left")
+        yield Static(id="status-right")
 
     def show(
         self,
@@ -85,53 +95,59 @@ class StatusBar(Static):
         elapsed: str = "",
         tokens: str = "",
     ) -> None:
-        left = [f"[bold]{state}[/]"]
+        # A pill, and its colour is the one bit of state worth glancing at: accent
+        # while a turn is running, quiet otherwise. Not `success` -- that is reserved
+        # for things that actually succeeded, and "ready" is just the resting state.
+        left = [pill("accent" if state == "working" else "muted", state)]
         if elapsed:
-            left.append(elapsed)
+            left.append(styled("muted", elapsed))
         if tokens:
-            left.append(tokens)
+            left.append(styled("muted", tokens))
 
         right = []
         if model:
-            right.append(styled("muted", model.rsplit("/", 1)[-1]))
+            right.append(styled("muted", safe(model.rsplit("/", 1)[-1])))
         if context:
             right.append(styled("muted", f"ctx {context}"))
         right.extend(modes or [])
 
-        self.last_text = "  ·  ".join(left) + ("   " + "  ".join(right) if right else "")
-        self.update(self.last_text)
+        left_text = "  ".join(left)
+        right_text = "   ".join(right)
+        self.last_text = f"{left_text}   {right_text}" if right_text else left_text
+
+        cells = list(self.query(Static))
+        if len(cells) == 2:
+            cells[0].update(left_text)
+            cells[1].update(right_text)
 
 
 class HintBar(Static):
-    """One line under the prompt: slash-command matches, or the key hints.
+    """Slash-command matches while you type, and nothing at all otherwise.
 
-    This replaced Textual's Footer, which listed all seven bindings permanently. A
-    fixed wall of shortcuts is read once and then becomes furniture, so the bar shows a
-    few keys relevant to the current state and always points at ``/help`` for the rest.
-    The rule that no binding may be undiscoverable still holds -- it is now satisfied by
-    the bar plus ``/help``, and tested against the rendered text rather than the
-    binding list.
+    This used to sit under the prompt permanently, listing four key bindings. A fixed
+    wall of shortcuts is read once and then becomes furniture, so it is gone: `/help`
+    prints every binding, generated from BINDINGS so it cannot drift, and the prompt
+    placeholder points at it. The bar now only appears when it has something specific
+    to say.
     """
 
-    # Four fit comfortably at 80 columns with the trailing pointer.
-    SHOWN = 4
-
-    DEFAULT = styled("faint", "/help  ·  enter sends  ·  shift+enter newline  ·  tab completes")
-
-    def show_keys(self, bindings: list[Binding], *, busy: bool) -> None:
-        """Advertise the keys that can do something right now."""
-        relevant = [b for b in bindings if busy or b.action != "cancel"]
-        shown = relevant[: self.SHOWN]
-        keys = "  ·  ".join(f"{b.key} {b.description.lower()}" for b in shown)
-        self.update(styled("faint", f"{keys}  ·  /help for the rest"))
+    def __init__(self) -> None:
+        super().__init__("", id="hint")
+        self.hint_text = ""
+        self.display = False
 
     def show(self, matches: list[str]) -> None:
         if not matches:
-            self.update(self.DEFAULT)
+            self.hint_text = ""
+            self.display = False
+            self.update("")
             return
+
         shown = "  ".join(styled("accent", f"/{m}") for m in matches[:8])
         more = styled("faint", f"  +{len(matches) - 8} more") if len(matches) > 8 else ""
-        self.update(f"{shown}{more}")
+        self.hint_text = f"{shown}{more}"
+        self.display = True
+        self.update(self.hint_text)
 
 
 class RampApp(App[None]):
@@ -237,8 +253,19 @@ class RampApp(App[None]):
     }
     .activity-group > Contents { padding: 0 0 0 2; }
 
-    #status { height: 1; background: $panel; color: $ramp-muted; padding: 0 2; }
-    #hint   { height: 1; padding: 0 2; color: $ramp-faint; }
+    #status {
+        height: 1;
+        background: $panel;
+        color: $ramp-muted;
+        padding: 0 2;
+        layout: grid;
+        grid-size: 2 1;
+        grid-columns: 1fr auto;
+    }
+    #status-right { width: auto; text-align: right; }
+    /* auto, not 1: a hidden widget in a vertical layout takes no rows, so the bar
+       costs nothing when there are no completions to show. */
+    #hint   { height: auto; padding: 0 2; color: $ramp-faint; }
 
     /* The rail is the transcript's mark for "you said this". The prompt keeps a rail
        of its own but never the accent one, or a submitted message and an empty input
@@ -260,13 +287,23 @@ class RampApp(App[None]):
        These come last on purpose. Every rule above sets `margin`, and a same-specificity
        rule later in the sheet wins -- written earlier, the boundary would be silently
        overridden by each widget's own margin and no spacing would happen at all. */
+    /* The opening card. `round`, not `rounded` -- the latter is not a border type and
+       fails CSS parsing at startup. The border costs two rows and two columns. */
+    .session-card {
+        border: round $ramp-faint;
+        border-title-color: $ramp-muted;
+        padding: 0 1;
+        margin: 0;
+        width: 100%;
+    }
+
     .boundary { margin-top: 1; }
     .compact .boundary { margin-top: 0; }
     .airy .boundary { margin-top: 2; }
     """
 
-    # Order is display order: the hint bar shows the first few that apply, and /help
-    # prints the list. Most-reached-for first, quit last.
+    # Order is display order for /help, which is now the only place these are listed.
+    # Most-reached-for first, quit last.
     BINDINGS: ClassVar = [
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
         Binding("ctrl+c", "cancel", "Cancel", priority=True),
@@ -283,6 +320,11 @@ class RampApp(App[None]):
 
     def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
         super().__init__()
+        # Register before mount, and assign by *name* -- passing the Theme object raises
+        # InvalidThemeError. Everything else follows from it: the palette derives its
+        # greys from $foreground and its accent from $primary.
+        self.register_theme(RAMP_THEME)
+        self.theme = "ramp"
         self.runtime = runtime
         self.model_ref = model_ref
         self.actor: SessionActor | None = None
@@ -306,6 +348,8 @@ class RampApp(App[None]):
         self._group: ActivityGroup | None = None
         self.last_group: ActivityGroup | None = None
         self._goal_task: asyncio.Task[None] | None = None
+        self._session_label = ""
+        self._last_task = ""
 
     # --- layout ---------------------------------------------------------------------
 
@@ -318,7 +362,7 @@ class RampApp(App[None]):
         yield ActivityLane()
         yield StatusBar(id="status")
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
-        yield HintBar(HintBar.DEFAULT, id="hint")
+        yield HintBar()
 
     @property
     def transcript(self) -> VerticalScroll:
@@ -383,6 +427,7 @@ class RampApp(App[None]):
         self.session_id = session.id
         self.apply_density()
         self.refresh_status()
+        self._session_label = f"{_shorten(self.runtime.workdir)} · session {session.id[:8]}"
         # Textual's driver re-enters application mode on SIGCONT and publishes this;
         # without a handler the app comes back correct but with nothing focused.
         self.app_resume_signal.subscribe(self, self._on_resumed)
@@ -392,17 +437,9 @@ class RampApp(App[None]):
         # "working · 11s" beside a lane counting 68s.
         self.set_interval(1.0, self._tick_status)
 
-        # Where you are and what mode you are in, said once. This used to live in a
-        # permanent Header band plus a green "ready" line -- green being reserved for
-        # things that actually succeeded, and a header being furniture you stop seeing
-        # after the first minute.
-        spec = modes.spec_for(self.mode)
-        home = str(Path.home())
-        where = str(self.runtime.workdir).replace(home, "~")
-        await self.write_block([
-            styled("muted", f"{where}  ·  session {session.id[:8]}"),
-            f"{spec.badge}  {styled('muted', spec.summary)}",
-        ])
+        # The card itself is mounted by _announce, which is the event that knows what
+        # the session is carrying. Mounting a half-filled one here and editing it later
+        # would put an empty box on screen for the length of a session handshake.
         self.prompt.focus()
         self.consume_events()
 
@@ -434,9 +471,13 @@ class RampApp(App[None]):
             return
 
         expansion = expand(text, self.runtime.workdir)
+        self._last_task = text
+        self.prompt.suggest("")
         await self.mount_widget(UserMessage(text))
         if expansion.included:
             await self.write(f"included: {', '.join(expansion.included)}")
+        if expansion.images:
+            await self.write(f"attached: {', '.join(expansion.images)}")
 
         if self.actor is not None:
             await self.actor.prompt(expansion.prompt)
@@ -726,12 +767,6 @@ class RampApp(App[None]):
             else ""
         )
 
-        # The hint bar follows the same refresh, so the keys on offer track what the
-        # app can actually do -- cancel appears only while there is a turn to cancel.
-        hint = self.query("#hint")
-        if hint and not self.prompt.suggestions():
-            hint.first(HintBar).show_keys(self.key_bindings, busy=self._busy)
-
         self.status.show(
             state="working" if self._busy else "ready",
             model=self.model_ref or self.runtime.config.model.default or "",
@@ -939,6 +974,7 @@ class RampApp(App[None]):
                     )
                 )
                 await self._finish_turn()
+                self._suggest_next(complete.text, list(complete.files_changed))
                 if complete.files_changed:
                     await self.write(
                         f"changed: {', '.join(complete.files_changed)}  ·  "
@@ -960,22 +996,62 @@ class RampApp(App[None]):
                 pass
 
     async def _announce(self, ready: ev.SessionReady) -> None:
-        """Say what this session is carrying, rather than leaving it implicit."""
-        parts = [f"{ready.tools} tools"]
-        if ready.skills:
-            parts.append(f"skills: {', '.join(ready.skills)}")
+        """Say what this session is carrying, rather than leaving it implicit.
+
+        Counts, not inventories. This used to name every skill -- forty of them, comma
+        joined, wrapping over two full-width lines before the first prompt. `/skills`
+        is where the list belongs.
+        """
+        spec = modes.spec_for(self.mode)
+        loaded = [
+            f"{mark('code')} {ready.tools} tools",
+            f"{mark('list')} {ready.skill_count} skills",
+        ]
         if ready.memory_entries:
-            parts.append(f"{ready.memory_entries} memories")
+            loaded.append(f"{mark('integration')} {ready.memory_entries} memories")
         if ready.hooks:
-            parts.append(f"{ready.hooks} hooks")
+            loaded.append(f"{mark('ops')} {ready.hooks} hooks")
         if ready.ignore_active:
-            parts.append(".rampignore active")
-        await self.write(" · ".join(parts))
+            loaded.append(f"{mark('ops')} .rampignore")
+
+        await self.mount_widget(
+            SessionCard(
+                styled("muted", safe(self._session_label)),
+                [
+                    f"{pill(spec.role, spec.label)}  {styled('muted', spec.summary)}",
+                    styled("faint", "   ".join([*loaded, "   /help"])),
+                ],
+            )
+        )
 
         if ready.recovered:
             await self.write(
                 f"interrupted by an earlier crash: {'; '.join(ready.recovered)}", "warning"
             )
+
+    @work(exclusive=True, group="suggest")
+    async def _suggest_next(self, answer: str, files_changed: list[str]) -> None:
+        """Propose the next prompt, in the background.
+
+        `group="suggest"` is load-bearing, not tidiness. `exclusive=True` cancels every
+        worker in the same group on this node, and workers default to the group
+        "default" -- which is where `consume_events` lives. Without its own group this
+        worker killed the session event loop the first time a turn completed: the next
+        prompt was sent, and nothing ever rendered again. Scoped this way, a fresh
+        suggestion supersedes a pending one and nothing else is touched.
+
+        Still a worker, because a slow suggestion must never hold up the next turn. If
+        the user has started typing by the time it lands it is dropped -- ghost text
+        appearing under a half-typed sentence is worse than no ghost text.
+        """
+        if not self.runtime.config.tui.suggest_next:
+            return
+
+        suggestion = await self.runtime.suggester()(
+            self._last_task, answer, files_changed
+        )
+        if suggestion and not self.prompt.text and not self._busy:
+            self.prompt.suggest(suggestion)
 
     async def _finish_turn(self) -> None:
         self.lane.clear()
@@ -1012,6 +1088,24 @@ def _content_kind(widget: Widget) -> str:
     if isinstance(widget, AssistantMessage | Thinking):
         return "assistant"
     return "notice"
+
+
+def _shorten(path: Path, limit: int = 40) -> str:
+    """The workspace path for the card title, short enough to keep its company.
+
+    Trimmed from the left, because the border truncates from the right: a long path
+    would otherwise eat the session id sitting next to it, and the tail of a path is
+    the part that identifies it anyway.
+    """
+    text = str(path).replace(str(Path.home()), "~")
+    if len(text) <= limit:
+        return text
+    parts = text.split("/")
+    for keep in range(2, len(parts)):
+        candidate = ".../" + "/".join(parts[-keep:])
+        if len(candidate) > limit:
+            return ".../" + "/".join(parts[-(keep - 1) :]) if keep > 2 else candidate
+    return text
 
 
 def _running_detail(arguments: dict[str, object]) -> str:

@@ -163,6 +163,22 @@ class TestLiveConnection:
         await client.disconnect()
         assert not client.connected
 
+    async def test_disconnect_releases_the_pipes_not_just_the_process(
+        self, client: MCPClient
+    ) -> None:
+        """Reaping the child is not enough. Its pipe transports stay registered with the
+        event loop, keeping the subprocess transport alive past `asyncio.run`; it is then
+        finalised against a dead loop and prints `RuntimeError: Event loop is closed`.
+        Every `ramp run` used to end with one of those tracebacks."""
+        await client.connect()
+        process = client._process
+        assert process is not None
+        transport = process._transport  # type: ignore[attr-defined]
+
+        await client.disconnect()
+
+        assert transport.is_closing(), "the subprocess transport was left open"
+
 
 class TestFailureModes:
     async def test_a_missing_binary_is_a_clean_error(self) -> None:

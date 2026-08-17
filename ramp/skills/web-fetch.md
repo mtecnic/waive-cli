@@ -1,6 +1,6 @@
 ---
 name: web-fetch
-description: "Fetch and extract page content, including bot-protected sites"
+description: "Fetch any live URL, including bot-protected, that web_fetch cannot"
 author: FEUAZUR
 license: MIT
 source: hermes-agent/optional-skills/research/scrapling

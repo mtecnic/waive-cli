@@ -18,8 +18,12 @@ from ramp.context.skills import SkillManager, parse_skill
 
 # Tools ramp does not have. A shipped skill telling the model to call one of these is a
 # porting mistake -- the corpora were written for agents with a different tool surface.
+#
+# `web_search` and `web_fetch` used to be on this list and are not any more: they became
+# real builtins. Keep this in step with ramp/tool/builtin/ or the guard starts lying in
+# whichever direction is more annoying.
 FOREIGN_TOOLS = re.compile(
-    r"\b(web_search|web_extract|browser_\w+|delegate_task|skill_view|skills_list"
+    r"\b(web_extract|browser_\w+|delegate_task|skill_view|skills_list"
     r"|execute_code|image_generate|video_generate|vision_analyze|computer_use|kanban_\w+)\b"
 )
 
@@ -123,6 +127,19 @@ class TestTheShippedSet:
             f"{len(shipped)} shipped skills use {used} of {budget} chars, leaving "
             f"{headroom} for the user's own -- about {headroom // 78} skills"
         )
+
+
+class TestTheGuardIsInStep:
+    def test_the_foreign_list_names_no_tool_that_actually_exists(self) -> None:
+        """A stale entry here fails a shipped skill for naming a tool ramp has. That
+        happened the moment web_search became a builtin."""
+        from ramp.tool.registry import default_registry
+
+        real = {t.name for t in default_registry().all_tools}
+        listed = set(re.findall(r"[a-z_]+(?=\\w\*|\|)", FOREIGN_TOOLS.pattern))
+        overlap = {name for name in real if f"|{name}|" in f"|{FOREIGN_TOOLS.pattern}|"}
+        assert not (real & listed), f"{real & listed} are real tools"
+        assert not overlap, f"{overlap} are real tools"
 
 
 class TestRealCorpora:

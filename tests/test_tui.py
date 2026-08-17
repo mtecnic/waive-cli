@@ -60,11 +60,16 @@ class TestMounting:
             await pilot.pause()
             assert runtime.permission.has_handler
 
-    async def test_ready_notice_is_shown(self, runtime: Runtime) -> None:
+    async def test_the_session_card_is_shown(self, runtime: Runtime) -> None:
+        """The opening block is a bordered card now, not two loose notices."""
+        from ramp.session import events as ev
+
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            assert "Notice" in transcript_types(app)
+            await app._render(ev.SessionReady("s", tools=11, skill_count=3))
+            await pilot.pause()
+            assert "SessionCard" in transcript_types(app)
 
 
 class TestRendering:
@@ -399,8 +404,9 @@ class TestPromptVisibility:
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            assert app.prompt.placeholder
-            assert "/help" in app.prompt.placeholder
+            assert app.prompt.placeholder, (
+                "without one, a TextArea with no border is an invisible blank line"
+            )
 
     async def test_the_placeholder_goes_away_once_typing_starts(
         self, runtime: Runtime

@@ -48,6 +48,7 @@ class Kind(StrEnum):
     PLAN = "plan"
     MEMORY = "memory"
     SKILL = "skill"
+    WEB = "web"
     DELEGATE = "delegate"
     OTHER = "other"
 
@@ -65,6 +66,7 @@ _VERBS: dict[Kind, tuple[str, str]] = {
     Kind.PLAN: ("Planning", "Planned"),
     Kind.MEMORY: ("Remembering", "Remembered"),
     Kind.SKILL: ("Reading", "Read"),
+    Kind.WEB: ("Searching", "Searched"),
     Kind.DELEGATE: ("Delegating", "Delegated"),
     Kind.OTHER: ("Working", "Did"),
 }
@@ -80,6 +82,7 @@ _NOUNS: dict[Kind, tuple[str, str]] = {
     Kind.PLAN: ("plan", "plans"),
     Kind.MEMORY: ("note", "notes"),
     Kind.SKILL: ("skill", "skills"),
+    Kind.WEB: ("page", "pages"),
     Kind.DELEGATE: ("subagent", "subagents"),
     Kind.OTHER: ("step", "steps"),
 }
@@ -258,6 +261,20 @@ def _skill(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> st
     return ""
 
 
+def _web(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    if (query := meta.get("query")) is not None:
+        found = meta.get("results", 0)
+        hits = "nothing" if not found else f"{found} result{'' if found == 1 else 's'}"
+        return f"{query!r} · {hits}"
+    if url := meta.get("url"):
+        chars = meta.get("chars")
+        shortened = str(url).removeprefix("https://").removeprefix("http://")
+        if len(shortened) > 48:
+            shortened = shortened[:48] + "…"
+        return f"{shortened} · {chars} chars" if chars else shortened
+    return ""
+
+
 def _bare(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     """Fall back to the first line of content, for tools with nothing structured."""
     first = result.content.strip().split("\n", 1)[0]
@@ -277,6 +294,8 @@ PRESENTATIONS: dict[str, Presentation] = {
     "todo": Presentation(Kind.PLAN, _plan),
     "memory": Presentation(Kind.MEMORY, _bare),
     "skill": Presentation(Kind.SKILL, _skill),
+    "web_search": Presentation(Kind.WEB, _web),
+    "web_fetch": Presentation(Kind.WEB, _web),
     "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
 }

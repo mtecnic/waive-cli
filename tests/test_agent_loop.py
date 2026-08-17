@@ -1,167 +1,19 @@
 """Agent loop tests.
 
-Scripted providers here serve SSE **bytes** through httpx.MockTransport, so every turn
-exercises the real endpoint code, the real SSE parser and the real delta assembler.
-That is the seam the plan requires: the previous implementation's fake sat *above* the
-parser and yielded ready-made chunk objects, which is why three parser bugs shipped.
+The `harness` fixture and the scripted providers come from `tests/scripted.py`, which
+serves SSE **bytes** through httpx.MockTransport, so every turn here exercises the real
+endpoint code, the real SSE parser and the real delta assembler.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
-import httpx
-import pytest
-
-from ramp.agent.loop import AgentLoop
-from ramp.config.schema import Config, PermissionConfig, ProviderConfig
-from ramp.context.builder import ContextBuilder
-from ramp.file.concurrency import FileStateCache
-from ramp.permission.manager import PermissionManager
-from ramp.provider.cache import DiscoveryResult
-from ramp.provider.endpoint import ModelInfo
-from ramp.provider.registry import ProviderRegistry
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.session.message import Role
-from ramp.session.store import SessionStore
-from ramp.terminal import TerminalSession
-from ramp.tool.base import ToolContext
-from ramp.tool.registry import ToolRegistry
-
-# --- scripted SSE provider ---------------------------------------------------------
-
-
-def chunk(delta: dict, finish: str | None = None) -> str:
-    payload = {
-        "model": "test",
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-    }
-    return f"data: {json.dumps(payload)}\n\n"
-
-
-def text_turn(text: str) -> bytes:
-    return (
-        chunk({"role": "assistant", "content": ""})
-        + chunk({"content": text})
-        + chunk({}, finish="stop")
-        + "data: [DONE]\n\n"
-    ).encode()
-
-
-def tool_turn(*calls: tuple[str, str, dict]) -> bytes:
-    """Build a turn whose arguments arrive fragmented, as a real server sends them."""
-    body = chunk({"role": "assistant", "content": ""})
-    for index, (call_id, name, arguments) in enumerate(calls):
-        body += chunk(
-            {"tool_calls": [{"index": index, "id": call_id, "type": "function",
-                             "function": {"name": name}}]}
-        )
-        encoded = json.dumps(arguments)
-        midpoint = max(1, len(encoded) // 2)
-        for fragment in (encoded[:midpoint], encoded[midpoint:]):
-            body += chunk(
-                {"tool_calls": [{"index": index, "function": {"arguments": fragment}}]}
-            )
-    body += chunk({}, finish="tool_calls") + "data: [DONE]\n\n"
-    return body.encode()
-
-
-class ScriptedProvider:
-    """Serves a queue of prepared SSE bodies, recording each request."""
-
-    def __init__(self, *bodies: bytes) -> None:
-        self.bodies = list(bodies)
-        self.requests: list[dict] = []
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/models":
-            return httpx.Response(
-                200, json={"data": [{"id": "test", "max_model_len": 100000}]}
-            )
-        if request.url.path == "/tokenize":
-            return httpx.Response(200, json={"count": 100})
-
-        self.requests.append(json.loads(request.content))
-        body = self.bodies.pop(0) if self.bodies else text_turn("done")
-        return httpx.Response(200, content=body)
-
-    @property
-    def turns(self) -> int:
-        return len(self.requests)
-
-    def tools_offered(self, index: int = 0) -> list[str]:
-        tools = self.requests[index].get("tools") or []
-        return [t["function"]["name"] for t in tools]
-
-
-# --- harness -----------------------------------------------------------------------
-
-
-@pytest.fixture
-async def harness(tmp_path: Path, workspace: Path):  # type: ignore[no-untyped-def]
-    store = SessionStore(tmp_path / "s.db")
-    await store.open()
-
-    registry = ToolRegistry()
-    registry.discover()
-
-    permission = PermissionManager(PermissionConfig(mode="auto"))
-    terminal = TerminalSession.create(tmp_path / "proc-logs")
-    tool_context = ToolContext(
-        session_id="s1",
-        workdir=workspace,
-        permission=permission,
-        file_state=FileStateCache(),
-        terminal=terminal,
-    )
-
-    def build(provider: ScriptedProvider, **kwargs: object) -> AgentLoop:
-        client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handler))
-        config = Config(providers=[ProviderConfig(name="test", url="http://test.invalid")])
-        providers = ProviderRegistry(config, tmp_path / "cache")
-        providers._endpoints["test"]._client = client  # serve scripted bytes
-        providers._discovered["test"] = DiscoveryResult(
-            address="http://test.invalid",
-            healthy=True,
-            models=[ModelInfo(id="test", context_window=100000)],
-        )
-        return AgentLoop(
-            store=store,
-            registry=registry,
-            providers=providers,
-            context_builder=ContextBuilder(workdir=workspace),
-            tool_context=tool_context,
-            model_ref="test/test",
-            **kwargs,  # type: ignore[arg-type]
-        )
-
-    yield store, build, workspace
-    await terminal.shutdown()
-    await store.close()
-
-
-async def run_turn(store: SessionStore, loop: AgentLoop, prompt: str) -> list:
-    """Run one turn through a real actor and collect its events."""
-    session = await store.create_session(session_id="s1")
-    collected: list = []
-
-    actor = SessionActor(session.id, loop.run_turn)
-    actor.start()
-
-    async def drain() -> None:
-        async for event in actor.events():
-            collected.append(event)
-            if isinstance(event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)):
-                break
-
-    task = asyncio.create_task(drain())
-    await actor.prompt(prompt)
-    await asyncio.wait_for(task, timeout=30)
-    await actor.stop()
-    return collected
+from tests.scripted import ScriptedProvider, chunk, run_turn, text_turn, tool_turn
 
 
 class TestBasicTurn:

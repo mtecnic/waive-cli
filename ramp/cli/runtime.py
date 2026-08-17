@@ -19,6 +19,7 @@ from ramp.agent.checkpoint import GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, build_summarizer
 from ramp.agent.delegation import Delegator
 from ramp.agent.loop import AgentLoop
+from ramp.agent.suggest import suggest_next
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
@@ -291,6 +292,7 @@ class Runtime:
             output_store=self.output_store,
             skills=self.skills,
             skills_dir=self.paths.skills_dir,
+            web=self.config.web,
             ignore=self.ignore,
             hooks=self.hooks,
             read_only=self.plan_mode if read_only is None else read_only,
@@ -331,6 +333,40 @@ class Runtime:
             max_parallel_tools=self.config.agent.max_parallel_tools,
             doom_threshold=self.config.agent.doom_threshold,
         )
+
+    def suggester(self) -> Callable[[str, str, list[str]], Awaitable[str]]:
+        """Builds the callable that proposes the next prompt.
+
+        Runs on the compaction model when one is set -- this is a throwaway sentence,
+        not reasoning, and there is no reason to spend the main model on it.
+        """
+        model_ref = self.config.model.compaction_model or self.config.model.default
+
+        async def run(task: str, answer: str, files_changed: list[str]) -> str:
+            async def complete(messages: list[dict[str, str]]) -> str:
+                resolved = await self.providers.resolve(model_ref)
+                completion = await resolved.endpoint.complete_nonstreaming(
+                    ChatRequest(
+                        model=resolved.model_id,
+                        messages=list(messages),
+                        temperature=0.3,
+                        # A reasoning model spends its whole budget on `reasoning` and
+                        # never reaches `content`: at 60 tokens Qwen3 returned an empty
+                        # string every time. Turning thinking off gets the same sentence
+                        # in ~15 tokens. The budget is a fallback for endpoints that
+                        # ignore the flag -- enough for a short think plus an answer,
+                        # and if it still comes back empty we simply show nothing.
+                        max_tokens=200,
+                        extra={"chat_template_kwargs": {"enable_thinking": False}},
+                    )
+                )
+                return completion.text
+
+            return await suggest_next(
+                complete, task=task, answer=answer, files_changed=files_changed
+            )
+
+        return run
 
     def _build_compaction(self) -> CompactionEngine:
         """Build the compaction engine with a real summariser.
@@ -394,7 +430,7 @@ class Runtime:
         return SessionReady(
             session_id=session_id,
             model=model_ref or self.config.model.default or "",
-            skills=[s.name for s in self.skills.load()],
+            skill_count=len(self.skills.load()),
             memory_entries=len(
                 [line for line in self.memory.render().splitlines() if line.startswith("-")]
             ),

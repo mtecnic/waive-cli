@@ -84,6 +84,9 @@ need in context. If the user asks you to use subagents, actually call it: saying
 will delegate and then not doing it does not satisfy the request.
 - `skill` to read a procedure from the `<skills>` list before doing the thing it \
 describes, and `skill_write` to record one worth keeping.
+- `web_search` for anything you cannot know from the workspace -- current versions, \
+library documentation, an unfamiliar error -- then `web_fetch` on a result URL to read \
+the page. Do not guess at facts about the world that a search would settle.
 - Call independent tools together in one turn instead of one at a time. Reading three \
 files takes one turn, not three.
 """

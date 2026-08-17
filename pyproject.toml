@@ -98,3 +98,10 @@ strict_equality = true
 [[tool.mypy.overrides]]
 module = ["croniter.*", "shellingham.*"]
 ignore_missing_imports = true
+
+# Optional document parsers. Deliberately not dependencies: three libraries to read a
+# file type most projects do not contain is a bad trade for a lean tool, so
+# ramp/file/documents.py imports them lazily and tells the user how to install one.
+[[tool.mypy.overrides]]
+module = ["docx.*", "openpyxl.*", "pptx.*", "striprtf.*"]
+ignore_missing_imports = true

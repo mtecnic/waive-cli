@@ -25,6 +25,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, summary_message
@@ -50,6 +51,7 @@ from ramp.provider.stream import (
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.session.context import TokenUsage, count_context
+from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
 from ramp.session.store import SessionStore
 from ramp.tool.base import ToolContext, ToolResult
@@ -243,10 +245,24 @@ class AgentLoop:
         cancel: asyncio.Event,
         stats: TurnStats,
     ) -> Completion:
+        # Images are carried through the store as marker lines and become real content
+        # parts here, at the last possible moment. Doing it earlier would put a list in a
+        # TEXT column and a base64 blob in the full-text index.
+        messages, images = attach_images(to_openai_messages(history, system))
+
+        extra: dict[str, Any] = {}
+        if images:
+            # A reasoning model shown a picture spends its entire budget thinking and
+            # returns `content: null` -- the same trap that made the next-prompt
+            # suggestion silently produce nothing. Looking at an image is perception,
+            # not deliberation.
+            extra["chat_template_kwargs"] = {"enable_thinking": False}
+
         request = ChatRequest(
             model=resolved.model_id,
-            messages=to_openai_messages(history, system),
+            messages=messages,
             tools=self.registry.schemas(self.tool_context) or None,
+            extra=extra,
         )
 
         completion = None

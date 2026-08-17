@@ -99,6 +99,14 @@ class TerminalConfig(BaseModel):
     persist_env: bool = True
 
 
+class WebConfig(BaseModel):
+    """Live web access through a Sorted instance (waive.online)."""
+
+    enabled: bool = True
+    url: str = "https://waive.online/sorted"
+    timeout: float = 15.0
+
+
 class SkillConfig(BaseModel):
     # Extra directories to read skills from, beyond the project and profile dirs.
     # Point this at ~/.claude/skills, ~/.openclaw/skills, or any corpus on disk.
@@ -115,6 +123,9 @@ class TuiConfig(BaseModel):
     theme: str = "dark"
     show_tokens: bool = True
     show_reasoning: bool = True
+    # After a turn, ask the model what to suggest typing next. One small extra call per
+    # turn, so it is a switch.
+    suggest_next: bool = True
     # How much room the transcript is given. "auto" follows the terminal height, so a
     # split pane tightens up on its own and going full screen relaxes again.
     density: Literal["compact", "normal", "airy", "auto"] = "auto"
@@ -130,6 +141,7 @@ class Config(BaseModel):
     hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     skills: SkillConfig = Field(default_factory=SkillConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
 
     profile: str = "default"
