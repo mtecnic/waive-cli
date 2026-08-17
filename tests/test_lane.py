@@ -378,3 +378,95 @@ class TestTokensAreOptional:
             runtime.config.tui.show_tokens = False
             app.refresh_status()
             assert "1.2k" not in app.status.last_text
+
+
+class TestQuietWarmth:
+    """A number ticking upward reads as a warning; a sentence reads as company. The
+    failure mode of a friendly interface is one that keeps talking, so the rationing
+    is the part worth testing."""
+
+    def test_nothing_is_said_before_the_wait_is_real(self) -> None:
+        from ramp.tui.lane import CHARM_AFTER, ActivityLane
+
+        lane = ActivityLane()
+        assert lane._charm(CHARM_AFTER - 0.1) == ""
+
+    def test_at_most_two_per_activity(self) -> None:
+        from ramp.tui.lane import CHARM_INTERVAL, MAX_CHARMS, ActivityLane
+
+        lane = ActivityLane()
+        lane._kind = Kind.READ
+        said = []
+        elapsed = 8.0
+        for _ in range(20):
+            charm = lane._charm(elapsed)
+            if charm and charm not in said:
+                said.append(charm)
+            elapsed += CHARM_INTERVAL
+        assert len(said) == MAX_CHARMS
+
+    def test_a_charm_holds_rather_than_flickering_back_to_the_clock(self) -> None:
+        from ramp.tui.lane import ActivityLane
+
+        lane = ActivityLane()
+        lane._kind = Kind.READ
+        first = lane._charm(9.0)
+        assert first
+        assert lane._charm(11.0) == first, "it must not snap back mid-interval"
+
+    def test_compact_density_turns_them_off(self) -> None:
+        from ramp.tui.lane import ActivityLane
+
+        lane = ActivityLane()
+        lane._kind = Kind.READ
+        lane.set_charms(False)
+        assert lane._charm(60.0) == ""
+
+    def test_every_kind_has_something_to_say(self) -> None:
+        from ramp.tui.lane import CHARMS, MAX_CHARMS
+
+        for kind in Kind:
+            assert len(CHARMS[kind]) >= MAX_CHARMS, f"{kind} would index out of range"
+
+
+class TestHonestNumbers:
+    def test_a_fast_call_shows_no_duration(self) -> None:
+        from ramp.tui.widgets import ToolOutput
+
+        block = ToolOutput("read_file", "x", duration_ms=3.0, headline="Read cli.py")
+        assert "ms" not in str(block.title) and "s" not in str(block.title).split("cli.py")[-1]
+
+    def test_a_slow_call_shows_seconds(self) -> None:
+        from ramp.tui.widgets import ToolOutput
+
+        block = ToolOutput("terminal", "x", duration_ms=8200.0, headline="Ran pytest")
+        assert "8.2s" in str(block.title)
+
+    async def test_thinking_no_longer_claims_to_count_tokens(self, runtime: Runtime) -> None:
+        """It counted stream deltas, which is a different number and one nobody could
+        act on."""
+        from ramp.tui.widgets import Thinking
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            thinking = Thinking()
+            await app.mount_widget(thinking)
+            for _ in range(5):
+                thinking.tick(1, "")
+            await pilot.pause()
+            assert "tokens" not in str(thinking.render())
+
+    async def test_the_spinner_advances_without_any_input(self, runtime: Runtime) -> None:
+        """It used to advance once per arriving delta, so it froze during exactly the
+        pauses it exists to cover."""
+        from ramp.tui.widgets import Thinking
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            thinking = Thinking()
+            await app.mount_widget(thinking)
+            before = thinking._frame
+            thinking._advance()
+            assert thinking._frame != before

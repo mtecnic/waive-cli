@@ -40,6 +40,27 @@ SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 # appears once a call has been running long enough that you might wonder.
 SHOW_ELAPSED_AFTER = 2.0
 
+# After this long on one activity, the stopwatch is replaced by a sentence. A number
+# ticking upward reads as a warning; a sentence reads as company. Strictly rationed --
+# the failure mode of a friendly interface is one that keeps talking.
+CHARM_AFTER = 8.0
+CHARM_INTERVAL = 10.0
+MAX_CHARMS = 2
+
+CHARMS: dict[Kind, tuple[str, ...]] = {
+    Kind.READ: ("still reading…", "this one's long…"),
+    Kind.SEARCH: ("casting a wide net…", "still looking…"),
+    Kind.LIST: ("big directory…", "still walking it…"),
+    Kind.EDIT: ("careful with this one…", "still editing…"),
+    Kind.WRITE: ("still writing…", "nearly there…"),
+    Kind.RUN: ("this one takes a while…", "still running…"),
+    Kind.CHECK: ("checking everything…", "still checking…"),
+    Kind.PLAN: ("thinking it through…", "still planning…"),
+    Kind.MEMORY: ("still writing that down…", "one moment…"),
+    Kind.DELEGATE: ("the subagents are working…", "still waiting on them…"),
+    Kind.OTHER: ("still working…", "hang on…"),
+}
+
 
 class ActivityLane(Static):
     """One line, above the prompt, saying what is happening right now."""
@@ -51,6 +72,9 @@ class ActivityLane(Static):
         self._count = 0
         self._started = 0.0
         self._frame = 0
+        self._charms_shown = 0
+        self._last_charm = 0.0
+        self._charms_enabled = True
         self.display = False
 
     def on_mount(self) -> None:
@@ -65,6 +89,8 @@ class ActivityLane(Static):
             self._detail = detail
             self._count = 1
             self._started = time.monotonic()
+            self._charms_shown = 0
+            self._last_charm = 0.0
         else:
             self._count += 1
             self._detail = ""
@@ -81,8 +107,28 @@ class ActivityLane(Static):
         self._kind = None
         self._detail = ""
         self._count = 0
+        self._charms_shown = 0
+        self._last_charm = 0.0
         self.display = False
         self.update("")
+
+    def set_charms(self, enabled: bool) -> None:
+        """Personality is opt-out. Compact density turns it off with everything else."""
+        self._charms_enabled = enabled
+
+    def _charm(self, elapsed: float) -> str:
+        """A sentence instead of a stopwatch, at most twice per activity."""
+        if not self._charms_enabled or self._kind is None:
+            return ""
+        if elapsed < CHARM_AFTER or self._charms_shown >= MAX_CHARMS:
+            return ""
+        if self._last_charm and elapsed - self._last_charm < CHARM_INTERVAL:
+            # Between charms the previous one stays put rather than snapping back to
+            # the timer, which would read as flickering.
+            return CHARMS[self._kind][self._charms_shown - 1]
+        self._last_charm = elapsed
+        self._charms_shown += 1
+        return CHARMS[self._kind][self._charms_shown - 1]
 
     @property
     def active(self) -> bool:
@@ -108,7 +154,13 @@ class ActivityLane(Static):
             body = f"{head}…"
 
         elapsed = time.monotonic() - self._started
-        tail = styled("faint", f"  {elapsed:.0f}s") if elapsed >= SHOW_ELAPSED_AFTER else ""
+        charm = self._charm(elapsed)
+        if charm:
+            tail = styled("faint", f"  {charm}")
+        elif elapsed >= SHOW_ELAPSED_AFTER:
+            tail = styled("faint", f"  {elapsed:.0f}s")
+        else:
+            tail = ""
         self.update(f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}")
 
 
