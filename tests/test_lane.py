@@ -1,0 +1,233 @@
+"""The activity lane, and the promise that folding does not lose anything.
+
+Hiding tool output is only defensible while the detail stays reachable, so most of
+this file is about what remains visible rather than what disappears.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ramp.cli.runtime import Runtime
+from ramp.session import events as ev
+from ramp.tool.base import ToolResult
+from ramp.tui.app import RampApp
+from ramp.tui.lane import ActivityGroup, ActivityLane
+from ramp.tui.presentation import Kind
+from ramp.tui.widgets import ToolOutput
+
+
+@pytest.fixture
+async def runtime(workspace: Path, isolated_home: Path):  # type: ignore[no-untyped-def]
+    rt = await Runtime.create(workdir=workspace, home=isolated_home)
+    yield rt
+    await rt.aclose()
+
+
+def ok(name: str = "read_file", content: str = "x") -> ToolResult:
+    return ToolResult(content=content, metadata={"total_lines": 3, "shown": 3})
+
+
+def groups(app: RampApp) -> list[ActivityGroup]:
+    return [w for w in app.transcript.children if isinstance(w, ActivityGroup)]
+
+
+class TestTheLaneWhileWorking:
+    async def test_a_running_call_shows_in_the_lane_not_the_transcript(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolCallStartEvent("c1", "read_file", {"path": "/tmp/cli.py"}))
+            await pilot.pause()
+
+            assert app.lane.active
+            assert "Reading" in str(app.lane.render())
+            assert "cli.py" in str(app.lane.render())
+            assert groups(app) == [], "nothing enters the transcript until it finishes"
+
+    async def test_the_lane_counts_calls_in_flight_together(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for i in range(3):
+                await app._render(ev.ToolCallStartEvent(f"c{i}", "read_file", {}))
+            await pilot.pause()
+            assert "Reading 3 files" in str(app.lane.render())
+
+    async def test_the_lane_clears_when_the_work_finishes(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolCallStartEvent("c1", "read_file", {}))
+            await app._render(ev.ToolResultEvent("c1", "read_file", ok(), 1.0))
+            await pilot.pause()
+
+            assert not app.lane.active
+            assert app.lane.display is False, "a cleared lane must not hold a row open"
+
+    async def test_the_lane_is_hidden_before_anything_runs(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.query_one(ActivityLane).display is False
+
+
+class TestFolding:
+    async def test_consecutive_same_kind_calls_fold_into_one_line(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for i in range(3):
+                await app._render(ev.ToolResultEvent(f"c{i}", "read_file", ok(), 1.0))
+            await pilot.pause()
+
+            assert len(groups(app)) == 1
+            assert "Read 3 files" in str(groups(app)[0].title)
+
+    async def test_a_different_kind_starts_a_new_line(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolResultEvent("c1", "read_file", ok(), 1.0))
+            await app._render(
+                ev.ToolResultEvent(
+                    "c2", "terminal", ToolResult(content="ok", metadata={"command": "ls"}), 1.0
+                )
+            )
+            await pilot.pause()
+            assert len(groups(app)) == 2
+
+    async def test_a_single_call_keeps_its_detail(self, runtime: Runtime) -> None:
+        """Folding to "Read 1 file" would throw away the one thing worth saying."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolResultEvent("c1", "read_file", ok(), 1.0))
+            await pilot.pause()
+            assert "3 lines" in str(groups(app)[0].title)
+
+    async def test_text_between_two_runs_keeps_them_apart(self, runtime: Runtime) -> None:
+        """A summary line must never swallow work that happened after the text below it."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolResultEvent("c1", "read_file", ok(), 1.0))
+            await app._render(ev.TextDeltaEvent("here is what I found"))
+            await app._render(ev.ToolResultEvent("c2", "read_file", ok(), 1.0))
+            await pilot.pause()
+            assert len(groups(app)) == 2
+
+
+class TestNothingIsLost:
+    async def test_a_failure_never_folds(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.ToolResultEvent(
+                    "c1",
+                    "terminal",
+                    ToolResult(content="boom", is_error=True, metadata={"command": "pytest"}),
+                    1.0,
+                )
+            )
+            await pilot.pause()
+
+            assert groups(app) == []
+            direct = [w for w in app.transcript.children if isinstance(w, ToolOutput)]
+            assert len(direct) == 1
+
+    async def test_a_failing_assertion_is_readable_without_touching_anything(
+        self, runtime: Runtime
+    ) -> None:
+        """The specific proof from the plan: a failed test run shows its assertion."""
+        output = "\n".join(
+            ["FAILED tests/test_cli.py::test_status", "E   AssertionError: assert 'ok' in ''"]
+            + [f"noise {i}" for i in range(40)]
+        )
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.ToolResultEvent(
+                    "c1", "terminal", ToolResult(content=output, is_error=True), 1.0
+                )
+            )
+            await pilot.pause()
+
+            block = next(w for w in app.transcript.children if isinstance(w, ToolOutput))
+            assert not block.collapsed
+            assert "AssertionError" in block.body_text
+
+    async def test_folded_output_is_still_present(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.ToolResultEvent("c1", "read_file", ok(content="the actual content"), 1.0)
+            )
+            await pilot.pause()
+
+            inner = list(app.query(ToolOutput))
+            assert len(inner) == 1
+            assert "the actual content" in inner[0].body_text
+
+    async def test_a_group_starts_collapsed_and_can_be_opened(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolResultEvent("c1", "read_file", ok(), 1.0))
+            await pilot.pause()
+
+            group = groups(app)[0]
+            assert group.collapsed
+            group.collapsed = False
+            await pilot.pause()
+            assert not group.collapsed
+
+    async def test_last_reprints_the_most_recent_run(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.ToolResultEvent("c1", "read_file", ok(content="findings here"), 1.0)
+            )
+            await dispatch(app, "last", "")
+            await pilot.pause()
+
+            reprinted = [w for w in app.transcript.children if isinstance(w, ToolOutput)]
+            assert reprinted and "findings here" in reprinted[-1].body_text
+
+    async def test_last_says_so_when_there_is_nothing(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+        from ramp.tui.widgets import Notice
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "last", "")
+            await pilot.pause()
+
+            text = "\n".join(
+                w.notice_text for w in app.transcript.children if isinstance(w, Notice)
+            )
+            assert "no tool output" in text
+
+
+class TestGroupTitles:
+    def test_a_group_title_escapes_model_derived_text(self, tmp_path: Path) -> None:
+        """Route directories are literally named "[id]"; raw, that opens a markup tag."""
+        group = ActivityGroup(Kind.READ, tmp_path)
+        group.members = [
+            ("read_file", ToolResult(content="x", paths=[str(tmp_path / "[id]" / "p.tsx")]), 1.0)
+        ]
+        group._retitle()
+        assert "\\[id]" in str(group.title)

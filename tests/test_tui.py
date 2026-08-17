@@ -15,9 +15,9 @@ import pytest
 from ramp.cli.runtime import Runtime
 from ramp.session import events as ev
 from ramp.tool.base import ToolResult
-from ramp.tui.app import RampApp, _context_text, _looks_like_diff
+from ramp.tui.app import RampApp, _context_text
 from ramp.tui.input import History
-from ramp.tui.widgets import AssistantMessage, Notice, ToolOutput, UserMessage
+from ramp.tui.widgets import AssistantMessage, Notice, ToolOutput, UserMessage, looks_like_diff
 
 
 @pytest.fixture
@@ -29,6 +29,18 @@ async def runtime(workspace: Path, isolated_home: Path):  # type: ignore[no-unty
 
 def transcript_types(app: RampApp) -> list[str]:
     return [type(w).__name__ for w in app.transcript.children]
+
+
+def only_tool_output(app: RampApp) -> ToolOutput:
+    """The one tool block on screen, wherever it sits.
+
+    A successful call folds into an ActivityGroup rather than mounting directly on the
+    transcript, so a search by widget type is the honest way to ask "is it there" --
+    it holds whether the block is folded or not.
+    """
+    found = list(app.query(ToolOutput))
+    assert len(found) == 1, f"expected one tool block, found {len(found)}"
+    return found[0]
 
 
 class TestMounting:
@@ -116,7 +128,7 @@ class TestRendering:
             await app._render(ev.ToolResultEvent("t", "read_file", ToolResult(content=long_ok), 1.0))
             await pilot.pause()
 
-            output = next(w for w in app.transcript.children if isinstance(w, ToolOutput))
+            output = only_tool_output(app)
             assert output.collapsed
 
     async def test_short_output_is_not_collapsed(self, runtime: Runtime) -> None:
@@ -126,8 +138,7 @@ class TestRendering:
             await app._render(ev.ToolResultEvent("t", "read_file", ToolResult(content="one line"), 1.0))
             await pilot.pause()
 
-            output = next(w for w in app.transcript.children if isinstance(w, ToolOutput))
-            assert not output.collapsed, "collapsing one line saves nothing"
+            assert not only_tool_output(app).collapsed, "collapsing one line saves nothing"
 
     async def test_a_diff_result_is_rendered_as_a_diff(self, runtime: Runtime) -> None:
         diff = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n"
@@ -139,8 +150,8 @@ class TestRendering:
             )
             await pilot.pause()
 
-            output = next(w for w in app.transcript.children if isinstance(w, ToolOutput))
-            assert "+1" in str(output.title) and "-1" in str(output.title)
+            title = str(only_tool_output(app).title)
+            assert "+1" in title and "-1" in title
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -153,7 +164,7 @@ class TestRendering:
         ],
     )
     def test_diff_detection(self, text: str | None, expected: bool) -> None:
-        assert _looks_like_diff(text) is expected
+        assert looks_like_diff(text) is expected
 
     async def test_thinking_indicator_appears_and_clears(self, runtime: Runtime) -> None:
         """A reasoning model emits only reasoning for seconds; without this it looks frozen."""
