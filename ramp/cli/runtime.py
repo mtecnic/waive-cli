@@ -11,15 +11,23 @@ exactly a wiring bug in a file like this.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ramp.agent import worktree
 from ramp.agent.checkpoint import GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, build_summarizer
-from ramp.agent.delegation import Delegator
+from ramp.agent.delegation import (
+    DelegationTask,
+    Delegator,
+    SubagentOutcome,
+    SubagentRunner,
+)
 from ramp.agent.loop import AgentLoop
 from ramp.agent.suggest import suggest_next
+from ramp.agent.worktree import Worktree
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
@@ -86,6 +94,9 @@ class Runtime:
     non_interactive: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
+    # Where a subagent's events go. Set by whichever surface is watching; None means
+    # nobody is, which is the headless and eval case.
+    _event_sink: Callable[[str, object], None] | None = field(default=None, init=False)
 
     # --- construction ---------------------------------------------------------------
 
@@ -194,6 +205,15 @@ class Runtime:
     ) -> None:
         self.escalator.set_handler(handler)  # type: ignore[arg-type]
 
+    def set_event_sink(self, sink: Callable[[str, object], None] | None) -> None:
+        """Watch what subagents are doing.
+
+        Their events are published to their own actors and would otherwise be dropped by
+        the drain loop that only wants the final text. Nothing depends on this being
+        installed -- headless runs and evals leave it unset.
+        """
+        self._event_sink = sink
+
     # --- per-session objects ---------------------------------------------------------
 
     def terminal_for(self, session_id: str) -> TerminalSession:
@@ -203,7 +223,7 @@ class Runtime:
             )
         return self._terminals[session_id]
 
-    def subagent_context_builder(self) -> ContextBuilder:
+    def subagent_context_builder(self, *, write: bool = False) -> ContextBuilder:
         """The prompt assembly for a delegated worker.
 
         A method rather than an inline literal so a test can assert that a subagent
@@ -216,73 +236,152 @@ class Runtime:
             memory=self.memory,
             skills=self.skills,
             subagent=True,
+            subagent_write=write,
             model_ref=self.config.model.default,
         )
 
-    def subagent_runner(self) -> Callable[[str], Awaitable[str]]:
+    def subagent_runner(self) -> SubagentRunner:
         """Builds the callable that runs one subagent turn.
 
-        A subagent gets its own session and a read-only tool set, and crucially no
-        delegator of its own -- that is what enforces depth 1. Its transcript never
-        reaches the parent; only the text it returns does.
+        A subagent gets its own session and, crucially, no delegator of its own -- that
+        is what enforces depth 1. Its transcript never reaches the parent; only the text
+        it returns does.
+
+        A writing subagent additionally gets its own git worktree, so its edits cannot
+        collide with the parent's or with another subagent's. The worktree is removed in
+        a ``finally``: on timeout and on cancellation the runner is inside a cancelled
+        coroutine, and anything skipped there is a directory stranded on disk that makes
+        every later delegation with the same name fail.
         """
 
-        async def run(prompt: str) -> str:
+        async def run(task: DelegationTask) -> SubagentOutcome:
             session = await self.store.create_session(
                 workdir=str(self.workdir),
                 profile=self.config.profile,
                 title="subagent",
             )
-            context = self.tool_context(session.id, read_only=True, delegate=False)
-            loop = AgentLoop(
-                store=self.store,
-                registry=self.registry,
-                providers=self.providers,
-                context_builder=self.subagent_context_builder(),
-                tool_context=context,
-                # Its own escalator, never the user's. A subagent that gets stuck
-                # returns what it has; it must not raise a prompt the user did not
-                # ask for, and two subagents must not race to ask at once.
-                escalator=Escalator(),
-                model_ref=self.config.model.default,
-                # Bounded harder than the parent, but not so hard that exploring a
-                # large codebase always ends on the cap.
-                max_iterations=min(
-                    self.config.agent.max_iterations,
-                    self.config.agent.subagent_max_iterations,
-                ),
-                max_parallel_tools=self.config.agent.max_parallel_tools,
-                doom_threshold=self.config.agent.doom_threshold,
-            )
 
-            collected: list[str] = []
-            actor = SessionActor(session.id, loop.run_turn)
-            actor.start()
+            tree: Worktree | None = None
+            if task.write:
+                tree = await worktree.create(self.workdir, f"sub-{session.id[:8]}")
 
-            async def drain() -> None:
-                async for event in actor.events():
-                    if isinstance(event, TurnComplete):
-                        collected.append(event.text)
-                        return
-                    if isinstance(event, (TurnCancelled, ErrorEvent)):
-                        return
-
-            import asyncio
-
-            task = asyncio.create_task(drain())
-            await actor.prompt(prompt)
-            await task
-            await actor.stop()
-            return collected[0] if collected else "[the subagent returned nothing]"
+            try:
+                outcome = await self._run_subagent(session, task, tree)
+                if tree is None:
+                    return outcome
+                # Landing the work happens here, not after returning: the worktree is
+                # removed in the finally below, so there is no later.
+                return SubagentOutcome(
+                    summary=outcome.summary,
+                    files_changed=await worktree.apply_to(tree, self.workdir),
+                    diff=await worktree.diff(tree),
+                    workdir=str(tree.path),
+                )
+            finally:
+                if tree is not None:
+                    await worktree.remove(tree)
 
         return run
 
+    async def _run_subagent(
+        self, session: Session, task: DelegationTask, tree: Worktree | None
+    ) -> SubagentOutcome:
+        """Drive one subagent conversation to completion.
+
+        Only the conversation: the caller owns the worktree, creates it before this and
+        removes it after, and lands the work in between.
+        """
+        import asyncio
+
+        workdir = tree.path if tree is not None else self.workdir
+        context = self.tool_context(
+            session.id, read_only=tree is None, delegate=False, workdir=workdir
+        )
+        loop = AgentLoop(
+            store=self.store,
+            registry=self.registry,
+            providers=self.providers,
+            context_builder=self.subagent_context_builder(write=tree is not None),
+            tool_context=context,
+            # Its own escalator, never the user's. A subagent that gets stuck
+            # returns what it has; it must not raise a prompt the user did not
+            # ask for, and two subagents must not race to ask at once.
+            escalator=Escalator(),
+            model_ref=self.config.model.default,
+            # Deliberately no checkpointer, even for a writing subagent. Its checkpoints
+            # would be rows in the shared store whose `workdir` is a worktree that is
+            # deleted the moment it finishes -- so `ramp undo` with no arguments would
+            # pick the newest one and try to restore a directory that is gone. The
+            # parent takes a checkpoint before the `delegate` call itself, which undoes
+            # the whole delegation, and that is the granularity a user wants anyway.
+            checkpointer=None,
+            # Long enough to run tests, so it needs compaction like anything else.
+            compaction=self._build_compaction() if tree is not None else None,
+            # Bounded harder than the parent, but not so hard that exploring a
+            # large codebase always ends on the cap.
+            max_iterations=min(
+                self.config.agent.max_iterations,
+                self.config.agent.subagent_max_iterations,
+            ),
+            max_parallel_tools=self.config.agent.max_parallel_tools,
+            doom_threshold=self.config.agent.doom_threshold,
+        )
+
+        collected: list[str] = []
+        actor = SessionActor(session.id, loop.run_turn)
+        actor.start()
+
+        async def drain() -> None:
+            async for event in actor.events():
+                self._forward(session.id, event)
+                if isinstance(event, TurnComplete):
+                    collected.append(event.text)
+                    return
+                if isinstance(event, (TurnCancelled, ErrorEvent)):
+                    return
+
+        drainer = asyncio.create_task(drain())
+        try:
+            await actor.prompt(task.to_prompt())
+            await drainer
+        finally:
+            drainer.cancel()
+            await actor.stop()
+
+        return SubagentOutcome(
+            summary=collected[0] if collected else "[the subagent returned nothing]"
+        )
+
+    def _forward(self, origin: str, event: object) -> None:
+        """Republish a subagent's event on the parent's stream, tagged with its origin.
+
+        Best effort by design. The parent's queue is 64 slots and blocking; a subagent
+        running flat out can produce deltas faster than a TUI consumes them, and the
+        thing that must never happen is a subagent stalling because nobody is watching.
+        """
+        sink = self._event_sink
+        if sink is None:
+            return
+        with contextlib.suppress(Exception):
+            sink(origin, event)
+
     def tool_context(
-        self, session_id: str, *, read_only: bool | None = None, delegate: bool = True
+        self,
+        session_id: str,
+        *,
+        read_only: bool | None = None,
+        delegate: bool = True,
+        workdir: Path | None = None,
     ) -> ToolContext:
+        """Assemble one tool context.
+
+        ``workdir`` is the whole of worktree isolation. Every file tool resolves through
+        it and ``terminal`` spawns with ``cwd=context.workdir``, so pointing it at a
+        subagent's worktree confines that subagent without a single tool changing.
+        """
         return ToolContext(
             session_id=session_id,
-            workdir=self.workdir,
+            workdir=workdir or self.workdir,
             permission=self.permission,
             file_state=FileStateCache(),
             terminal=self.terminal_for(session_id),

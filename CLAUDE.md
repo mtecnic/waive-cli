@@ -74,6 +74,44 @@ Two traps: a parser reading only `delta.content` sees **nothing** during reasoni
 
 **Config precedence**, highest first: env (`RAMP_*`, `__` nests) → CLI args → `.ramp.yaml` → profile → `~/.ramp/config.yaml` → defaults. (Env above CLI is ARCH.md's stated order; `_LAYER_ORDER` in `config/loader.py` is the one place to change it.)
 
+**Images ride as marker lines.** `@shot.png` becomes `[image: /abs/path]` in the stored
+prompt and only becomes an `image_url` content part at the single send site
+(`agent/loop.py`). The database column is TEXT and `messages_fts` indexes it, so a list
+raises and a base64 blob would be full-text indexed. Vision turns also set
+`enable_thinking: False` — a reasoning model shown a picture spends its whole budget
+deliberating and returns `content: null`.
+
+**Delegation isolates with git worktrees, not locks.** A writing subagent gets a real
+worktree seeded from the parent's *working* tree (`add -A` into a temp index — untracked
+files included, ignored ones not), works there, and its diff is applied back with plain
+`git apply`. Since every file tool resolves through `ToolContext.workdir` and `terminal`
+spawns with `cwd=context.workdir`, pointing that at a worktree *is* the isolation — no
+tool changed. The parent is expected to partition the work; two subagents on one file get
+a clean refusal, never a merge. Depth stays 1.
+
+## Delegation
+
+- **The worktree is removed in a `finally`,** including on cancellation and timeout. A
+  stranded one makes every later delegation with the same name fail, and the
+  administrative entry keeps the name reserved even after the directory is deleted.
+- **Everything is measured against `Worktree.seed`,** never HEAD and never `git status`:
+  seeding resets the index, so status calls all of the parent's pre-existing dirt the
+  subagent's work.
+- **Build artefacts never travel back.** The changed-file list is filtered through
+  `IgnoreRules`. Twice in live runs a subagent verified its work by importing a module,
+  the resulting `.pyc` joined the diff, and `git apply` refused the *whole* patch —
+  taking a good one-line edit with it.
+- **`diff-tree` runs with `--binary`,** or a binary file becomes `Binary files … differ`
+  with no payload and the atomic apply fails.
+- **Subagents get no checkpointer.** Their checkpoints would be rows whose `workdir` is a
+  deleted worktree, and `ramp undo` takes the newest row in the store. The parent
+  checkpoints before the `delegate` call, which undoes the delegation as a unit.
+- **`delegate` keeps `mutates = False`** so investigating stays available in plan mode;
+  the tool refuses `write=true` against a read-only context itself.
+- A writing subagent gets `WRITING_SUBAGENT_PROMPT`. The read-only one states outright
+  that it cannot edit files, so handing it the tools produces an agent that has them and
+  believes it does not.
+
 ## Invariants that carry scar tissue
 
 Each of these was a real, shipped bug in the prior attempt at this spec. Do not undo them:
@@ -87,6 +125,12 @@ Each of these was a real, shipped bug in the prior attempt at this spec. Do not 
 7. **The cancel token comes from the actor.** Never construct an `asyncio.Event()` at a call site.
 8. **The AST discovery cache is checked *before* parsing.**
 9. **Textual APIs are verified against the installed version**, never against ARCH.md's snippets.
+10. **A subprocess transport is closed, not just reaped.** Its pipes stay registered with
+    the event loop, so the transport is finalised after `asyncio.run` returns and prints
+    `RuntimeError: Event loop is closed`. Every `ramp run` used to end with one.
+11. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
+    racing on one modal means the user sees the last dialog and answers it for all of
+    them, and "allow for this session" never takes effect for the losers.
 
 ## TUI
 

@@ -23,16 +23,26 @@ class DelegateInput(BaseModel):
         default="",
         description="Background every subagent should have. Keep it short.",
     )
+    write: bool = Field(
+        default=False,
+        description=(
+            "Let the subagents change files. Each works in its own private copy of the "
+            "repository and its changes are applied to yours when it finishes. Give "
+            "each one a separate set of files: two subagents editing the same file "
+            "will not merge, and the second one's work is rejected."
+        ),
+    )
 
 
 class DelegateTool(ToolBase[DelegateInput]):
     name = "delegate"
     description = (
-        "Send investigation work to subagents and get back their findings. Use this "
-        "when answering a question would mean reading many files you do not otherwise "
-        "need in context -- 'where is auth handled?', 'which callers pass a None here?'. "
-        "Subagents can only read and search; they cannot change anything. Ask several "
-        "independent questions at once and they run in parallel."
+        "Send work to subagents and get back their results. Use this when doing it "
+        "yourself would mean reading many files you do not otherwise need in context "
+        "-- 'where is auth handled?', 'which callers pass a None here?'. With "
+        "write=true they can also make changes, each in its own private copy of the "
+        "repository, applied to yours when they finish. Give several independent "
+        "pieces of work at once and they run in parallel."
     )
     toolset = "planning"
     permission_action = None
@@ -56,15 +66,33 @@ class DelegateTool(ToolBase[DelegateInput]):
                 f"at most {MAX_TASKS} subagents at once (got {len(goals)})",
             )
 
+        # `mutates` is False on this tool, because delegating an *investigation* changes
+        # nothing and should stay available in plan mode. Only this argument makes the
+        # call mutating, so the plan-mode check has to happen here rather than in the
+        # registry's blanket one.
+        if args.write and context.read_only:
+            raise ToolError(
+                ToolErrorKind.PERMISSION_DENIED,
+                "plan mode is active, so subagents cannot change files. Delegate the "
+                "investigation instead, and put the changes in your plan.",
+            )
+
         results = await delegator.delegate_all(
-            [DelegationTask(goal=g, context=args.context) for g in goals]
+            [DelegationTask(goal=g, context=args.context, write=args.write) for g in goals]
         )
         failed = [r for r in results if not r.ok]
+        changed = sorted({path for r in results for path in r.files_changed})
 
         return ToolResult(
             content=render(results),
             is_error=len(failed) == len(results),
-            metadata={"subagents": len(results), "failed": len(failed)},
+            paths=changed,
+            metadata={
+                "subagents": len(results),
+                "failed": len(failed),
+                "write": args.write,
+                "files_changed": changed,
+            },
         )
 
 

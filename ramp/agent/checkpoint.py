@@ -47,6 +47,22 @@ class GitCheckpointer:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._is_repo: bool | None = None
+        self._git_dir: Path | None = None
+
+    async def git_dir(self) -> Path:
+        """Where git keeps its administrative files for ``root``.
+
+        Not ``root / ".git"``. Inside a worktree that is a *file* containing
+        ``gitdir: …``, so joining a filename onto it produces a path under a
+        non-directory and every checkpoint fails -- which is how a writing subagent ends
+        up with no undo at all. Cached; it cannot change for a given root.
+        """
+        if self._git_dir is None:
+            result = await self._git("rev-parse", "--absolute-git-dir")
+            if result is None:
+                raise CheckpointError(f"{self.root} has no git directory")
+            self._git_dir = Path(result.strip())
+        return self._git_dir
 
     async def available(self) -> bool:
         """Whether checkpointing can work here. Cached after the first check."""
@@ -66,7 +82,7 @@ class GitCheckpointer:
         if not await self.available():
             return None
 
-        index = self.root / ".git" / "ramp-checkpoint.index"
+        index = (await self.git_dir()) / "ramp-checkpoint.index"
         env = {"GIT_INDEX_FILE": str(index)}
 
         # Seed the temp index from HEAD when there is one, so unchanged tracked files

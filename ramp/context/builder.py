@@ -74,6 +74,10 @@ class ContextBuilder:
     # A delegated worker gets a different prompt entirely, not the main one with
     # sections switched off -- see prompt.build_subagent_prompt.
     subagent: bool = False
+    # And a *writing* one gets a different prompt again. The read-only subagent prompt
+    # states outright that it cannot edit files or run commands, so handing those tools
+    # to an agent holding it produces one that has them and believes it does not.
+    subagent_write: bool = False
     # No one is watching: cron, evals, or a piped `ramp run`. Changes what the prompt
     # says to do when blocked.
     non_interactive: bool = False
@@ -103,7 +107,9 @@ class ContextBuilder:
 
         parts = PromptParts(
             base=(
-                build_subagent_prompt(model_ref=self.model_ref)
+                build_subagent_prompt(
+                    model_ref=self.model_ref, write=self.subagent_write
+                )
                 if self.subagent
                 else build_base_prompt(
                     include_planning=self.include_planning,

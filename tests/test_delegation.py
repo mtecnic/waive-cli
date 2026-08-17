@@ -1,0 +1,635 @@
+"""Subagents that write.
+
+A read-only subagent is a context-economy trick. One that writes is a second agent
+editing the same repository, and everything interesting here is about keeping that from
+being the disaster it sounds like: each gets a private worktree seeded from the parent's
+*working* tree, its changes are applied back only if they apply cleanly, and the worktree
+is removed whatever happens -- including on the paths where nothing returns normally.
+
+The runner is driven through the real `Runtime` where it matters, because the wiring is
+the part that breaks. A subagent handed the parent's workdir by accident type-checks
+perfectly and destroys the user's tree at run time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ramp.agent.delegation import (
+    DelegationResult,
+    DelegationTask,
+    Delegator,
+    SubagentOutcome,
+    render,
+)
+from ramp.agent.worktree import WorktreeError, apply_to, create, remove
+from ramp.cli.runtime import Runtime
+from ramp.config.schema import PermissionConfig
+from ramp.context.prompt import build_subagent_prompt
+from ramp.permission.manager import PermissionManager, PermissionRequest
+from ramp.tui.presentation import kind_of
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+@pytest.fixture
+def repo(workspace: Path) -> Path:
+    git(workspace, "init", "-q", "-b", "main")
+    git(workspace, "config", "user.email", "test@example.invalid")
+    git(workspace, "config", "user.name", "Test")
+    (workspace / "alpha.py").write_text("alpha original\n")
+    (workspace / "beta.py").write_text("beta original\n")
+    git(workspace, "add", "-A")
+    git(workspace, "commit", "-qm", "initial")
+    return workspace
+
+
+@pytest.fixture
+async def runtime(repo: Path, isolated_home: Path):  # type: ignore[no-untyped-def]
+    rt = await Runtime.create(workdir=repo, home=isolated_home)
+    yield rt
+    await rt.aclose()
+
+
+class TestTheTaskPrompt:
+    def test_a_writing_task_is_told_to_carry_it_out(self) -> None:
+        prompt = DelegationTask(goal="add a flag", write=True).to_prompt()
+
+        assert "your own private copy" in prompt
+        assert "Investigate and report back" not in prompt
+
+    def test_a_reading_task_is_still_told_to_investigate(self) -> None:
+        prompt = DelegationTask(goal="where is auth?").to_prompt()
+
+        assert "Investigate and report back" in prompt
+        assert "private copy" not in prompt
+
+
+class TestTheWritingPrompt:
+    def test_it_does_not_claim_the_subagent_cannot_edit(self) -> None:
+        """The read-only prompt says outright "You cannot edit files, run commands".
+        Handing those tools to an agent holding it produces one that has them and
+        believes it does not."""
+        prompt = build_subagent_prompt(write=True)
+
+        assert "cannot edit files" not in prompt
+        assert "edit and run commands freely" in prompt
+
+    def test_the_read_only_prompt_is_unchanged(self) -> None:
+        assert "cannot edit files" in build_subagent_prompt()
+
+    def test_a_writing_subagent_is_told_to_stay_in_its_own_directory(self) -> None:
+        """Absolute paths in the parent's message point at the parent's copy."""
+        prompt = build_subagent_prompt(write=True)
+
+        assert "relative paths" in prompt
+
+    def test_both_keep_the_untrusted_content_rules(self) -> None:
+        for prompt in (build_subagent_prompt(), build_subagent_prompt(write=True)):
+            assert "pass it on" in prompt
+
+
+class TestReporting:
+    def test_a_writing_result_lists_its_files(self) -> None:
+        rendered = render(
+            [
+                DelegationResult(
+                    goal="add a flag",
+                    summary="Added it.",
+                    write=True,
+                    files_changed=["cli.py", "test_cli.py"],
+                )
+            ]
+        )
+
+        assert "cli.py" in rendered
+        assert "test_cli.py" in rendered
+
+    def test_the_diff_is_not_dumped_into_the_context(self) -> None:
+        """A patch is routinely larger than everything else in the turn put together,
+        and the parent can read the files -- they are in its own tree now."""
+        rendered = render(
+            [
+                DelegationResult(
+                    goal="g",
+                    summary="done",
+                    write=True,
+                    files_changed=["a.py"],
+                    diff="--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n",
+                )
+            ]
+        )
+
+        assert "@@" not in rendered
+
+    def test_a_subagent_that_changed_nothing_says_so(self) -> None:
+        rendered = render([DelegationResult(goal="g", summary="nothing to do", write=True)])
+
+        assert "changed no files" in rendered
+
+    def test_a_reading_result_is_unchanged(self) -> None:
+        rendered = render([DelegationResult(goal="where?", summary="in auth.py:12")])
+
+        assert rendered == "### where?\nin auth.py:12"
+
+
+class TestApplyingWorkBack:
+    async def test_changes_land_in_the_parent(self, repo: Path) -> None:
+        wt = await create(repo, "s1")
+        try:
+            (wt.path / "alpha.py").write_text("alpha edited by subagent\n")
+            (wt.path / "gamma.py").write_text("brand new\n")
+
+            changed = await apply_to(wt, repo)
+
+            assert changed == ["alpha.py", "gamma.py"]
+            assert (repo / "alpha.py").read_text() == "alpha edited by subagent\n"
+            assert (repo / "gamma.py").read_text() == "brand new\n"
+        finally:
+            await remove(wt)
+
+    async def test_a_deletion_lands_too(self, repo: Path) -> None:
+        wt = await create(repo, "s1")
+        try:
+            (wt.path / "beta.py").unlink()
+            await apply_to(wt, repo)
+
+            assert not (repo / "beta.py").exists()
+        finally:
+            await remove(wt)
+
+    async def test_two_subagents_on_separate_files_both_land(self, repo: Path) -> None:
+        """The intended shape: the parent partitions the work."""
+        one, two = await create(repo, "s1"), await create(repo, "s2")
+        try:
+            (one.path / "alpha.py").write_text("from one\n")
+            (two.path / "beta.py").write_text("from two\n")
+
+            await apply_to(one, repo)
+            await apply_to(two, repo)
+
+            assert (repo / "alpha.py").read_text() == "from one\n"
+            assert (repo / "beta.py").read_text() == "from two\n"
+        finally:
+            await remove(one)
+            await remove(two)
+
+    async def test_a_collision_is_refused_and_changes_nothing(self, repo: Path) -> None:
+        """When the parent gets partitioning wrong, this is where it finds out. A
+        half-applied patch with conflict markers in it would be far worse than a
+        refusal -- git validates every hunk before writing the first."""
+        one, two = await create(repo, "s1"), await create(repo, "s2")
+        try:
+            (one.path / "alpha.py").write_text("from one\n")
+            (two.path / "alpha.py").write_text("from two\n")
+
+            await apply_to(one, repo)
+            with pytest.raises(WorktreeError, match="none of them were applied"):
+                await apply_to(two, repo)
+
+            assert (repo / "alpha.py").read_text() == "from one\n"
+            assert "<<<<" not in (repo / "alpha.py").read_text()
+        finally:
+            await remove(one)
+            await remove(two)
+
+    async def test_the_parents_staged_changes_survive(self, repo: Path) -> None:
+        """No --index, precisely so that a delegation is invisible to the user's own
+        staging."""
+        (repo / "beta.py").write_text("staged by the user\n")
+        git(repo, "add", "beta.py")
+
+        wt = await create(repo, "s1")
+        try:
+            (wt.path / "alpha.py").write_text("from the subagent\n")
+            await apply_to(wt, repo)
+
+            assert git(repo, "diff", "--cached", "--name-only").strip() == "beta.py"
+        finally:
+            await remove(wt)
+
+    async def test_build_artefacts_do_not_travel_back(self, repo: Path) -> None:
+        """Found live, twice. A subagent verifies its work by importing a module, which
+        leaves __pycache__ behind. The first run's .pyc landed in the parent; the second
+        subagent's patch was then refused for trying to create a file that already
+        existed, taking its perfectly good docstring edit down with it."""
+        wt = await create(repo, "s1")
+        try:
+            (wt.path / "alpha.py").write_text("alpha with a docstring\n")
+            (wt.path / "__pycache__").mkdir()
+            (wt.path / "__pycache__" / "alpha.pyc").write_bytes(bytes(range(256)))
+
+            changed = await apply_to(wt, repo)
+
+            assert changed == ["alpha.py"]
+            assert (repo / "alpha.py").read_text() == "alpha with a docstring\n"
+            assert not (repo / "__pycache__").exists()
+        finally:
+            await remove(wt)
+
+    async def test_two_subagents_both_generating_junk_still_both_land(
+        self, repo: Path
+    ) -> None:
+        """The exact live failure, end to end."""
+        one, two = await create(repo, "s1"), await create(repo, "s2")
+        try:
+            for tree, name in ((one, "alpha"), (two, "beta")):
+                (tree.path / f"{name}.py").write_text(f"{name} documented\n")
+                (tree.path / "__pycache__").mkdir()
+                (tree.path / "__pycache__" / f"{name}.pyc").write_bytes(b"\x00junk")
+
+            assert await apply_to(one, repo) == ["alpha.py"]
+            assert await apply_to(two, repo) == ["beta.py"]
+            assert (repo / "alpha.py").read_text() == "alpha documented\n"
+            assert (repo / "beta.py").read_text() == "beta documented\n"
+        finally:
+            await remove(one)
+            await remove(two)
+
+    async def test_a_real_binary_file_still_comes_across(self, repo: Path) -> None:
+        """--binary on the diff. Without it a binary shows as "Binary files a and b
+        differ" with no payload, and `git apply` refuses the whole patch."""
+        wt = await create(repo, "s1")
+        try:
+            blob = bytes(range(256)) * 4
+            (wt.path / "asset.png").write_bytes(blob)
+
+            assert await apply_to(wt, repo) == ["asset.png"]
+            assert (repo / "asset.png").read_bytes() == blob
+        finally:
+            await remove(wt)
+
+    async def test_doing_nothing_applies_nothing(self, repo: Path) -> None:
+        wt = await create(repo, "s1")
+        try:
+            assert await apply_to(wt, repo) == []
+        finally:
+            await remove(wt)
+
+
+class TestTheRunner:
+    """Driven through the real Runtime, because the failure being guarded against is a
+    wiring one: a subagent given the parent's workdir behaves perfectly right up until
+    it edits the user's files."""
+
+    async def test_a_writing_subagent_gets_its_own_directory(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        seen: dict[str, Path] = {}
+        original = runtime._run_subagent
+
+        async def spy(session, task, tree):  # type: ignore[no-untyped-def]
+            seen["workdir"] = tree.path if tree is not None else runtime.workdir
+            return SubagentOutcome(summary="ok")
+
+        runtime._run_subagent = spy  # type: ignore[method-assign]
+        try:
+            await runtime.subagent_runner()(DelegationTask(goal="g", write=True))
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert seen["workdir"] != repo, "the subagent was handed the parent's tree"
+        assert (repo / "alpha.py").read_text() == "alpha original\n"
+
+    async def test_a_reading_subagent_shares_the_parents_directory(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        """It cannot write, so a worktree would be cost with no benefit -- and it would
+        be looking at a copy rather than at the files it was asked about."""
+        seen: dict[str, object] = {}
+        original = runtime._run_subagent
+
+        async def spy(session, task, tree):  # type: ignore[no-untyped-def]
+            seen["tree"] = tree
+            return SubagentOutcome(summary="ok")
+
+        runtime._run_subagent = spy  # type: ignore[method-assign]
+        try:
+            await runtime.subagent_runner()(DelegationTask(goal="g"))
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert seen["tree"] is None
+
+    async def test_the_worktree_is_gone_when_it_finishes(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        original = runtime._run_subagent
+        captured: dict[str, Path] = {}
+
+        async def spy(session, task, tree):  # type: ignore[no-untyped-def]
+            captured["path"] = tree.path
+            (tree.path / "alpha.py").write_text("edited\n")
+            return SubagentOutcome(summary="ok")
+
+        runtime._run_subagent = spy  # type: ignore[method-assign]
+        try:
+            outcome = await runtime.subagent_runner()(
+                DelegationTask(goal="g", write=True)
+            )
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert outcome.files_changed == ["alpha.py"]
+        assert (repo / "alpha.py").read_text() == "edited\n", "the work did not land"
+        assert not captured["path"].exists(), "the worktree outlived the subagent"
+
+    async def test_a_failing_subagent_strands_no_worktree(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        original = runtime._run_subagent
+
+        async def boom(session, task, tree):  # type: ignore[no-untyped-def]
+            raise RuntimeError("the model fell over")
+
+        runtime._run_subagent = boom  # type: ignore[method-assign]
+        try:
+            with pytest.raises(RuntimeError):
+                await runtime.subagent_runner()(DelegationTask(goal="g", write=True))
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+    async def test_a_cancelled_subagent_strands_no_worktree(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        """A timed-out delegation reaches the runner as a cancellation, and the cleanup
+        runs inside an already-cancelled coroutine. This is the path the plan called out
+        as the one to write first and test hardest."""
+        original = runtime._run_subagent
+        running = asyncio.Event()
+
+        async def hang(session, task, tree):  # type: ignore[no-untyped-def]
+            running.set()
+            await asyncio.sleep(3600)
+            return SubagentOutcome(summary="never")
+
+        runtime._run_subagent = hang  # type: ignore[method-assign]
+        try:
+            task = asyncio.create_task(
+                runtime.subagent_runner()(DelegationTask(goal="g", write=True))
+            )
+            await running.wait()
+            assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
+
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+    async def test_a_timed_out_delegation_reports_the_work_was_discarded(
+        self, runtime: Runtime
+    ) -> None:
+        original = runtime._run_subagent
+
+        async def hang(session, task, tree):  # type: ignore[no-untyped-def]
+            await asyncio.sleep(3600)
+            return SubagentOutcome(summary="never")
+
+        runtime._run_subagent = hang  # type: ignore[method-assign]
+        try:
+            result = await Delegator(runtime.subagent_runner(), timeout=0.3).delegate(
+                DelegationTask(goal="g", write=True)
+            )
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert not result.ok
+        assert "discarded" in result.error
+
+
+class TestPlanMode:
+    async def test_writing_delegation_is_refused_in_plan_mode(
+        self, workspace: Path
+    ) -> None:
+        """`delegate` keeps mutates=False so investigating stays available in plan mode,
+        which means the registry's blanket check never fires and the tool has to make
+        this call itself."""
+        from ramp.tool.base import ToolContext
+        from ramp.tool.registry import ToolRegistry
+
+        async def runner(task: DelegationTask) -> SubagentOutcome:
+            raise AssertionError("a subagent must not have been started")
+
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "delegate",
+            {"goals": ["change the parser"], "write": True},
+            ToolContext(
+                session_id="s1",
+                workdir=workspace,
+                permission=PermissionManager(PermissionConfig(mode="auto")),
+                delegator=Delegator(runner),
+                read_only=True,
+            ),
+        )
+
+        assert result.is_error
+        assert "plan mode" in result.content
+
+    async def test_reading_delegation_still_works_in_plan_mode(
+        self, workspace: Path
+    ) -> None:
+        from ramp.tool.base import ToolContext
+        from ramp.tool.registry import ToolRegistry
+
+        async def runner(task: DelegationTask) -> SubagentOutcome:
+            return SubagentOutcome(summary="found it in auth.py")
+
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "delegate",
+            {"goals": ["where is auth?"]},
+            ToolContext(
+                session_id="s1",
+                workdir=workspace,
+                permission=PermissionManager(PermissionConfig(mode="auto")),
+                delegator=Delegator(runner),
+                read_only=True,
+            ),
+        )
+
+        assert not result.is_error
+        assert "auth.py" in result.content
+
+
+class TestTheSharedPermissionModal:
+    async def test_concurrent_asks_are_serialised(self) -> None:
+        """One instance, one handler, four subagents. Racing, the user sees four
+        overlapping dialogs and answers the last one for all of them."""
+        overlapping = False
+        active = 0
+
+        async def handler(request: PermissionRequest) -> tuple[bool, bool]:
+            nonlocal overlapping, active
+            active += 1
+            overlapping = overlapping or active > 1
+            await asyncio.sleep(0.02)
+            active -= 1
+            return True, False
+
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        await asyncio.gather(
+            *(manager.check("bash", f"cmd-{i}") for i in range(4))
+        )
+
+        assert not overlapping, "two permission prompts were open at once"
+
+    async def test_the_answer_to_one_covers_the_rest(self) -> None:
+        """"Allow for this session" was already meant to work this way; racing callers
+        all got past the scope lookup before the first answer was remembered."""
+        asked = 0
+
+        async def handler(request: PermissionRequest) -> tuple[bool, bool]:
+            nonlocal asked
+            asked += 1
+            await asyncio.sleep(0.02)
+            return True, True
+
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        decisions = await asyncio.gather(
+            *(manager.check("bash", "same-command") for _ in range(4))
+        )
+
+        assert asked == 1, f"the user was asked {asked} times for the same thing"
+        assert all(d.allowed for d in decisions)
+
+    async def test_a_distinct_question_is_still_asked(self) -> None:
+        asked: list[str | None] = []
+
+        async def handler(request: PermissionRequest) -> tuple[bool, bool]:
+            asked.append(request.resource)
+            return True, True
+
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        await asyncio.gather(
+            manager.check("bash", "one"), manager.check("bash", "two")
+        )
+
+        assert sorted(a or "" for a in asked) == ["one", "two"]
+
+
+class TestWatchingSubagentsWork:
+    """A writing delegation can run for minutes behind one lane line reading "working
+    with 3 subagents…". Their events go to their own actors and are dropped by the drain
+    loop that only wants the final text, so without a sink there is no way to tell a
+    subagent running tests from one that has hung."""
+
+    async def test_a_subagents_tool_call_reaches_the_lane(
+        self, runtime: Runtime
+    ) -> None:
+        from ramp.session import events as ev
+        from ramp.tui.app import RampApp
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.lane.start(kind_of("delegate"))
+            runtime._forward("abcd1234ef", ev.ToolCallStartEvent("c1", "read_file", {"path": "parser.py"}))
+            await pilot.pause()
+
+            assert "abcd1234" in app.lane.relay_text
+            assert "parser.py" in app.lane.relay_text
+
+    async def test_the_relay_clears_when_the_subagent_finishes(
+        self, runtime: Runtime
+    ) -> None:
+        from ramp.session import events as ev
+        from ramp.tui.app import RampApp
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.lane.start(kind_of("delegate"))
+            runtime._forward("abcd1234", ev.ToolCallStartEvent("c1", "read_file", {"path": "x.py"}))
+            runtime._forward("abcd1234", ev.TurnComplete("s", "done", 1, 1, 1, 0.1, 1, 10, True))
+            await pilot.pause()
+
+            assert app.lane.relay_text == ""
+
+    async def test_no_sink_installed_is_not_an_error(self, runtime: Runtime) -> None:
+        """Headless runs and evals never install one."""
+        from ramp.session import events as ev
+
+        runtime._forward("abcd", ev.ToolCallStartEvent("c1", "read_file", {}))
+
+    async def test_a_sink_that_raises_does_not_stop_the_subagent(
+        self, runtime: Runtime
+    ) -> None:
+        """The thing that must never happen is a subagent stalling because nobody is
+        watching properly."""
+        from ramp.session import events as ev
+
+        def broken(origin: str, event: object) -> None:
+            raise RuntimeError("the UI fell over")
+
+        runtime.set_event_sink(broken)
+        runtime._forward("abcd", ev.ToolCallStartEvent("c1", "read_file", {}))
+
+
+class TestUndo:
+    """A subagent's worktree is deleted the moment it finishes, so any checkpoint
+    rooted there is a row pointing at a directory that no longer exists -- and
+    `ramp undo` with no arguments takes the newest checkpoint in the store."""
+
+    async def test_a_writing_subagent_leaves_no_checkpoint_of_its_own(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        original = runtime._run_subagent
+
+        async def spy(session, task, tree):  # type: ignore[no-untyped-def]
+            (tree.path / "alpha.py").write_text("edited\n")
+            return SubagentOutcome(summary="ok")
+
+        runtime._run_subagent = spy  # type: ignore[method-assign]
+        try:
+            await runtime.subagent_runner()(DelegationTask(goal="g", write=True))
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        record = await runtime.store.latest_checkpoint()
+        assert record is None or Path(record.workdir or repo).exists(), (
+            "undo would try to restore a worktree that no longer exists"
+        )
+
+    async def test_the_parents_checkpoint_reverts_a_delegation(
+        self, runtime: Runtime, repo: Path
+    ) -> None:
+        """The granularity a user actually wants: undo the delegation, not one edit
+        inside a copy of the repo they never saw."""
+        from ramp.agent.checkpoint import GitCheckpointer
+
+        checkpointer = GitCheckpointer(repo)
+        before = await checkpointer.take("before delegate")
+        assert before is not None
+
+        original = runtime._run_subagent
+
+        async def spy(session, task, tree):  # type: ignore[no-untyped-def]
+            (tree.path / "alpha.py").write_text("the subagent's work\n")
+            return SubagentOutcome(summary="ok")
+
+        runtime._run_subagent = spy  # type: ignore[method-assign]
+        try:
+            await runtime.subagent_runner()(DelegationTask(goal="g", write=True))
+        finally:
+            runtime._run_subagent = original  # type: ignore[method-assign]
+
+        assert (repo / "alpha.py").read_text() == "the subagent's work\n"
+
+        await checkpointer.restore(before)
+        assert (repo / "alpha.py").read_text() == "alpha original\n"

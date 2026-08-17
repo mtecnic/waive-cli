@@ -32,16 +32,25 @@ DEFAULT_TIMEOUT = 600.0
 class DelegationTask:
     goal: str
     context: str = ""
+    write: bool = False
+    """Whether this subagent may change files, in its own worktree."""
 
     def to_prompt(self) -> str:
         parts = [self.goal]
         if self.context:
             parts.append(f"\nBackground you have been given:\n{self.context}")
-        parts.append(
-            "\nInvestigate and report back. You are answering a question for another "
-            "agent, not talking to a person: give the findings, the file paths, and the "
-            "specifics. No preamble, no offer to help further."
-        )
+        if self.write:
+            parts.append(
+                "\nCarry this out in the working directory you have been given -- it is "
+                "your own private copy of the repository, so edit and run whatever you "
+                "need. Report what you changed and what you ran to verify it."
+            )
+        else:
+            parts.append(
+                "\nInvestigate and report back. You are answering a question for another "
+                "agent, not talking to a person: give the findings, the file paths, and "
+                "the specifics. No preamble, no offer to help further."
+            )
         return "\n".join(parts)
 
 
@@ -52,10 +61,33 @@ class DelegationResult:
     ok: bool = True
     error: str = ""
     seconds: float = 0.0
+    write: bool = False
+    files_changed: list[str] = field(default_factory=list)
+    diff: str = ""
+    workdir: str = ""
+    """Where the work landed.
+
+    Kept on the result because a writing subagent's worktree is removed as soon as it
+    finishes: the parent gets the patch and the file list, not a directory it can still
+    go and look at. Printing a path that no longer exists would be worse than useless,
+    so this is for logs and messages, never for the model to open.
+    """
 
 
-# Runs one subagent prompt and returns its final text.
-SubagentRunner = Callable[[str], Awaitable[str]]
+@dataclass(slots=True)
+class SubagentOutcome:
+    """What one subagent run produced."""
+
+    summary: str
+    files_changed: list[str] = field(default_factory=list)
+    diff: str = ""
+    workdir: str = ""
+
+
+# Runs one subagent and reports back. Widened from `(str) -> str` when subagents gained
+# the ability to write: the parent needs to know which files moved, not just what the
+# subagent claims it did.
+SubagentRunner = Callable[[DelegationTask], Awaitable[SubagentOutcome]]
 
 
 @dataclass
@@ -77,14 +109,16 @@ class Delegator:
 
         async with self._semaphore:
             try:
-                summary = await asyncio.wait_for(
-                    self.runner(task.to_prompt()), timeout=self.timeout
-                )
+                outcome = await asyncio.wait_for(self.runner(task), timeout=self.timeout)
             except TimeoutError:
                 return DelegationResult(
                     goal=task.goal,
                     ok=False,
-                    error=f"subagent exceeded {self.timeout:.0f}s",
+                    write=task.write,
+                    error=(
+                        f"subagent exceeded {self.timeout:.0f}s"
+                        + (" and its work was discarded" if task.write else "")
+                    ),
                     seconds=loop.time() - started,
                 )
             except asyncio.CancelledError:
@@ -94,12 +128,19 @@ class Delegator:
                 return DelegationResult(
                     goal=task.goal,
                     ok=False,
+                    write=task.write,
                     error=f"{type(exc).__name__}: {exc}",
                     seconds=loop.time() - started,
                 )
 
         return DelegationResult(
-            goal=task.goal, summary=summary, seconds=loop.time() - started
+            goal=task.goal,
+            summary=outcome.summary,
+            write=task.write,
+            files_changed=outcome.files_changed,
+            diff=outcome.diff,
+            workdir=outcome.workdir,
+            seconds=loop.time() - started,
         )
 
     async def delegate_all(self, tasks: list[DelegationTask]) -> list[DelegationResult]:
@@ -108,14 +149,31 @@ class Delegator:
 
 
 def render(results: list[DelegationResult]) -> str:
-    """Format subagent findings for the parent's context."""
+    """Format subagent findings for the parent's context.
+
+    A writing subagent's changed files are listed but its diff is not: a patch is
+    frequently larger than everything else in the turn put together, and the parent can
+    read the files, which are now in its own tree. The diff stays on the result for the
+    UI to show.
+    """
     if not results:
         return "[no subagents ran]"
 
     blocks = []
     for result in results:
-        if result.ok:
-            blocks.append(f"### {result.goal}\n{result.summary.strip()}")
-        else:
+        if not result.ok:
             blocks.append(f"### {result.goal}\n[failed: {result.error}]")
+            continue
+
+        block = f"### {result.goal}\n{result.summary.strip()}"
+        if result.write:
+            if result.files_changed:
+                listed = "\n".join(f"- {path}" for path in result.files_changed)
+                block += (
+                    f"\n\nIt changed these files, and the changes are now in your "
+                    f"working tree:\n{listed}"
+                )
+            else:
+                block += "\n\n[it changed no files]"
+        blocks.append(block)
     return "\n\n".join(blocks)

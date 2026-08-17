@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from ramp.agent.delegation import DelegationTask, Delegator, render
+from ramp.agent.delegation import (
+    DelegationTask,
+    Delegator,
+    SubagentOutcome,
+    render,
+)
 from ramp.config.migrate import migrate
 from ramp.config.schema import PermissionConfig, ToolConfig
 from ramp.context.prompt import build_base_prompt, model_hint
@@ -320,8 +325,8 @@ class TestHooks:
 
 class TestDelegation:
     async def test_runs_a_subagent_and_returns_its_summary(self) -> None:
-        async def runner(prompt: str) -> str:
-            return f"findings for: {prompt[:20]}"
+        async def runner(task: DelegationTask) -> SubagentOutcome:
+            return SubagentOutcome(summary=f"findings for: {task.to_prompt()[:20]}")
 
         result = await Delegator(runner).delegate(DelegationTask(goal="find the auth code"))
 
@@ -329,9 +334,9 @@ class TestDelegation:
         assert "findings for" in result.summary
 
     async def test_several_run_concurrently_and_keep_order(self) -> None:
-        async def runner(prompt: str) -> str:
+        async def runner(task: DelegationTask) -> SubagentOutcome:
             await asyncio.sleep(0.05)
-            return prompt.split("\n")[0]
+            return SubagentOutcome(summary=task.goal)
 
         tasks = [DelegationTask(goal=f"task {i}") for i in range(5)]
         results = await Delegator(runner, max_concurrent=5).delegate_all(tasks)
@@ -342,13 +347,13 @@ class TestDelegation:
         active = 0
         peak = 0
 
-        async def runner(prompt: str) -> str:
+        async def runner(task: DelegationTask) -> SubagentOutcome:
             nonlocal active, peak
             active += 1
             peak = max(peak, active)
             await asyncio.sleep(0.05)
             active -= 1
-            return "done"
+            return SubagentOutcome(summary="done")
 
         await Delegator(runner, max_concurrent=2).delegate_all(
             [DelegationTask(goal=f"t{i}") for i in range(6)]
@@ -356,7 +361,7 @@ class TestDelegation:
         assert peak <= 2
 
     async def test_a_failing_subagent_is_a_result_not_an_exception(self) -> None:
-        async def runner(prompt: str) -> str:
+        async def runner(task: DelegationTask) -> SubagentOutcome:
             raise RuntimeError("model unreachable")
 
         result = await Delegator(runner).delegate(DelegationTask(goal="x"))
@@ -364,9 +369,9 @@ class TestDelegation:
         assert "unreachable" in result.error
 
     async def test_a_hanging_subagent_times_out(self) -> None:
-        async def runner(prompt: str) -> str:
+        async def runner(task: DelegationTask) -> SubagentOutcome:
             await asyncio.sleep(10)
-            return "never"
+            return SubagentOutcome(summary="never")
 
         result = await Delegator(runner, timeout=0.2).delegate(DelegationTask(goal="x"))
         assert not result.ok

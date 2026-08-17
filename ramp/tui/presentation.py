@@ -222,7 +222,14 @@ def _check(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> st
 def _delegate(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     count, failed = meta.get("subagents", 0), meta.get("failed", 0)
     head = f"{count} {noun(Kind.DELEGATE, count)}"
-    return f"{head} · {failed} failed" if failed else head
+    # A writing delegation is the one tool call in a turn that can change files the user
+    # never saw being edited, so the file count is the thing worth showing.
+    changed = meta.get("files_changed") or []
+    if meta.get("write") and changed:
+        head += f" · {len(changed)} file{'' if len(changed) == 1 else 's'} changed"
+    if failed:
+        head += f" · {failed} failed"
+    return head
 
 
 def _plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:

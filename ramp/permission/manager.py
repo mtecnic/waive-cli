@@ -16,6 +16,7 @@ opt into non-interactive behaviour explicitly.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -114,6 +115,13 @@ class PermissionManager:
         # runs, where there is nobody to answer.
         self.non_interactive = non_interactive
         self._warned_no_handler = False
+        # One prompt at a time. Parallel tool calls have always been able to reach here
+        # together, and writing subagents make it routine: four of them hitting one
+        # modal means four questions racing for one dialog, of which the user sees the
+        # last and answers it for all of them. Serialising also makes "remember this"
+        # work as written -- the second asker now finds the scope entry the first one
+        # created, instead of asking a question that was already answered.
+        self._ask_lock: asyncio.Lock | None = None
 
     def set_handler(self, handler: ConfirmHandler) -> None:
         self._handler = handler
@@ -190,7 +198,23 @@ class PermissionManager:
                 reason=f"{request.action} needs confirmation but no prompt is available",
             )
 
-        allowed, remember = await self._handler(request)
+        # Created lazily: PermissionManager is built at import-adjacent time in some
+        # paths, and asyncio.Lock binds to the running loop.
+        if self._ask_lock is None:
+            self._ask_lock = asyncio.Lock()
+
+        async with self._ask_lock:
+            # Someone may have answered this exact question while we queued.
+            remembered = self.scope.lookup(request.action, request.resource)
+            if remembered is not None:
+                return PermissionDecision(
+                    allowed=remembered,
+                    policy="ask",
+                    reason=None if remembered else "denied earlier in this session",
+                    remembered=True,
+                )
+            allowed, remember = await self._handler(request)
+
         if remember:
             self.scope.remember(request.action, request.resource, allowed)
 
