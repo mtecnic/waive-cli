@@ -58,7 +58,10 @@ class SearchFilesTool(ToolBase[SearchInput]):
 
         if args.target == "files":
             outcome = await search_files(args.pattern, root, limit=args.limit)
-            return ToolResult(content=render(outcome, OutputMode.FILES))
+            return ToolResult(
+                content=render(outcome, OutputMode.FILES),
+                metadata={"total_found": outcome.total_found, "pattern": args.pattern},
+            )
 
         try:
             mode = OutputMode(args.output_mode)
@@ -78,7 +81,8 @@ class SearchFilesTool(ToolBase[SearchInput]):
             case_insensitive=args.case_insensitive,
         )
         return ToolResult(
-            content=render(outcome, mode), metadata={"total_found": outcome.total_found}
+            content=render(outcome, mode),
+            metadata={"total_found": outcome.total_found, "pattern": args.pattern},
         )
 
 

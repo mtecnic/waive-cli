@@ -41,6 +41,7 @@ from ramp.session.actor import SessionActor
 from ramp.tui import modes
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.input import PromptInput
+from ramp.tui.presentation import title_for
 from ramp.tui.theme import resolve, styled
 from ramp.tui.widgets import AssistantMessage, Notice, Thinking, ToolOutput, UserMessage
 
@@ -664,6 +665,7 @@ class RampApp(App[None]):
                         is_error=result.is_error,
                         duration_ms=duration,
                         diff=result.display if _looks_like_diff(result.display) else None,
+                        headline=title_for(name, result, self.runtime.workdir),
                     )
                 )
 

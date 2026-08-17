@@ -81,6 +81,7 @@ class ToolOutput(Collapsible):
         is_error: bool = False,
         duration_ms: float = 0.0,
         diff: str | None = None,
+        headline: str = "",
     ) -> None:
         self.content = content
         self.body_text = _body_text(content, diff)
@@ -95,9 +96,13 @@ class ToolOutput(Collapsible):
         # spends the one colour that should mean "this mattered". Only failure is
         # marked, and only failure is coloured.
         mark = f"{styled('error', '✗')} " if is_error else ""
-        summary = _summary(content, diff)
+        # `headline` comes from the presentation registry -- "Read cli.py · 240 lines"
+        # rather than "read_file" plus the first line of a string written for the
+        # model. Callers outside the event stream (a /diff preview, a process log)
+        # pass their own name and get the old shape.
+        summary = headline or f"{safe(name)}  {_summary(content, diff)}"
         timing = styled("faint", f"  {duration_ms:.0f}ms") if duration_ms else ""
-        title = f"{mark}{styled('muted', safe(name))}  {summary}{timing}"
+        title = f"{mark}{styled('muted', summary)}{timing}"
 
         classes = "tool-output error" if is_error else "tool-output quiet"
         super().__init__(

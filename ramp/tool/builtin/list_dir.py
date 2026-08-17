@@ -73,7 +73,17 @@ class ListDirTool(ToolBase[ListDirInput]):
             if hidden:
                 body += f"\n\n[{hidden} hidden entr{'y' if hidden == 1 else 'ies'}; set all=true to show]"
 
-        return ToolResult(content=body, paths=[str(directory)])
+        # The counts exist here as locals; without them the UI has to parse a
+        # model-facing string to say "12 files, 3 directories".
+        return ToolResult(
+            content=body,
+            paths=[str(directory)],
+            metadata={
+                "entries": len(rows),
+                "directories": sum(1 for row in rows if row.endswith("/")),
+                "hidden": hidden,
+            },
+        )
 
 
 def _size(path: Path) -> str:
