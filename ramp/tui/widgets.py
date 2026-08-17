@@ -180,6 +180,71 @@ class Notice(Static):
         self.notice_text = text
 
 
+class TodoPanel(Static):
+    """The task list, pinned rather than reprinted.
+
+    Before this, every todo update mounted a fresh block, so a five-step plan left
+    five stale copies of itself in the transcript and the current one was whichever
+    happened to be furthest down. The list is a piece of *state*, not an event, and
+    state belongs in a fixed place that updates.
+
+    It reads TodoList.items -- the structured source of truth the UI had never touched
+    -- rather than the rendered string the model sees.
+    """
+
+    # Enough to see where you are without the panel eating the screen. The in-progress
+    # item is always among them.
+    VISIBLE = 6
+
+    def __init__(self) -> None:
+        super().__init__("", id="todos")
+        self.items: list[tuple[str, str]] = []
+        # Textual's Static does not hand its content back, and both the tests and any
+        # future transcript search need to read what was displayed.
+        self.panel_text = ""
+        self.display = False
+
+    def show(self, items: list[tuple[str, str]]) -> None:
+        self.items = items
+        if not items:
+            self.display = False
+            self.panel_text = ""
+            self.update("")
+            return
+
+        done = sum(1 for _, state in items if state == "completed")
+        header = styled("faint", f"Tasks {done}/{len(items)}")
+
+        rows = [header]
+        for text, state in self._window(items):
+            if state == "in_progress":
+                # The only coloured row. Everything else is settled or not started,
+                # and neither is where your attention should go.
+                rows.append(f"{styled('warning', '▸')} {styled('text', safe(text))}")
+            elif state == "completed":
+                rows.append(f"{styled('faint', '✓')} {styled('faint', safe(text))}")
+            else:
+                rows.append(f"{styled('faint', '·')} {styled('muted', safe(text))}")
+
+        hidden = len(items) - len(self._window(items))
+        if hidden:
+            rows.append(styled("faint", f"  +{hidden} more"))
+
+        self.display = True
+        self.panel_text = "\n".join(rows)
+        self.update(self.panel_text)
+
+    def _window(self, items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The slice to show, always containing whatever is in progress."""
+        if len(items) <= self.VISIBLE:
+            return items
+        current = next(
+            (i for i, (_, state) in enumerate(items) if state == "in_progress"), 0
+        )
+        start = max(0, min(current - 1, len(items) - self.VISIBLE))
+        return items[start : start + self.VISIBLE]
+
+
 class Thinking(Static):
     """Shown while the model reasons before producing anything visible.
 

@@ -231,3 +231,65 @@ class TestGroupTitles:
         ]
         group._retitle()
         assert "\\[id]" in str(group.title)
+
+
+class TestTodoPanel:
+    """Every todo update used to mount a new block, so a five-step plan left five
+    stale copies of itself and the live one was whichever sorted furthest down."""
+
+    async def test_five_updates_produce_one_panel(self, runtime: Runtime) -> None:
+        from ramp.tool.builtin.todo import TodoState
+        from ramp.tui.widgets import TodoPanel
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.loop = _loop_with_todos(runtime, [])
+            for done in range(5):
+                app.loop.tool_context.todos.items = [
+                    (f"step {i}", TodoState.COMPLETED if i <= done else TodoState.PENDING)
+                    for i in range(5)
+                ]
+                await app._render(
+                    ev.ToolResultEvent("t", "todo", ToolResult(content="…"), 1.0)
+                )
+            await pilot.pause()
+
+            assert len(list(app.query(TodoPanel))) == 1
+            assert groups(app) == [], "the list is state, not a transcript event"
+            assert "Tasks 5/5" in app.todos.panel_text
+
+    async def test_the_current_task_is_the_only_coloured_row(self, runtime: Runtime) -> None:
+        from ramp.tui.widgets import TodoPanel
+
+        panel = TodoPanel()
+        panel.show([("done", "completed"), ("doing", "in_progress"), ("later", "pending")])
+        text = panel.panel_text
+        assert "$ramp-warning" in text
+        assert text.count("$ramp-warning") == 1
+
+    async def test_a_long_list_still_shows_what_is_in_progress(self) -> None:
+        from ramp.tui.widgets import TodoPanel
+
+        panel = TodoPanel()
+        items = [(f"step {i}", "completed") for i in range(10)]
+        items[9] = ("the current one", "in_progress")
+        panel.show(items)
+        assert "the current one" in panel.panel_text
+        assert "+" in panel.panel_text, "the rest must be accounted for, not dropped"
+
+    async def test_an_empty_list_takes_no_room(self) -> None:
+        from ramp.tui.widgets import TodoPanel
+
+        panel = TodoPanel()
+        panel.show([])
+        assert panel.display is False
+
+
+def _loop_with_todos(runtime: Runtime, items: list[tuple[str, str]]):  # type: ignore[no-untyped-def]
+    """A stand-in loop carrying a live ToolContext, which is where todos really live."""
+    from types import SimpleNamespace
+
+    context = runtime.tool_context("test")
+    context.todos.items = list(items)  # type: ignore[arg-type]
+    return SimpleNamespace(tool_context=context)
