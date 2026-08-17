@@ -374,6 +374,11 @@ class RampApp(App[None]):
         self.session_id = session.id
         self.apply_density()
         self.refresh_status()
+        # The elapsed time was only recomputed when some event happened to refresh the
+        # bar, so during a long wait -- a shell command, an unanswered permission
+        # prompt -- it froze at whatever it last happened to say. A live run showed
+        # "working · 11s" beside a lane counting 68s.
+        self.set_interval(1.0, self._tick_status)
 
         # Where you are and what mode you are in, said once. This used to live in a
         # permanent Header band plus a green "ready" line -- green being reserved for
@@ -604,6 +609,10 @@ class RampApp(App[None]):
         """
         live = self.loop.tool_context.todos if self.loop else None
         self.todos.show([(text, str(state)) for text, state in live.items] if live else [])
+
+    def _tick_status(self) -> None:
+        if self._busy:
+            self.refresh_status()
 
     def refresh_status(self) -> None:
         spec = modes.spec_for(self.mode)
