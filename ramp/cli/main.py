@@ -707,9 +707,9 @@ async def _memory_write(action: str, scope: str, text: str) -> None:
 
 @app.command()
 def skills(
-    task: Annotated[str | None, typer.Argument(help="Show which skills a task matches")] = None,
+    task: Annotated[str | None, typer.Argument(help="Filter skills by name or description")] = None,
 ) -> None:
-    """List available skills, or check which ones a task would load."""
+    """List available skills, optionally filtered."""
     _run(_skills(task))
 
 
@@ -722,22 +722,22 @@ async def _skills(task: str | None) -> None:
             console.print(f"[dim]add markdown files to {runtime.paths.skills_dir}[/]")
             return
 
+        found = runtime.skills.matching(task or "")
         if task:
-            selected = {s.name for s in runtime.skills.select(task)}
-            console.print(f"[dim]for: {task}[/]\n")
-        else:
-            selected = set()
+            console.print(f"[dim]matching: {task}[/]\n")
 
         table = Table(show_header=True, header_style="bold", box=None)
         table.add_column("skill")
-        table.add_column("triggers")
         table.add_column("description")
-        for skill in loaded:
-            name = f"[green]{skill.name} ←[/]" if skill.name in selected else skill.name
-            table.add_row(name, ", ".join(skill.triggers[:4]), skill.description[:50])
+        table.add_column("source")
+        for skill in found:
+            where = skill.path.parent.name if skill.path else ""
+            table.add_row(skill.name, skill.description[:60], where)
         console.print(table)
-        if task and not selected:
-            console.print("\n[dim]no skill matched this task[/]")
+        if not found:
+            console.print(f"[dim]no skill matching {task!r}[/]")
+        else:
+            console.print(f"\n[dim]{len(found)} of {len(loaded)} skills[/]")
     finally:
         await runtime.aclose()
 

@@ -175,6 +175,18 @@ class TestSummaries:
         result = ToolResult(content="p1  running  npm run dev")
         assert describe("process", result, tmp_path).startswith("Ran p1")
 
+    def test_skill(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"skill": "debugging", "lines": 120})
+        assert describe("skill", result, tmp_path) == "Read skill debugging · 120 lines"
+
+    def test_skill_listing(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"matched": 4})
+        assert describe("skill", result, tmp_path) == "Read 4 skills listed"
+
+    def test_skill_write(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"skill": "new-thing", "created": True})
+        assert describe("skill_write", result, tmp_path) == "Wrote skill new-thing"
+
     def test_session_search(self, tmp_path: Path) -> None:
         result = ToolResult(content="…", metadata={"total_found": 2, "pattern": "auth"})
         assert describe("session_search", result, tmp_path) == "Searched 'auth' · 2 matches"

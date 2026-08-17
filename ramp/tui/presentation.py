@@ -47,6 +47,7 @@ class Kind(StrEnum):
     CHECK = "check"
     PLAN = "plan"
     MEMORY = "memory"
+    SKILL = "skill"
     DELEGATE = "delegate"
     OTHER = "other"
 
@@ -63,6 +64,7 @@ _VERBS: dict[Kind, tuple[str, str]] = {
     Kind.CHECK: ("Checking", "Checked"),
     Kind.PLAN: ("Planning", "Planned"),
     Kind.MEMORY: ("Remembering", "Remembered"),
+    Kind.SKILL: ("Reading", "Read"),
     Kind.DELEGATE: ("Delegating", "Delegated"),
     Kind.OTHER: ("Working", "Did"),
 }
@@ -77,6 +79,7 @@ _NOUNS: dict[Kind, tuple[str, str]] = {
     Kind.CHECK: ("check", "checks"),
     Kind.PLAN: ("plan", "plans"),
     Kind.MEMORY: ("note", "notes"),
+    Kind.SKILL: ("skill", "skills"),
     Kind.DELEGATE: ("subagent", "subagents"),
     Kind.OTHER: ("step", "steps"),
 }
@@ -241,6 +244,20 @@ def _failure_reason(result: ToolResult) -> str:
     return first if len(first) <= 70 else first[:70] + "…"
 
 
+def _skill(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    name = meta.get("skill")
+    if name:
+        lines = meta.get("lines")
+        written = "wrote" if meta.get("created") else None
+        if written:
+            return f"skill {name}"
+        return f"skill {name} · {lines} lines" if lines else f"skill {name}"
+    matched = meta.get("matched")
+    if matched is not None:
+        return f"{matched} skill{'' if matched == 1 else 's'} listed"
+    return ""
+
+
 def _bare(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     """Fall back to the first line of content, for tools with nothing structured."""
     first = result.content.strip().split("\n", 1)[0]
@@ -259,6 +276,8 @@ PRESENTATIONS: dict[str, Presentation] = {
     "diagnostics": Presentation(Kind.CHECK, _check),
     "todo": Presentation(Kind.PLAN, _plan),
     "memory": Presentation(Kind.MEMORY, _bare),
+    "skill": Presentation(Kind.SKILL, _skill),
+    "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
 }
 

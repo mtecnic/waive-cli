@@ -77,6 +77,7 @@ class ContextBuilder:
     # No one is watching: cron, evals, or a piped `ramp run`. Changes what the prompt
     # says to do when blocked.
     non_interactive: bool = False
+    skill_index_budget: int = 4000
 
     _frozen: str | None = field(default=None, init=False, repr=False)
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
@@ -92,9 +93,11 @@ class ContextBuilder:
     async def build(self, first_task: str = "") -> str:
         """Return the system prompt, building it on first call and reusing it after.
 
-        ``first_task`` is only consulted the first time, to pick skills. Later calls
-        ignore it entirely -- that is what keeps the prompt byte-stable.
+        ``first_task`` is accepted for call-site compatibility and deliberately unused:
+        nothing in the prompt depends on the turn any more. It used to pick skills, which
+        meant the frozen prompt varied with whatever the user typed first.
         """
+        del first_task
         if self._frozen is not None:
             return self._frozen
 
@@ -122,11 +125,13 @@ class ContextBuilder:
         if self.memory is not None:
             parts.memory = self.memory.render()
 
-        if self.skills is not None and first_task:
-            selected = self.skills.select(first_task)
-            if selected:
-                parts.skills = "\n\n".join(s.render() for s in selected)
-                log.info("loaded skills: %s", ", ".join(s.name for s in selected))
+        if self.skills is not None:
+            # An index of what exists, not the bodies. The model pulls a body with the
+            # `skill` tool when one matches, which is what lets a skill become relevant
+            # at turn five instead of only at turn one.
+            parts.skills = self.skills.index(self.skill_index_budget)
+            if parts.skills:
+                log.info("skill index: %d chars", len(parts.skills))
 
         self._parts = parts
         self._frozen = parts.render()

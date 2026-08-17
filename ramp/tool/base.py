@@ -92,6 +92,10 @@ class ToolContext:
     memory: Any = None
     session_store: Any = None
     output_store: Any = None
+    # The SkillManager, and the one directory skills may be written to. Writes go to the
+    # profile, never the packaged set -- an upgrade would overwrite those.
+    skills: Any = None
+    skills_dir: Any = None
     ignore: Any = None
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.

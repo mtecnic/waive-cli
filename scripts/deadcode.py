@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "ramp"
+SKILLS_DIR = PACKAGE / "skills"
 
 # Names that are referenced by protocol rather than by direct call.
 EXEMPT_PREFIXES = ("_", "test_")
@@ -100,6 +101,10 @@ def main() -> int:
     internal_only: list[str] = []
 
     for path in sorted(PACKAGE.rglob("*.py")):
+        # Skills ship scripts from other projects. An unused helper in one of those is
+        # upstream's business, not evidence of speculative code here.
+        if SKILLS_DIR in path.parents:
+            continue
         if path.name == "__init__.py":
             continue
         for name, lineno in defined_symbols(path):

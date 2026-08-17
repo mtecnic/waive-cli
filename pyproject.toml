@@ -56,6 +56,10 @@ markers = [
 ]
 
 [tool.ruff]
+# Skills are vendored data, not ramp's source. Their bundled scripts came from other
+# projects under their own licences; reformatting them to our house style would make
+# them diverge from upstream for no benefit, and their style is not our problem.
+extend-exclude = ["ramp/skills"]
 line-length = 100
 target-version = "py311"
 
@@ -81,6 +85,7 @@ ignore = [
 "tests/*" = ["ASYNC220", "ASYNC221"]
 
 [tool.mypy]
+exclude = ["ramp/skills/"]
 python_version = "3.12"
 warn_unused_configs = true
 warn_redundant_casts = true
