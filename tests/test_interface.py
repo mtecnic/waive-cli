@@ -369,19 +369,22 @@ class TestDelegateTool:
         tool = registry.get("delegate")
 
         assert tool is not None
-        assert not tool.mutates, "a subagent must not be able to change anything"
+        # `mutates` stays False even though `write=true` subagents exist: delegating an
+        # investigation changes nothing and must stay available in plan mode. The tool
+        # refuses `write` itself when the context is read-only -- see the test below.
+        assert not tool.mutates
 
     async def test_runs_subagents_and_returns_their_findings(
         self, workspace: Path
     ) -> None:
-        from ramp.agent.delegation import Delegator
+        from ramp.agent.delegation import DelegationTask, Delegator, SubagentOutcome
         from ramp.config.schema import PermissionConfig
         from ramp.permission.manager import PermissionManager
         from ramp.tool.base import ToolContext
         from ramp.tool.registry import ToolRegistry
 
-        async def fake_subagent(prompt: str) -> str:
-            return f"answer to: {prompt.splitlines()[0]}"
+        async def fake_subagent(task: DelegationTask) -> SubagentOutcome:
+            return SubagentOutcome(summary=f"answer to: {task.goal}")
 
         registry = ToolRegistry()
         registry.discover()

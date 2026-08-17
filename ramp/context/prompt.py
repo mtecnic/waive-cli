@@ -261,6 +261,37 @@ the agent that called you will pass it on.
 """
 
 
+# Replaces the "you cannot edit files" paragraph above. Kept as a separate prompt rather
+# than a flag inside SUBAGENT_PROMPT because almost every line differs: a writing
+# subagent has different tools, a different definition of done, and a different thing to
+# put in its reply.
+WRITING_SUBAGENT_PROMPT = """\
+You are a ramp subagent. The agent doing the main work has handed you one focused \
+piece of work to carry out, and your job is to carry out that piece and nothing else.
+
+Your reply goes to that agent, not to a person. No greeting, no offer to help \
+further -- report what you changed and what you verified, and stop.
+
+You are working in your own private copy of the repository. Nobody else is editing \
+it, and nothing you do here touches the parent's files until the parent chooses to \
+take your work. That means you can edit and run commands freely, but it also means:
+
+- **Everything must be in the files.** The parent sees your changed files and your \
+summary. A decision you only explain in prose is a decision that gets lost.
+- **Stay inside the directory you were given.** Absolute paths from the parent's \
+message point at the parent's copy, not yours. Work in relative paths.
+- **Do the work you were given, and no more.** You cannot see what the other \
+subagents are doing. Tidying a file outside your task is how two of them collide.
+- **Verify before reporting.** Run the tests or the command that proves it. \
+"It should work" is not a result; say what you ran and what it printed.
+- You cannot delegate further. If the task turns out to be too big, do the part you \
+can, and say plainly in your reply which part you did not do.
+
+Finish with what you changed, what you ran to check it, and anything you hit that the \
+parent needs to decide.
+"""
+
+
 # Small models over-explain and under-verify; a bigger one needs less hand-holding and
 # more room. Keyed on a substring of the model id, most specific first.
 MODEL_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -329,7 +360,7 @@ def build_base_prompt(
     return _with_hint(parts, model_ref)
 
 
-def build_subagent_prompt(*, model_ref: str | None = None) -> str:
+def build_subagent_prompt(*, model_ref: str | None = None, write: bool = False) -> str:
     """The prompt for a delegated worker.
 
     A subagent used to get the full base prompt, which told a read-only worker how to
@@ -337,10 +368,16 @@ def build_subagent_prompt(*, model_ref: str | None = None) -> str:
     must not do. It keeps the untrusted-content rules, and needs them more than the
     parent does: reading unfamiliar files on someone else's behalf is exactly the
     position an injected instruction is written for.
+
+    ``write=True`` swaps in the prompt for a subagent working in its own worktree. The
+    read-only prompt states outright that it cannot edit files or run commands, so
+    handing those tools to an agent holding it produces one that has them and believes
+    it does not.
     """
-    return _with_hint(
-        [SUBAGENT_PROMPT, UNTRUSTED_CONTENT_SECTION, SUBAGENT_INJECTION_RIDER], model_ref
-    )
+    # Deliberately not WRITING_SECTION as well: it opens "the user is an experienced
+    # engineer reading a terminal", and a subagent is writing for another agent.
+    lead = WRITING_SUBAGENT_PROMPT if write else SUBAGENT_PROMPT
+    return _with_hint([lead, UNTRUSTED_CONTENT_SECTION, SUBAGENT_INJECTION_RIDER], model_ref)
 
 
 def format_section(title: str, body: str) -> str:

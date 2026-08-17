@@ -77,6 +77,7 @@ class ActivityLane(Static):
         self._charms_shown = 0
         self._last_charm = 0.0
         self._charms_enabled = True
+        self._relay = ""
         self.display = False
 
     def on_mount(self) -> None:
@@ -93,6 +94,7 @@ class ActivityLane(Static):
             self._started = time.monotonic()
             self._charms_shown = 0
             self._last_charm = 0.0
+            self._relay = ""
         else:
             self._count += 1
             self._detail = ""
@@ -111,8 +113,20 @@ class ActivityLane(Static):
         self._count = 0
         self._charms_shown = 0
         self._last_charm = 0.0
+        self._relay = ""
         self.display = False
         self.update("")
+
+    def relay(self, text: str) -> None:
+        """What a subagent is doing right now, shown beneath the lane.
+
+        Only while something is running. Without this a writing delegation is a single
+        line reading "working with 3 subagents…" for minutes at a time, and there is no
+        way to tell a subagent running tests from one that has hung.
+        """
+        self._relay = text
+        if self._kind is not None:
+            self._repaint()
 
     def set_charms(self, enabled: bool) -> None:
         """Personality is opt-out. Compact density turns it off with everything else."""
@@ -163,7 +177,15 @@ class ActivityLane(Static):
             tail = styled("faint", f"  {elapsed:.0f}s")
         else:
             tail = ""
-        self.update(f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}")
+        line = f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}"
+        if self._relay:
+            line += "\n" + styled("faint", f"   {safe(self._relay)}")
+        self.update(line)
+
+    @property
+    def relay_text(self) -> str:
+        """Textual 8.x Static does not hand its content back; tests read this."""
+        return self._relay
 
 
 class ActivityGroup(Collapsible):

@@ -163,6 +163,28 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"subagents": 3, "failed": 1})
         assert "1 failed" in describe("delegate", result, tmp_path)
 
+    def test_delegate_reports_files_a_writing_subagent_changed(
+        self, tmp_path: Path
+    ) -> None:
+        """The one tool call in a turn that can change files the user never saw being
+        edited."""
+        result = ToolResult(
+            content="…",
+            metadata={
+                "subagents": 2,
+                "failed": 0,
+                "write": True,
+                "files_changed": ["a.py", "b.py"],
+            },
+        )
+        assert describe("delegate", result, tmp_path) == (
+            "Delegated 2 subagents · 2 files changed"
+        )
+
+    def test_a_reading_delegation_does_not_mention_files(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"subagents": 1, "failed": 0})
+        assert "changed" not in describe("delegate", result, tmp_path)
+
     def test_todo(self, tmp_path: Path) -> None:
         result = ToolResult(content="…", metadata={"done": 2, "total": 5})
         assert describe("todo", result, tmp_path) == "Planned 2 of 5 done"

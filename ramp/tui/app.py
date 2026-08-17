@@ -46,7 +46,7 @@ from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog
 from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
-from ramp.tui.presentation import kind_of, title_for
+from ramp.tui.presentation import kind_of, title_for, verb
 from ramp.tui.theme import RAMP_THEME, mark, pill, resolve, styled
 from ramp.tui.widgets import (
     AssistantMessage,
@@ -420,6 +420,7 @@ class RampApp(App[None]):
 
         self.runtime.set_confirm_handler(self._confirm)
         self.runtime.set_escalation_handler(self._escalate)
+        self.runtime.set_event_sink(self._relay_subagent)
 
         session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
         self.actor = actor
@@ -442,6 +443,21 @@ class RampApp(App[None]):
         # would put an empty box on screen for the length of a session handshake.
         self.prompt.focus()
         self.consume_events()
+
+    def _relay_subagent(self, origin: str, event: object) -> None:
+        """Narrate a subagent's work under the lane.
+
+        Called from the subagent's own drain loop, so it must not await, must not raise,
+        and must not mount anything: a delegation with three subagents would otherwise
+        interleave three transcripts into one column. Only the newest line survives --
+        this is a progress indicator, not a record.
+        """
+        if isinstance(event, ev.ToolCallStartEvent):
+            detail = _running_detail(event.arguments)
+            doing = verb(kind_of(event.name), running=True)
+            self.lane.relay(f"{origin[:8]} · {doing} {detail}".rstrip())
+        elif isinstance(event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)):
+            self.lane.relay("")
 
     async def on_unmount(self) -> None:
         if self.actor is not None:
