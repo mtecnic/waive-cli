@@ -533,3 +533,69 @@ class TestCheckerDiscovery:
 
         found = find_executable("mypy", workspace)
         assert found != str(local / "mypy")
+
+
+class TestUnattendedRuns:
+    """`non_interactive` used to dead-end in PermissionManager: the only thing it
+    changed was how an unhandled "ask" got refused. Nothing told the agent."""
+
+    async def test_the_runtime_keeps_the_flag(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(
+            workdir=workspace, home=isolated_home, non_interactive=True
+        )
+        try:
+            assert runtime.non_interactive is True
+        finally:
+            await runtime.aclose()
+
+    async def test_it_reaches_the_prompt_through_the_loop(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        """The whole point: build_loop has to carry it to the ContextBuilder."""
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(
+            workdir=workspace, home=isolated_home, non_interactive=True
+        )
+        try:
+            loop = runtime.build_loop("session-1")
+            prompt = await loop.context_builder.build("do the thing")
+            assert "There is no human operator in this session" in prompt
+        finally:
+            await runtime.aclose()
+
+    async def test_an_attended_run_is_told_it_may_ask(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            loop = runtime.build_loop("session-1")
+            prompt = await loop.context_builder.build("do the thing")
+            assert "no human operator" not in prompt
+            assert "stop and ask one specific question" in prompt
+        finally:
+            await runtime.aclose()
+
+    async def test_a_subagent_gets_the_subagent_prompt(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        """Guards the wiring, not the text: a subagent prompt nobody passes to a
+        subagent is the dead lookup table this project keeps trying not to build."""
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            prompt = await runtime.subagent_context_builder().build("where is auth?")
+            assert "goes to that agent, not to a person" in prompt
+            assert "Task list" not in prompt
+
+            main = await runtime.build_loop("session-1").context_builder.build("x")
+            assert "goes to that agent" not in main
+        finally:
+            await runtime.aclose()
