@@ -11,7 +11,7 @@ dispatches -- a command cannot exist without being documented.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -238,9 +238,29 @@ async def _skills(app: RampApp, rest: str) -> None:
         else:
             await app.write(f"[$ramp-faint]no skills in {app.runtime.paths.skills_dir}[/]")
         return
-    await app.write_block(
-        [f"  {skill.name} [$ramp-faint]{skill.description[:60]}[/]" for skill in found]
-    )
+
+    # Columns here rather than in the session banner. The layout is genuinely good --
+    # it is the one thing the mockup got most right -- but it costs rows: forty skills
+    # in five columns is eight lines, and at 80 columns it is twenty. That is a fine
+    # price when you asked to see the list, and a bad one on every session start.
+    await app.write_block(_skill_columns(found, app.size.width - 4))
+
+
+def _skill_columns(skills: Sequence[object], width: int) -> list[str]:
+    """Skill names in as many columns as the terminal will take."""
+    names = [str(getattr(s, "name", s)) for s in skills]
+    cell = max(len(n) for n in names) + 3
+    columns = max(1, min(len(names), width // cell))
+    rows = -(-len(names) // columns)
+
+    lines = []
+    for row in range(rows):
+        # Down each column, then across -- alphabetical order stays readable that way.
+        entries = [names[row + c * rows] for c in range(columns) if row + c * rows < len(names)]
+        # No per-row glyph: the same mark repeated thirty times is decoration, and the
+        # alignment already does the grouping work a mark would.
+        lines.append("  " + "".join(f"{n:<{cell}}" for n in entries).rstrip())
+    return lines
 
 
 async def _compact(app: RampApp, rest: str) -> None:

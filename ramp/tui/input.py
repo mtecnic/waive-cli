@@ -92,19 +92,17 @@ class PromptInput(TextArea):
             self.text = text
 
     # One is picked per session. Rotating on every keystroke would be motion for its
-    # own sake; a different greeting each time you open the app is just pleasant. The
-    # /help hint never rotates -- discoverability is not the place for variety.
+    # own sake; a different greeting each time you open the app is just pleasant.
     OPENINGS = (
         "Ask ramp to do something",
         "What are we working on",
         "Point ramp at something",
         "What needs doing",
     )
-    HINT = "(/help for commands)"
 
     @classmethod
     def opening(cls) -> str:
-        return f"{random.choice(cls.OPENINGS)}…   {cls.HINT}"
+        return f"{random.choice(cls.OPENINGS)}…"
 
     def __init__(self, completions: list[str] | None = None) -> None:
         # The placeholder is not decoration. Without it a TextArea with no border
@@ -119,6 +117,13 @@ class PromptInput(TextArea):
         )
         self.prompt_history = History()
         self.completions = completions or []
+        # A suggested next prompt, shown as ghost text in the placeholder. Held
+        # separately from the placeholder so accepting it cannot pick up a greeting.
+        self.suggestion = ""
+        # The greeting is drawn once, not per call: `opening()` picks at random, so
+        # re-deriving it when a suggestion clears made the placeholder change text on
+        # every submit for no reason anyone could act on.
+        self.greeting = self.placeholder
 
     def on_mount(self) -> None:
         self.styles.height = MIN_HEIGHT
@@ -166,9 +171,24 @@ class PromptInput(TextArea):
             self.text = following
             self.move_cursor(self.document.end)
 
+    def suggest(self, text: str) -> None:
+        """Offer a next prompt as ghost text, or clear the offer with ""."""
+        self.suggestion = text.strip()
+        self.placeholder = self.suggestion or self.greeting
+
     def action_complete(self) -> None:
-        """Complete a slash command to its longest unambiguous prefix."""
+        """Accept a suggestion, or complete a slash command.
+
+        Tab does both because they never overlap: a suggestion is only offered while
+        the box is empty, and a completion needs something typed to complete.
+        """
         text = self.text
+        if not text and self.suggestion:
+            self.text = self.suggestion
+            self.move_cursor(self.document.end)
+            self.suggest("")
+            return
+
         if not text.startswith("/") or "\n" in text:
             return
 

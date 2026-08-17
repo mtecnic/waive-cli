@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.file.documents import MissingDependency, extract, is_document
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 from ramp.util.fs import PathEscapeError, TextForm, resolve_in_workspace
@@ -27,7 +28,9 @@ class ReadFileTool(ToolBase[ReadFileInput]):
     name = "read_file"
     description = (
         "Read a text file with line numbers. Returns at most `limit` lines starting at "
-        "`offset`. Prefer reading a specific range over the whole file for large files."
+        "`offset`. Prefer reading a specific range over the whole file for large files. "
+        "Word, Excel, PowerPoint and RTF files are converted to text so they can be "
+        "read; the conversion is one-way, so they cannot then be edited."
     )
     toolset = "file"
     permission_action = "read"
@@ -62,14 +65,41 @@ class ReadFileTool(ToolBase[ReadFileInput]):
             )
 
         raw = path.read_bytes()
-        if b"\x00" in raw[:8192]:
+
+        # Office formats are binary but not opaque. Extracting their text is strictly
+        # additive: every one of these previously stopped at "appears to be a binary
+        # file" with nowhere to go.
+        converted = False
+        if is_document(path):
+            try:
+                text = extract(path, raw)
+            except MissingDependency as exc:
+                raise ToolError(ToolErrorKind.EXECUTION_ERROR, str(exc)) from exc
+            except Exception as exc:
+                raise ToolError(
+                    ToolErrorKind.EXECUTION_ERROR,
+                    f"could not read {args.path} as a document: {exc}",
+                ) from exc
+            converted = True
+            if not text.strip():
+                # An office file with no extractable text still parsed fine. Saying so
+                # beats rendering a banner over a single empty numbered line.
+                return ToolResult(
+                    content=(
+                        f"[{args.path} parsed as {path.suffix.lstrip('.')} but contains "
+                        "no extractable text -- it may be images or charts only]"
+                    ),
+                    paths=[str(path)],
+                    metadata={"total_lines": 0, "shown": 0, "converted": True},
+                )
+        elif b"\x00" in raw[:8192]:
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,
                 f"{args.path} appears to be a binary file ({len(raw)} bytes)",
             )
-
-        form = TextForm.detect(raw)
-        text = form.decode(raw)
+        else:
+            form = TextForm.detect(raw)
+            text = form.decode(raw)
         lines = text.split("\n")
         # A trailing newline yields a final empty element that is not a real line.
         if lines and lines[-1] == "" and text.endswith("\n"):
@@ -88,6 +118,12 @@ class ReadFileTool(ToolBase[ReadFileInput]):
             f"{start + index + 1:6d}\t{_clip(line)}" for index, line in enumerate(window)
         )
 
+        if converted:
+            rendered = (
+                f"[text extracted from {path.suffix.lstrip('.')}; "
+                "the file itself is binary and cannot be edited]\n" + rendered
+            )
+
         shown_to = start + len(window)
         if shown_to < total:
             rendered += (
@@ -95,14 +131,17 @@ class ReadFileTool(ToolBase[ReadFileInput]):
                 f"Continue with offset={shown_to + 1}.]"
             )
 
-        # Record what the model has seen so an edit can detect a stale base.
-        if context.file_state is not None:
+        # Record what the model has seen so an edit can detect a stale base. Never for
+        # a converted document: `patch` gates edits on having seen the file and has no
+        # binary check of its own, so recording one would let an edit write plain text
+        # over the archive.
+        if context.file_state is not None and not converted:
             context.file_state.record(path, raw)
 
         return ToolResult(
             content=rendered or "[file is empty]",
             paths=[str(path)],
-            metadata={"total_lines": total, "shown": len(window)},
+            metadata={"total_lines": total, "shown": len(window), "converted": converted},
         )
 
 

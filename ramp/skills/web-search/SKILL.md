@@ -1,6 +1,6 @@
 ---
 name: web-search
-description: "Search the web from the shell, keyless, via the ddgs CLI"
+description: "Fallback web search via ddgs when web_search has no coverage"
 author: gamedevCloudy
 license: MIT
 source: hermes-agent/optional-skills/research/duckduckgo-search

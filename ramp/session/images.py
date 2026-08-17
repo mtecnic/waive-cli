@@ -1,0 +1,157 @@
+"""Attaching images to a turn.
+
+The model behind ramp is multimodal -- verified against the LAN endpoint, which named
+the colour of a test PNG -- and the transport already allows it: `ChatRequest.messages`
+is `list[dict[str, Any]]` and goes straight to httpx, so a message whose `content` is a
+list of parts ships today.
+
+What does *not* work is putting that list in the database. `messages.content` is a TEXT
+column bound directly as a SQL parameter, so a list raises `InterfaceError`; and
+`messages_fts` is an external-content FTS5 table whose triggers index `content`, so a
+base64 blob would be full-text indexed as garbage and bloat `session_search`.
+
+So the transcript stores a **marker line naming a path**, and the parts list is built at
+send time. Three things fall out of that, all of them wanted:
+
+- History still round-trips through SQLite as plain text, and compaction -- which reads
+  `message.content` as a string -- keeps working untouched.
+- The marker is legible in the transcript. You can see what was attached.
+- Because the loop re-reads history from the store on every iteration, the image
+  re-attaches for the whole turn without anything having to remember it.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from pathlib import Path
+from typing import Any
+
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+# Written by reference expansion, read here. Deliberately explicit rather than scanning
+# prose for anything path-shaped: a message that merely *mentions* a png should not
+# silently ship one.
+MARKER = re.compile(r"^\[image: (?P<path>.+)\]$", re.MULTILINE)
+
+SUFFIXES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+
+# Base64 inflates by about a third, and the endpoint has a request size limit well below
+# what a screen recording frame dump would produce.
+MAX_BYTES = 8 * 1024 * 1024
+
+# Keyed by (path, mtime_ns, size) so an edited image re-encodes and an unchanged one is
+# encoded once per process rather than once per loop iteration.
+_cache: dict[tuple[str, int, int], str] = {}
+
+
+def is_image(path: Path) -> bool:
+    return path.suffix.lower() in SUFFIXES
+
+
+def marker_for(path: Path) -> str:
+    """The line that carries an attachment through the database."""
+    return f"[image: {path}]"
+
+
+def _data_url(path: Path) -> str | None:
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        log.warning("could not stat image %s: %s", path, exc)
+        return None
+
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if (hit := _cache.get(key)) is not None:
+        return hit
+
+    if stat.st_size > MAX_BYTES:
+        log.warning("image %s is %d bytes, over the %d cap", path, stat.st_size, MAX_BYTES)
+        return None
+
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        log.warning("could not read image %s: %s", path, exc)
+        return None
+
+    mime = SUFFIXES.get(path.suffix.lower(), "image/png")
+    url = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+    _cache[key] = url
+    return url
+
+
+def attach(rendered: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Turn marker lines into image parts, in place of the messages that carry them.
+
+    Returns the messages and how many images were attached, so the caller knows whether
+    this is a vision turn -- which matters, because a reasoning model asked to look at a
+    picture will spend its whole budget thinking and return no content unless thinking is
+    turned off.
+
+    A message whose image cannot be read keeps its marker text and is sent as-is: the
+    model then sees that something was meant to be attached and can say so, which beats
+    silently answering about an image it never received.
+    """
+    attached = 0
+    out: list[dict[str, Any]] = []
+
+    for message in rendered:
+        content = message.get("content")
+        if message.get("role") != "user" or not isinstance(content, str):
+            out.append(message)
+            continue
+
+        matches = list(MARKER.finditer(content))
+        if not matches:
+            out.append(message)
+            continue
+
+        parts: list[dict[str, Any]] = []
+        pieces: list[str] = []
+        cursor = 0
+
+        for match in matches:
+            pieces.append(content[cursor : match.start()])
+            cursor = match.end()
+
+            path = Path(match.group("path"))
+            url = _data_url(path)
+            if url is None:
+                # Left as-is, so the model can see something was meant to be attached
+                # and say so rather than confidently answering about a picture it never
+                # received.
+                pieces.append(match.group(0))
+                continue
+
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+            # A note rather than nothing. Stripped entirely, the model sees the image
+            # but has no idea it is the `@shot.png` the user asked about -- observed
+            # live, where it described a screenshot accurately and then apologised for
+            # having been unable to open it.
+            pieces.append(f"[the image {path.name} is attached to this message]")
+
+        pieces.append(content[cursor:])
+        text = "".join(pieces).strip()
+        attached += len(parts)
+
+        if not parts:
+            out.append(message)
+            continue
+        out.append(
+            {
+                **message,
+                "content": [{"type": "text", "text": text or "Look at this image."}, *parts],
+            }
+        )
+
+    return out, attached

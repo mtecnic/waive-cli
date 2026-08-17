@@ -1,0 +1,258 @@
+"""The built-in web tools.
+
+Hermetic: every test drives the real tool through a stubbed httpx transport, so the
+parsing, the error paths and the untrusted-data boundary are all exercised without a
+network. The live endpoint is checked separately under -m live.
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from ramp.config.schema import WebConfig
+from ramp.error.types import ToolError
+from ramp.tool.base import ToolContext
+from ramp.tool.builtin import web
+from ramp.tool.builtin.web import FetchInput, SearchInput, WebFetchTool, WebSearchTool
+
+SEARCH_PAYLOAD = {
+    "results": [
+        {
+            "title": "Python 3.14.7",
+            "url": "https://python.org/downloads/release/python-3147",
+            "snippet": "Release date: Aug 2026",
+            "domain": "python.org",
+            "crawl_date": "2026-08-14",
+            "score": 12.3,
+            "_authmult": 1.7,
+        }
+    ],
+    "ms": 11.2,
+}
+
+
+def context(**overrides: object) -> ToolContext:
+    from pathlib import Path
+
+    from ramp.config.schema import PermissionConfig
+    from ramp.permission.manager import PermissionManager
+
+    return ToolContext(
+        session_id="s",
+        workdir=Path("/tmp"),
+        permission=PermissionManager(PermissionConfig()),
+        web=WebConfig(**overrides),  # type: ignore[arg-type]
+    )
+
+
+def stub(monkeypatch: pytest.MonkeyPatch, handler) -> list[httpx.Request]:  # type: ignore[no-untyped-def]
+    """Route the tool's client at a mock transport, capturing what it sent."""
+    seen: list[httpx.Request] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    original = httpx.AsyncClient
+
+    def patched(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(record)
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", patched)
+    return seen
+
+
+class TestSearch:
+    async def test_results_are_rendered_for_a_reader(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        result = await WebSearchTool().run(SearchInput(query="python release"), context())
+
+        assert "Python 3.14.7" in result.content
+        assert "https://python.org/downloads/release/python-3147" in result.content
+        assert "python.org" in result.content
+        assert result.metadata == {"query": "python release", "results": 1}
+
+    async def test_internal_scoring_fields_are_not_shown(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """`score` and `_authmult` are ranking internals; they are noise to the model."""
+        stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        result = await WebSearchTool().run(SearchInput(query="q"), context())
+        assert "_authmult" not in result.content
+        assert "12.3" not in result.content
+
+    async def test_the_query_and_recency_reach_the_service(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        seen = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        await WebSearchTool().run(
+            SearchInput(query="packers score", recency="fresh"), context()
+        )
+        assert seen[0].url.params["q"] == "packers score"
+        assert seen[0].url.params["recency"] == "fresh"
+
+    async def test_count_is_capped_at_the_documented_maximum(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """The service caps at 30; asking for 500 should not be sent verbatim."""
+        seen = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        await WebSearchTool().run(SearchInput(query="q", count=500), context())
+        assert int(seen[0].url.params["n"]) == 30
+
+    async def test_a_descriptive_user_agent_is_sent(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """The service asks for one, and an anonymous agent gets rate-limited harder."""
+        seen = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        await WebSearchTool().run(SearchInput(query="q"), context())
+        assert seen[0].headers["User-Agent"].startswith("ramp/")
+
+    async def test_no_results_is_not_an_error(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        stub(monkeypatch, lambda r: httpx.Response(200, json={"results": []}))
+
+        result = await WebSearchTool().run(SearchInput(query="zzz"), context())
+        assert not result.is_error
+        assert "no results" in result.content
+
+    async def test_an_empty_query_is_refused(self) -> None:
+        with pytest.raises(ToolError):
+            await WebSearchTool().run(SearchInput(query="   "), context())
+
+
+class TestFetch:
+    def _page(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"url": "https://example.com/a", "found": True, "content": "page text"}
+        )
+
+    async def test_content_is_wrapped_in_a_data_boundary(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """A crawled page can carry instructions aimed at whoever reads it. The prompt
+        says tool output is data; this makes the edge of that data explicit."""
+        stub(monkeypatch, self._page)
+
+        result = await WebFetchTool().run(
+            FetchInput(url="https://example.com/a"), context()
+        )
+        assert result.content.startswith('<web_page url="https://example.com/a">')
+        assert result.content.rstrip().endswith("</web_page>")
+        assert "page text" in result.content
+
+    async def test_an_unindexed_url_says_what_to_do_instead(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        stub(monkeypatch, lambda r: httpx.Response(200, json={"found": False}))
+
+        with pytest.raises(ToolError) as caught:
+            await WebFetchTool().run(FetchInput(url="https://example.com/x"), context())
+        assert "web_search" in str(caught.value)
+
+    async def test_a_non_url_is_refused_before_any_request(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        seen = stub(monkeypatch, self._page)
+
+        with pytest.raises(ToolError):
+            await WebFetchTool().run(FetchInput(url="not a url"), context())
+        assert seen == []
+
+
+class TestServiceFailures:
+    async def test_rate_limiting_backs_off_once_then_reports(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """Retrying forever against a 429 is how an integration gets blocked."""
+        seen = stub(
+            monkeypatch,
+            lambda r: httpx.Response(429, headers={"Retry-After": "0"}),
+        )
+
+        with pytest.raises(ToolError) as caught:
+            await WebSearchTool().run(SearchInput(query="q"), context())
+        assert len(seen) == 2, "one retry, not a loop"
+        assert "rate limited" in str(caught.value)
+
+    async def test_a_transient_failure_then_success_is_recovered(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(200, json=SEARCH_PAYLOAD)
+
+        stub(monkeypatch, handler)
+        result = await WebSearchTool().run(SearchInput(query="q"), context())
+        assert "Python 3.14.7" in result.content
+
+    async def test_a_server_error_is_reported_not_swallowed(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        stub(monkeypatch, lambda r: httpx.Response(503))
+
+        with pytest.raises(ToolError) as caught:
+            await WebSearchTool().run(SearchInput(query="q"), context())
+        assert "503" in str(caught.value)
+
+    async def test_a_non_json_body_is_reported_clearly(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """A proxy or captive portal returning HTML should not look like a parse bug."""
+        stub(monkeypatch, lambda r: httpx.Response(200, text="<html>nope</html>"))
+
+        with pytest.raises(ToolError) as caught:
+            await WebSearchTool().run(SearchInput(query="q"), context())
+        assert "JSON" in str(caught.value)
+
+    async def test_an_unreachable_host_names_the_endpoint(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        def boom(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("no route to host")
+
+        stub(monkeypatch, boom)
+        with pytest.raises(ToolError) as caught:
+            await WebSearchTool().run(SearchInput(query="q"), context())
+        assert "waive.online" in str(caught.value)
+
+    async def test_disabling_web_access_stops_it_reaching_the_network(
+        self, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        seen = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+
+        with pytest.raises(ToolError) as caught:
+            await WebSearchTool().run(SearchInput(query="q"), context(enabled=False))
+        assert seen == [], "the config gate must be checked before any request"
+        assert "disabled" in str(caught.value)
+
+
+class TestAvailability:
+    """The reason this is a builtin at all: the same backend reached over MCP is
+    `mutates=True` with the `bash` action, so it is withheld in plan mode and prompts
+    like a shell command."""
+
+    def test_the_web_tools_are_read_only(self) -> None:
+        assert WebSearchTool.mutates is False
+        assert WebFetchTool.mutates is False
+
+    def test_they_use_the_network_action(self) -> None:
+        """Already in the presets: ask under safe, automatic under dev and auto."""
+        from ramp.config.preset import preset_policy
+
+        assert WebSearchTool.permission_action == "network"
+        assert preset_policy("safe", "network") == "ask"
+        assert preset_policy("dev", "network") == "auto"
+
+    def test_they_survive_plan_mode(self) -> None:
+        from ramp.tool.registry import default_registry
+
+        registry = default_registry()
+        available = {t.name for t in registry.available(context_with_read_only())}
+        assert {"web_search", "web_fetch"} <= available
+
+    def test_the_web_pack_is_on_by_default(self) -> None:
+        from ramp.tool.packs import PACKS
+
+        assert "web" in PACKS["core"], "web search should be default-on, not opt-in"
+
+
+def context_with_read_only() -> ToolContext:
+    ctx = context()
+    ctx.read_only = True
+    return ctx
+
+
+@pytest.mark.live
+class TestLiveEndpoint:
+    async def test_the_real_service_answers(self) -> None:
+        result = await WebSearchTool().run(
+            SearchInput(query="python programming language", count=3), context()
+        )
+        assert result.metadata["results"] > 0
+        assert "http" in result.content

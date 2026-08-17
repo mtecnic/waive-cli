@@ -187,6 +187,24 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"skill": "new-thing", "created": True})
         assert describe("skill_write", result, tmp_path) == "Wrote skill new-thing"
 
+    def test_web_search(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"query": "python release", "results": 8})
+        assert describe("web_search", result, tmp_path) == (
+            "Searched 'python release' · 8 results"
+        )
+
+    def test_web_search_with_nothing_found(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"query": "zzz", "results": 0})
+        assert "nothing" in describe("web_search", result, tmp_path)
+
+    def test_web_fetch(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="…", metadata={"url": "https://python.org/downloads", "chars": 4200}
+        )
+        assert describe("web_fetch", result, tmp_path) == (
+            "Searched python.org/downloads · 4200 chars"
+        )
+
     def test_session_search(self, tmp_path: Path) -> None:
         result = ToolResult(content="…", metadata={"total_found": 2, "pattern": "auth"})
         assert describe("session_search", result, tmp_path) == "Searched 'auth' · 2 matches"

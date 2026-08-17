@@ -262,6 +262,21 @@ class TodoPanel(Static):
         return items[start : start + self.VISIBLE]
 
 
+class SessionCard(Static):
+    """The opening block: where you are, what mode, and what is loaded.
+
+    A bordered card rather than two loose notices. It replaced, among other things, a
+    comma-joined list of every skill name -- forty of them, wrapping across the width of
+    the terminal, which was the loudest thing on screen and told you nothing you could
+    act on.
+    """
+
+    def __init__(self, title: str, lines: list[str]) -> None:
+        super().__init__("\n".join(lines), classes="session-card")
+        self.border_title = title
+        self.card_text = "\n".join(lines)
+
+
 class Thinking(Static):
     """Shown while the model reasons before producing anything visible.
 

@@ -56,37 +56,34 @@ class TestBindingsAreDiscoverable:
             for binding in app.key_bindings:
                 assert binding.key in text, f"{binding.key} is not in /help"
 
-    async def test_the_hint_bar_offers_keys_not_just_slash_commands(
-        self, runtime: Runtime
-    ) -> None:
+    async def test_no_permanent_shortcut_bar(self, runtime: Runtime) -> None:
+        """The key list under the prompt is gone. A fixed wall of shortcuts is read
+        once and then becomes furniture, so /help carries discoverability instead."""
         from ramp.tui.app import HintBar
 
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.refresh_status()
-            await pilot.pause()
+            bar = app.query_one("#hint", HintBar)
 
-            hint = str(app.query_one("#hint", HintBar).render())
-            assert "shift+tab" in hint
-            assert "/help" in hint
+            assert bar.display is False, "the bar must take no rows when idle"
+            assert bar.hint_text == ""
 
-    async def test_cancel_is_offered_only_while_there_is_something_to_cancel(
-        self, runtime: Runtime
-    ) -> None:
+    async def test_it_still_shows_slash_command_matches(self, runtime: Runtime) -> None:
+        """Removing the key list must not take completion feedback with it."""
         from ramp.tui.app import HintBar
 
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.refresh_status()
-            await pilot.pause()
-            assert "ctrl+c" not in str(app.query_one("#hint", HintBar).render())
+            bar = app.query_one("#hint", HintBar)
 
-            app._busy = True
-            app.refresh_status()
-            await pilot.pause()
-            assert "ctrl+c" in str(app.query_one("#hint", HintBar).render())
+            bar.show(["skills", "sessions"])
+            assert bar.display is True
+            assert "/skills" in bar.hint_text
+
+            bar.show([])
+            assert bar.display is False, "and it goes away again"
 
 
 class TestFilesChanged:
@@ -172,22 +169,43 @@ class TestTokensAreShown:
 class TestSessionAnnouncement:
     async def test_a_session_says_what_it_carries(self, runtime: Runtime) -> None:
         """Skills and memory are injected silently; the user could not tell which."""
+        from ramp.tui.widgets import SessionCard
+
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
             await app._render(
                 ev.SessionReady(
-                    "s", model="lan/qwen", skills=["python-testing"],
+                    "s", model="lan/qwen", skill_count=40,
                     memory_entries=3, tools=11, hooks=2, ignore_active=True,
                 )
             )
             await pilot.pause()
 
-            text = notices(app)
-            assert "python-testing" in text
-            assert "3 memories" in text
-            assert "2 hooks" in text
-            assert ".rampignore" in text
+            # The real session announces one card on mount; this asserts against the
+            # one the fake event just produced.
+            card = list(app.query(SessionCard))[-1]
+            assert "11 tools" in card.card_text
+            assert "40 skills" in card.card_text
+            assert "3 memories" in card.card_text
+            assert "2 hooks" in card.card_text
+            assert ".rampignore" in card.card_text
+
+    async def test_the_banner_names_no_skills(self, runtime: Runtime) -> None:
+        """It used to comma-join all forty, wrapping over two full-width lines before
+        the first prompt. A count plus /skills carries the same information."""
+        from ramp.tui.widgets import SessionCard
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", tools=11, skill_count=40))
+            await pilot.pause()
+
+            text = list(app.query(SessionCard))[-1].card_text
+            for name in ("python-testing", "systematic-debugging", "web-search"):
+                assert name not in text
+            assert text.count(",") <= 1, "no comma-joined inventory"
 
     async def test_interrupted_work_is_reported_loudly(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
@@ -202,7 +220,7 @@ class TestSessionAnnouncement:
     async def test_the_runtime_describes_a_real_session(self, runtime: Runtime) -> None:
         ready = runtime.describe_session("s1")
         assert ready.tools > 5
-        assert isinstance(ready.skills, list)
+        assert isinstance(ready.skill_count, int)
 
 
 class TestHookVisibility:
@@ -384,7 +402,8 @@ class TestOnePalette:
 
         resolved = resolve({"foreground": "#e0e0e0", "primary": "#0087d7",
                             "success": "#00af5f", "error": "#d70000",
-                            "warning": "#d78700", "surface": "#121212"})
+                            "warning": "#d78700", "surface": "#121212",
+                            "background": "#0b0b0b"})
         assert set(resolved) == set(TOKENS)
         for name, value in resolved.items():
             assert value.startswith("#"), f"{name} did not resolve: {value}"
@@ -397,20 +416,27 @@ class TestOnePalette:
 
         resolved = resolve({"foreground": "#e0e0e0", "surface": "#121212",
                             "primary": "#0087d7", "success": "#00af5f",
-                            "error": "#d70000", "warning": "#d78700"})
+                            "error": "#d70000", "warning": "#d78700",
+                            "background": "#0b0b0b"})
         assert resolved["ramp-text"] == "#e0e0e0"
         assert resolved["ramp-muted"] < resolved["ramp-text"]
         assert resolved["ramp-faint"] < resolved["ramp-muted"]
 
 
 class TestTheOpeningLine:
-    def test_the_help_hint_never_rotates(self) -> None:
-        """Variety is fine in the greeting. Discoverability is not the place for it."""
+    def test_the_greeting_varies_between_sessions(self) -> None:
         from ramp.tui.input import PromptInput
 
         openings = {PromptInput.opening() for _ in range(40)}
-        assert len(openings) > 1, "it should vary between sessions"
-        assert all("/help" in opening for opening in openings)
+        assert len(openings) > 1
+        assert all(opening.strip() for opening in openings)
+
+    def test_the_greeting_no_longer_advertises_help(self) -> None:
+        """It sat in the input box every session forever. /help is in the session card
+        and in the completion list; it does not need a permanent slot as well."""
+        from ramp.tui.input import PromptInput
+
+        assert all("/help" not in PromptInput.opening() for _ in range(40))
 
 
 class TestSuspend:

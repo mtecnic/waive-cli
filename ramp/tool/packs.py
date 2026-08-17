@@ -18,10 +18,11 @@ if TYPE_CHECKING:
 
 # Named groups, with the toolsets each contains.
 PACKS: dict[str, tuple[str, ...]] = {
-    "core": ("file", "planning"),
+    "core": ("file", "planning", "web"),
     "file": ("file",),
     "shell": ("terminal",),
     "memory": ("memory",),
+    "web": ("web",),
     "mcp": ("mcp",),
 }
 

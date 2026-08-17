@@ -28,6 +28,62 @@ from collections.abc import Mapping
 from typing import Final
 
 from textual.color import Color
+from textual.theme import Theme
+
+# The surface ramp draws on.
+#
+# A registered Theme rather than CSS overrides, and that distinction is load-bearing:
+# resolve() below blends the greys against `surface`, so a background set in CSS would
+# leave muted and faint blended against the *old* ground and reading wrong. Setting it
+# here means one object re-skins the transcript, dialogs, lane, todo panel and status bar
+# together, because every role below is derived from `foreground` and `primary`.
+RAMP_THEME: Final[Theme] = Theme(
+    name="ramp",
+    background="#11151f",
+    surface="#171c28",
+    panel="#1f2633",
+    boost="#232b3a",
+    primary="#8fb6ff",
+    secondary="#7aa2d6",
+    accent="#8fb6ff",
+    foreground="#d7dce5",
+    success="#7fd8a0",
+    warning="#f0c07a",
+    error="#e88b9a",
+    dark=True,
+)
+
+
+# Glyphs, kept next to the colours for the same reason: one table so a mark means the
+# same thing everywhere it appears.
+#
+# Every one of these is in the widely-covered range. The mockup's per-skill Nerd Font
+# icons are not: `fc-list :charset=E0B0` and `F0219` return zero fonts on this machine,
+# so they would render as boxes. A test pins this set.
+MARKS: Final[dict[str, str]] = {
+    "code": "◆",
+    "ops": "⚙",
+    "workflow": "▸",
+    "integration": "▪",
+    "list": "≡",
+    "state": "●",
+}
+
+
+def mark(kind: str) -> str:
+    """The glyph for a category, or a neutral dot."""
+    return MARKS.get(kind, "·")
+
+
+def pill(role: str, text: str) -> str:
+    """A filled badge: dark text on a role colour.
+
+    The shoulders are literal spaces inside the tag, not CSS padding -- padding is
+    painted with the *widget's* background, so a padded pill gets the wrong colour down
+    its sides. Verified by reading the rendered pixels.
+    """
+    return f"[$ramp-ink on {token(role)}] {text} [/]"
+
 
 # Roles, not colours. Call sites name meaning; only this table names hue.
 TOKENS: Final[dict[str, str]] = {
@@ -43,6 +99,9 @@ TOKENS: Final[dict[str, str]] = {
     "ramp-success": "$success",
     "ramp-error": "$error",
     "ramp-warning": "$warning",
+    # Text drawn *on* a filled pill, so it needs the background's darkness rather than
+    # the foreground's lightness.
+    "ramp-ink": "$background",
 }
 
 # Why success and error are reserved rather than freely available:

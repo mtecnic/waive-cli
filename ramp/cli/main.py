@@ -159,6 +159,8 @@ async def _run_agent(
             console.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
             if expansion.included:
                 console.print(f"[dim]included: {', '.join(expansion.included)}[/]")
+            if expansion.images:
+                console.print(f"[dim]attached: {', '.join(expansion.images)}[/]")
 
         renderer = HeadlessRenderer(console=console, show_reasoning=reasoning, quiet=quiet)
 
