@@ -42,8 +42,10 @@ from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.tui import modes
 from ramp.tui.commands import COMMANDS, dispatch, parse
+from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog
 from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
+from ramp.tui.markup import safe
 from ramp.tui.presentation import kind_of, title_for
 from ramp.tui.theme import resolve, styled
 from ramp.tui.widgets import (
@@ -63,6 +65,7 @@ class PendingAsk:
 
     text: str
     future: asyncio.Future[str]
+    dialog: ChoiceDialog | None = None
 
 
 class StatusBar(Static):
@@ -414,14 +417,6 @@ class RampApp(App[None]):
     async def on_submit(self, event: PromptInput.Submitted) -> None:
         text = event.text
 
-        # An outstanding question takes priority over a new prompt.
-        if self._pending_asks:
-            ask = self._pending_asks.popleft()
-            if not ask.future.done():
-                ask.future.set_result(text)
-            await self._show_next_ask()
-            return
-
         command = parse(text)
         if command is not None:
             await self.mount_widget(UserMessage(text))
@@ -551,59 +546,100 @@ class RampApp(App[None]):
     # --- prompting ------------------------------------------------------------------
 
     async def _confirm(self, request: PermissionRequest) -> tuple[bool, bool]:
-        answer = await self._ask(
-            f"allow [bold]{request.describe()}[/]?  y / n / a (always this session)"
+        answer = await self._choose(
+            f"Allow {styled('accent', safe(request.describe()))}?",
+            PERMISSION_CHOICES,
+            detail=request.detail or "",
         )
-        answer = answer.strip().lower()
-        if answer.startswith("a"):
+        if answer == "always":
             return True, True
-        return answer.startswith("y"), False
+        return answer == "yes", False
 
     async def _escalate(self, escalation: Escalation) -> EscalationChoice:
-        answer = await self._ask(f"{escalation.summary}  c (continue) / a (abort)")
-        return (
-            EscalationChoice.CONTINUE
-            if answer.strip().lower().startswith("c")
-            else EscalationChoice.ABORT
+        # Rendered from escalation.choices rather than a hardcoded pair. RETRY is in
+        # the default set and was never on offer, so a recoverable failure could only
+        # be continued past or aborted.
+        letters: dict[EscalationChoice, str] = {
+            EscalationChoice.RETRY: "r",
+            EscalationChoice.CONTINUE: "c",
+            EscalationChoice.ABORT: "a",
+        }
+        choices = tuple(
+            Choice(
+                letters[c],
+                c.value.capitalize(),
+                c.value,
+                variant="error" if c is EscalationChoice.ABORT else "default",
+            )
+            for c in escalation.choices
+            if c in letters
         )
+        answer = await self._choose(
+            styled("warning", safe(escalation.summary)),
+            choices or PERMISSION_CHOICES,
+            detail=escalation.detail,
+            escape_value=EscalationChoice.ABORT.value,
+        )
+        try:
+            return EscalationChoice(answer)
+        except ValueError:
+            return EscalationChoice.ABORT
 
-    async def _ask(self, text: str) -> str:
-        """Put a question on screen and await the next submitted line.
+    async def _choose(
+        self,
+        question: str,
+        choices: tuple[Choice, ...],
+        *,
+        detail: str = "",
+        escape_value: str = "",
+    ) -> str:
+        """Put a question on screen as a modal and await the answer.
 
-        Questions queue rather than replace each other. Two arriving at once is normal
+        Questions stack rather than replace each other. Two arriving at once is normal
         -- parallel tool calls, or several subagents -- and losing one wedges whatever
-        was waiting on it.
+        was waiting on it. Textual's screen stack does the queueing; the registry below
+        exists so a cancelled turn can refuse every open question at once.
         """
-        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        ask = PendingAsk(text=text, future=future)
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+        dialog = ChoiceDialog(
+            question, choices, detail=detail, escape_value=escape_value
+        )
+        ask = PendingAsk(text=question, future=future, dialog=dialog)
         self._pending_asks.append(ask)
 
-        if len(self._pending_asks) == 1:
-            await self.write(text, "warning")
-            self.prompt.focus()
-        else:
-            await self.write(
-                styled("faint", f"({len(self._pending_asks) - 1} more question(s) queued)")
-            )
-        return await future
+        def answered(value: str | None) -> None:
+            self._settle(ask, value or dialog.escape_value)
 
-    async def _show_next_ask(self) -> None:
-        if self._pending_asks:
-            await self.write(self._pending_asks[0].text, "warning")
-            self.prompt.focus()
+        self.push_screen(dialog, answered)
+        answer = await future
+        # The modal disappears with the question on it, so the transcript keeps the
+        # record: what was asked, and what was answered.
+        outcome = answer or "refused"
+        await self.write(f"{question} {styled('muted', safe(f'-> {outcome}'))}")
+        return answer
+
+    def _settle(self, ask: PendingAsk, answer: str) -> None:
+        """Resolve one question exactly once and drop it from the registry."""
+        if ask in self._pending_asks:
+            self._pending_asks.remove(ask)
+        if not ask.future.done():
+            ask.future.set_result(answer)
 
     def _release_pending_asks(self, answer: str = "") -> int:
         """Answer every outstanding question, so nothing is left waiting.
 
         Used by cancel: an unanswered question holds a turn open indefinitely, and the
-        UI reports "still working" with no way to proceed.
+        UI reports "still working" with no way to proceed. The empty default is the
+        refusing answer everywhere it is read -- a cancelled question is never consent.
         """
         count = 0
         while self._pending_asks:
-            ask = self._pending_asks.popleft()
-            if not ask.future.done():
-                ask.future.set_result(answer)
-                count += 1
+            ask = self._pending_asks[0]
+            if ask.dialog is not None and ask.dialog.is_running:
+                ask.dialog.dismiss(answer)
+            self._settle(ask, answer)
+            count += 1
         return count
 
     # --- status ---------------------------------------------------------------------

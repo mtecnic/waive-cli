@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from ramp.cli.runtime import Runtime
+from ramp.permission.manager import PermissionRequest
 from ramp.tui import modes
 from ramp.tui.app import RampApp
 from ramp.tui.commands import COMMANDS, dispatch
@@ -307,10 +308,14 @@ class TestConcurrentQuestions:
 
     A single _pending_ask slot meant a second question overwrote the first, orphaning
     its future. Whatever was waiting on it never resumed, and every later keystroke
-    fell through to "still working — ctrl+c to cancel first".
+    fell through to "still working -- ctrl+c to cancel first".
+
+    The questions are modals now rather than typed answers, so these assert the same
+    invariants through the new path: nothing is lost, nothing is answered twice, and
+    cancel refuses everything still open.
     """
 
-    async def test_two_questions_queue_instead_of_clobbering(
+    async def test_two_questions_stack_instead_of_clobbering(
         self, runtime: Runtime
     ) -> None:
         import asyncio
@@ -319,41 +324,43 @@ class TestConcurrentQuestions:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            first = asyncio.create_task(app._ask("question one"))
-            second = asyncio.create_task(app._ask("question two"))
+            first = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
+            await pilot.pause()
+            second = asyncio.create_task(app._confirm(PermissionRequest("edit", "a.py")))
             await pilot.pause()
 
             assert len(app._pending_asks) == 2
 
-            app.prompt.text = "answer one"
-            await pilot.press("enter")
+            await pilot.press("y")
             await pilot.pause()
-            assert await asyncio.wait_for(first, timeout=2) == "answer one"
+            assert await asyncio.wait_for(second, timeout=2) == (True, False)
 
-            app.prompt.text = "answer two"
-            await pilot.press("enter")
+            await pilot.press("n")
             await pilot.pause()
-            assert await asyncio.wait_for(second, timeout=2) == "answer two"
+            assert await asyncio.wait_for(first, timeout=2) == (False, False)
 
     async def test_the_queued_question_is_shown_once_the_first_is_answered(
         self, runtime: Runtime
     ) -> None:
         import asyncio
 
+        from ramp.tui.dialogs import ChoiceDialog
+
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            one = asyncio.create_task(app._ask("first question"))
-            two = asyncio.create_task(app._ask("second question"))
+            one = asyncio.create_task(app._confirm(PermissionRequest("bash", "one")))
+            await pilot.pause()
+            two = asyncio.create_task(app._confirm(PermissionRequest("bash", "two")))
             await pilot.pause()
 
-            app.prompt.text = "y"
-            await pilot.press("enter")
+            await pilot.press("y")
             await pilot.pause()
 
-            assert "second question" in notices(app)
-            app.prompt.text = "y"
-            await pilot.press("enter")
+            assert isinstance(app.screen, ChoiceDialog), "the first must resurface"
+            assert "one" in app.screen.question
+
+            await pilot.press("y")
             await asyncio.wait_for(asyncio.gather(one, two), timeout=2)
 
     async def test_cancel_releases_every_unanswered_question(
@@ -365,21 +372,25 @@ class TestConcurrentQuestions:
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            waiting = [
-                asyncio.create_task(app._ask(f"question {i}")) for i in range(3)
-            ]
-            await pilot.pause()
+            waiting = []
+            for i in range(3):
+                waiting.append(
+                    asyncio.create_task(app._confirm(PermissionRequest("bash", f"c{i}")))
+                )
+                await pilot.pause()
 
             await app.action_cancel()
             await pilot.pause()
 
             answers = await asyncio.wait_for(asyncio.gather(*waiting), timeout=2)
-            assert answers == ["", "", ""]
+            assert answers == [(False, False)] * 3, "cancelling is never consent"
             assert not app._pending_asks
 
     async def test_an_answer_never_reaches_the_model_as_a_prompt(
         self, runtime: Runtime
     ) -> None:
+        """The old path put answers through the same box that sends work to the model,
+        which is one slip away from submitting "y" to a 27B as a task."""
         import asyncio
 
         app = RampApp(runtime)
@@ -392,11 +403,10 @@ class TestConcurrentQuestions:
                 sent.append(text)
 
             app.actor.prompt = capture  # type: ignore[assignment]
-            asking = asyncio.create_task(app._ask("allow this?"))
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
             await pilot.pause()
 
-            app.prompt.text = "y"
-            await pilot.press("enter")
+            await pilot.press("y")
             await pilot.pause()
 
             await asyncio.wait_for(asking, timeout=2)
@@ -428,3 +438,112 @@ class TestSubagentIsolation:
     def test_subagent_limits_are_configurable(self, runtime: Runtime) -> None:
         assert runtime.config.agent.subagent_max_iterations >= 20
         assert runtime.config.agent.max_subagents >= 1
+
+
+class TestPermissionDialog:
+    """The question is a modal now. It owns the keyboard while it is up, which is the
+    point and also the hazard -- a modal you cannot escape is worse than a scrolling
+    line you can ignore."""
+
+    async def test_a_letter_answers_it(self, runtime: Runtime) -> None:
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
+            await pilot.pause()
+
+            await pilot.press("a")
+            assert await asyncio.wait_for(asking, timeout=2) == (True, True)
+
+    async def test_a_click_answers_it(self, runtime: Runtime) -> None:
+        """The whole reason for a dialog rather than a prompt line."""
+        import asyncio
+
+        from textual.widgets import Button
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
+            await pilot.pause()
+
+            deny = app.screen.query_one("#choice-no", Button)
+            await pilot.click(deny)
+            await pilot.pause()
+            assert await asyncio.wait_for(asking, timeout=2) == (False, False)
+
+    async def test_escape_refuses_rather_than_allows(self, runtime: Runtime) -> None:
+        """A dismissed question must never be read as consent."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm")))
+            await pilot.pause()
+
+            await pilot.press("escape")
+            assert await asyncio.wait_for(asking, timeout=2) == (False, False)
+
+    async def test_ctrl_c_still_reaches_the_app(self, runtime: Runtime) -> None:
+        """on_key must not swallow keys it does not own, or the modal is a trap."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm")))
+            await pilot.pause()
+
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert await asyncio.wait_for(asking, timeout=2) == (False, False)
+            assert not app._pending_asks
+
+    async def test_the_transcript_keeps_the_record(self, runtime: Runtime) -> None:
+        """The modal takes the question away with it when it closes."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(
+                app._confirm(PermissionRequest("bash", "uv run pytest"))
+            )
+            await pilot.pause()
+            await pilot.press("y")
+            await asyncio.wait_for(asking, timeout=2)
+            await pilot.pause()
+
+            text = notices(app)
+            assert "uv run pytest" in text
+            assert "yes" in text
+
+    async def test_an_escalation_offers_every_choice_it_carries(
+        self, runtime: Runtime
+    ) -> None:
+        """RETRY is in the default choice set and was never on offer: the old prompt
+        hardcoded continue/abort, so a recoverable failure could not be retried."""
+        import asyncio
+
+        from ramp.error.escalation import Escalation, EscalationChoice, EscalationKind
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(
+                app._escalate(
+                    Escalation(EscalationKind.RETRY_EXHAUSTED, "two attempts failed")
+                )
+            )
+            await pilot.pause()
+
+            assert isinstance(app.screen, ChoiceDialog)
+            offered = {c.value for c in app.screen.choices}
+            assert offered == {"retry", "continue", "abort"}
+
+            await pilot.press("r")
+            assert await asyncio.wait_for(asking, timeout=2) is EscalationChoice.RETRY
