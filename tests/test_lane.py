@@ -499,3 +499,60 @@ class TestTheClockKeepsRunning:
             app.status.last_text = "sentinel"
             app._tick_status()
             assert app.status.last_text == "sentinel"
+
+
+class TestClearingTheTaskList:
+    """A finished list stayed pinned with no way out: 'set' rejected both an empty
+    list and null. A user ended up parking a single "-" item there to make it inert."""
+
+    async def test_clear_empties_the_panel(self, runtime: Runtime) -> None:
+        from ramp.tool.builtin.todo import TodoInput, TodoTool
+
+        context = runtime.tool_context("test")
+        tool = TodoTool()
+        await tool.run(TodoInput(action="set", tasks=["a", "b"], in_progress=1), context)
+        assert context.todos.items
+
+        result = await tool.run(TodoInput(action="clear"), context)
+        assert context.todos.items == []
+        assert not result.is_error
+
+    async def test_an_empty_list_clears_it_too(self, runtime: Runtime) -> None:
+        """The model reaches for tasks=[] before it reads about a 'clear' action."""
+        from ramp.tool.builtin.todo import TodoInput, TodoTool
+
+        context = runtime.tool_context("test")
+        tool = TodoTool()
+        await tool.run(TodoInput(action="set", tasks=["a"]), context)
+        await tool.run(TodoInput(action="set", tasks=[]), context)
+        assert context.todos.items == []
+
+    async def test_a_cleared_list_takes_the_panel_off_screen(self, runtime: Runtime) -> None:
+        from types import SimpleNamespace
+
+        from ramp.tool.builtin.todo import TodoInput, TodoTool
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            context = runtime.tool_context("test")
+            app.loop = SimpleNamespace(tool_context=context)  # type: ignore[assignment]
+            tool = TodoTool()
+
+            await tool.run(TodoInput(action="set", tasks=["a", "b"]), context)
+            app.refresh_todos()
+            assert app.todos.display is True
+
+            await tool.run(TodoInput(action="clear"), context)
+            app.refresh_todos()
+            await pilot.pause()
+            assert app.todos.display is False
+
+    async def test_null_tasks_still_explains_the_way_out(self, runtime: Runtime) -> None:
+        from ramp.error.types import ToolError
+        from ramp.tool.builtin.todo import TodoInput, TodoTool
+
+        context = runtime.tool_context("test")
+        with pytest.raises(ToolError) as caught:
+            await TodoTool().run(TodoInput(action="set"), context)
+        assert "clear" in str(caught.value)
