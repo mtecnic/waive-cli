@@ -48,6 +48,7 @@ from ramp.tui.widgets import (
     AssistantMessage,
     Notice,
     Thinking,
+    TodoPanel,
     ToolOutput,
     UserMessage,
     looks_like_diff,
@@ -208,6 +209,10 @@ class RampApp(App[None]):
     .notice.error   { color: $ramp-error; }
     .notice.success { color: $ramp-success; }
 
+    /* Pinned above the lane, so the plan stays visible while the transcript scrolls.
+       Hidden entirely when there are no tasks. */
+    #todos { height: auto; padding: 0 2; margin: 1 0 0 0; }
+
     /* The lane occupies no rows when nothing is running: it sets display=False, and
        a hidden widget in a vertical layout takes no height. */
     #lane { height: auto; padding: 0 2; }
@@ -287,6 +292,7 @@ class RampApp(App[None]):
         # coloured band -- the most terminal-ish element on screen -- and Footer
         # permanently listed seven bindings that the hint bar carries contextually.
         yield VerticalScroll(id="transcript")
+        yield TodoPanel()
         yield ActivityLane()
         yield StatusBar(id="status")
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
@@ -529,6 +535,19 @@ class RampApp(App[None]):
     def lane(self) -> ActivityLane:
         return self.query_one(ActivityLane)
 
+    @property
+    def todos(self) -> TodoPanel:
+        return self.query_one(TodoPanel)
+
+    def refresh_todos(self) -> None:
+        """Repaint the pinned task list from the live TodoList.
+
+        Read from the loop's own ToolContext -- Runtime.tool_context() builds a fresh
+        TodoList each call, so asking it would show an empty list forever.
+        """
+        live = self.loop.tool_context.todos if self.loop else None
+        self.todos.show([(text, str(state)) for text, state in live.items] if live else [])
+
     def refresh_status(self) -> None:
         spec = modes.spec_for(self.mode)
         badges = [spec.badge]
@@ -702,6 +721,12 @@ class RampApp(App[None]):
                     await self.write(f"a pre_tool hook blocked {name}", "warning")
                 elif result.metadata.get("hook_fired"):
                     await self.write(f"post_tool hook ran after {name}")
+
+                if name == "todo" and not result.is_error:
+                    # The list is state, not an event. It goes to the pinned panel
+                    # instead of leaving a fresh copy of itself in the transcript.
+                    self.refresh_todos()
+                    return
 
                 if result.is_error:
                     # A failure is the thing you are watching for. It never folds, never
