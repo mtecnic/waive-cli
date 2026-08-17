@@ -226,6 +226,21 @@ def _plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str
     return ""
 
 
+def _failure_reason(result: ToolResult) -> str:
+    """Why a call failed, in a form fit for a headline.
+
+    Tool errors reach the model as "[invalid_arguments] tasks is required…". The
+    bracketed kind is an internal name and has no business on screen, but the sentence
+    after it is exactly what the user needs -- without it a failed call reads as a bare
+    verb ("Planned") with the reason buried in a body they have to open.
+    """
+    first = result.content.strip().split("\n", 1)[0]
+    if first.startswith("["):
+        _, _, rest = first.partition("]")
+        first = rest.strip() or first
+    return first if len(first) <= 70 else first[:70] + "…"
+
+
 def _bare(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     """Fall back to the first line of content, for tools with nothing structured."""
     first = result.content.strip().split("\n", 1)[0]
@@ -267,7 +282,11 @@ def describe(tool: str, result: ToolResult, workdir: Path | None = None) -> str:
         )
     except Exception:  # pragma: no cover - a summariser must never break rendering
         detail = ""
+
     head = verb(kind)
+    if result.is_error and not detail:
+        reason = _failure_reason(result)
+        return f"{head} — {reason}" if reason else head
     return f"{head} {detail}" if detail else head
 
 

@@ -217,3 +217,29 @@ class TestFallbacks:
             metadata={"total_lines": 5, "shown": 5},
         )
         assert "[id]" in safe(describe("read_file", result, tmp_path)).replace("\\[", "[")
+
+
+class TestFailureHeadlines:
+    """A failed call used to render as a bare verb -- "✗ Planned" -- with the reason
+    only inside a body the user had to open. Reported from a real session."""
+
+    def test_the_reason_reaches_the_headline(self) -> None:
+        result = ToolResult(
+            content="[invalid_arguments] tasks is required for action='set'", is_error=True
+        )
+        assert describe("todo", result) == "Planned — tasks is required for action='set'"
+
+    def test_the_internal_error_kind_is_not_shown(self) -> None:
+        """The plan's proof: no raw internals may appear on screen."""
+        result = ToolResult(content="[not_found] no such file: src/x.py", is_error=True)
+        assert "not_found" not in describe("read_file", result)
+        assert "no such file: src/x.py" in describe("read_file", result)
+
+    def test_a_summariser_that_already_explained_is_left_alone(self, tmp_path: Path) -> None:
+        """terminal says "exit 1" itself; appending the raw output would double up."""
+        result = ToolResult(
+            content="tests failed",
+            is_error=True,
+            metadata={"exit_code": 1, "command": "pytest -q"},
+        )
+        assert describe("terminal", result, tmp_path) == "Ran pytest -q · exit 1"

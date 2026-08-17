@@ -36,9 +36,15 @@ class TodoList:
 
 
 class TodoInput(BaseModel):
-    action: str = Field(description="'set' to replace the list, or 'show' to display it")
+    action: str = Field(
+        description="'set' to replace the list, 'clear' to remove it, or 'show' to display it"
+    )
     tasks: list[str] | None = Field(
-        default=None, description="Task descriptions, in order, for action='set'"
+        default=None,
+        description=(
+            "Task descriptions, in order, for action='set'. An empty list clears the "
+            "list, the same as action='clear'."
+        ),
     )
     in_progress: int | None = Field(
         default=None, ge=1, description="1-based index of the task currently being worked on"
@@ -53,7 +59,9 @@ class TodoTool(ToolBase[TodoInput]):
     description = (
         "Track a multi-step task. Call with action='set' and the full list, marking "
         "which item is in progress and which are done. Update it as you go -- it is "
-        "how the user follows what you are doing. Skip it for single-step work."
+        "how the user follows what you are doing. Skip it for single-step work. "
+        "Call action='clear' once the work is finished and the list is no longer "
+        "worth showing."
     )
     toolset = "planning"
     permission_action = None
@@ -64,6 +72,14 @@ class TodoTool(ToolBase[TodoInput]):
         todos = context.todos
         if todos is None:
             raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no task list in this context")
+
+        if args.action == "clear" or (args.action == "set" and args.tasks == []):
+            # There was no way out of a finished list: 'set' rejected both an empty
+            # list and null, so the last five completed items stayed pinned on screen
+            # until some unrelated task happened to replace them. A user hit this and
+            # ended up parking a single "-" item there to make it inert.
+            todos.items = []
+            return ToolResult(content="[task list cleared]", metadata={"done": 0, "total": 0})
 
         if args.action == "show":
             return ToolResult(
@@ -76,10 +92,15 @@ class TodoTool(ToolBase[TodoInput]):
 
         if args.action != "set":
             raise ToolError(
-                ToolErrorKind.INVALID_ARGS, f"action must be 'set' or 'show', got {args.action!r}"
+                ToolErrorKind.INVALID_ARGS,
+                f"action must be 'set', 'clear' or 'show', got {args.action!r}",
             )
-        if not args.tasks:
-            raise ToolError(ToolErrorKind.INVALID_ARGS, "tasks is required for action='set'")
+        if args.tasks is None:
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS,
+                "tasks is required for action='set'; pass an empty list or "
+                "action='clear' to remove the list",
+            )
 
         completed = set(args.completed or [])
         items: list[tuple[str, TodoState]] = []
