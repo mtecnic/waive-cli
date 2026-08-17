@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ramp.context import project, workspace
 from ramp.context.memory import MemoryStore
-from ramp.context.prompt import build_base_prompt, format_section
+from ramp.context.prompt import build_base_prompt, build_subagent_prompt, format_section
 from ramp.context.skills import SkillManager
 from ramp.util.log import get_logger
 
@@ -71,6 +71,12 @@ class ContextBuilder:
     include_planning: bool = True
     plan_mode: bool = False
     model_ref: str | None = None
+    # A delegated worker gets a different prompt entirely, not the main one with
+    # sections switched off -- see prompt.build_subagent_prompt.
+    subagent: bool = False
+    # No one is watching: cron, evals, or a piped `ramp run`. Changes what the prompt
+    # says to do when blocked.
+    non_interactive: bool = False
 
     _frozen: str | None = field(default=None, init=False, repr=False)
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
@@ -93,10 +99,15 @@ class ContextBuilder:
             return self._frozen
 
         parts = PromptParts(
-            base=build_base_prompt(
-                include_planning=self.include_planning,
-                plan_mode=self.plan_mode,
-                model_ref=self.model_ref,
+            base=(
+                build_subagent_prompt(model_ref=self.model_ref)
+                if self.subagent
+                else build_base_prompt(
+                    include_planning=self.include_planning,
+                    plan_mode=self.plan_mode,
+                    non_interactive=self.non_interactive,
+                    model_ref=self.model_ref,
+                )
             )
         )
         parts.environment = _environment_block(self.workdir)

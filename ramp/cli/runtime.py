@@ -66,6 +66,11 @@ class Runtime:
     ignore: IgnoreRules
     output_store: OutputStore
     plan_mode: bool = False
+    # Nobody is watching this run: cron, evals, or a piped `ramp run`. Until now this
+    # was passed to PermissionManager and dropped, so the only thing it changed was
+    # how an unhandled "ask" was refused. It also decides what the prompt says to do
+    # when the agent is blocked -- there is no point telling it to ask a question.
+    non_interactive: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
 
@@ -139,6 +144,7 @@ class Runtime:
             hooks=hooks,
             ignore=ignore,
             output_store=output_store,
+            non_interactive=non_interactive,
         )
 
     async def aclose(self) -> None:
@@ -173,6 +179,22 @@ class Runtime:
             )
         return self._terminals[session_id]
 
+    def subagent_context_builder(self) -> ContextBuilder:
+        """The prompt assembly for a delegated worker.
+
+        A method rather than an inline literal so a test can assert that a subagent
+        really does get the subagent prompt. Built inside the runner closure, that
+        wiring was only observable by running a whole turn against a model -- which is
+        how a prompt written for subagents ends up never reaching one.
+        """
+        return ContextBuilder(
+            workdir=self.workdir,
+            memory=self.memory,
+            skills=self.skills,
+            subagent=True,
+            model_ref=self.config.model.default,
+        )
+
     def subagent_runner(self) -> Callable[[str], Awaitable[str]]:
         """Builds the callable that runs one subagent turn.
 
@@ -192,13 +214,7 @@ class Runtime:
                 store=self.store,
                 registry=self.registry,
                 providers=self.providers,
-                context_builder=ContextBuilder(
-                    workdir=self.workdir,
-                    memory=self.memory,
-                    skills=self.skills,
-                    include_planning=False,
-                    model_ref=self.config.model.default,
-                ),
+                context_builder=self.subagent_context_builder(),
                 tool_context=context,
                 # Its own escalator, never the user's. A subagent that gets stuck
                 # returns what it has; it must not raise a prompt the user did not
@@ -276,6 +292,7 @@ class Runtime:
                 memory=self.memory,
                 skills=self.skills,
                 plan_mode=self.plan_mode,
+                non_interactive=self.non_interactive,
                 model_ref=model_ref or self.config.model.default,
             ),
             tool_context=self.tool_context(session_id),

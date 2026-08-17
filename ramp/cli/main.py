@@ -128,8 +128,21 @@ async def _run_agent(
     if packs:
         overrides["tool"] = {"packs": packs}
 
+    # A piped run has nobody at the keyboard. headless.py's _ask already knows this --
+    # it answers "" to every question when stdin is not a tty -- so without this the
+    # agent was told to stop and ask when blocked, and then had its question silently
+    # answered "no".
+    #
+    # Deliberately not `--yes`: that pre-approves *permission* prompts, which is a
+    # different thing from nobody being there. Someone running with --yes is still
+    # watching and can still answer a question about an ambiguous requirement.
+    unattended = not sys.stdin.isatty()
+
     runtime = await Runtime.create(
-        workdir=workdir, profile=profile, cli_overrides=overrides or None
+        workdir=workdir,
+        profile=profile,
+        cli_overrides=overrides or None,
+        non_interactive=unattended,
     )
     runtime.plan_mode = plan_mode
     # Wired unconditionally: an unwired prompt handler is what made the previous
