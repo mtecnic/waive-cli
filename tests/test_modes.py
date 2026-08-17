@@ -547,3 +547,117 @@ class TestPermissionDialog:
 
             await pilot.press("r")
             assert await asyncio.wait_for(asking, timeout=2) is EscalationChoice.RETRY
+
+
+class TestAutoModeFromTheDialog:
+    """The dialog can turn asking off for the rest of the session. It is the most
+    consequential button in the app, so most of what is asserted here is about it
+    being hard to press by accident rather than about it working."""
+
+    async def test_it_switches_the_dial_and_allows_the_call(
+        self, runtime: Runtime
+    ) -> None:
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.mode is not Mode.AUTO
+
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm -rf")))
+            await pilot.pause()
+            await pilot.press("!")
+
+            assert await asyncio.wait_for(asking, timeout=2) == (True, False)
+            assert app.mode is Mode.AUTO
+            assert runtime.permission.mode == "auto"
+
+    async def test_later_calls_stop_asking(self, runtime: Runtime) -> None:
+        """The whole point: no dialog at all from that moment on."""
+        import asyncio
+
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            first = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
+            await pilot.pause()
+            await pilot.press("!")
+            await asyncio.wait_for(first, timeout=2)
+            await pilot.pause()
+
+            decision = await runtime.permission.check("bash", "ls -la")
+            assert decision.allowed
+            assert not isinstance(app.screen, ChoiceDialog), "nothing should be asked"
+
+    async def test_it_remembers_no_rule_of_its_own(self, runtime: Runtime) -> None:
+        """A standing rule would outlive the mode and grant this action again after
+        the user stepped back to NORMAL. The dial is the only thing that changes."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "ls")))
+            await pilot.pause()
+            await pilot.press("!")
+            allowed, remember = await asyncio.wait_for(asking, timeout=2)
+            assert (allowed, remember) == (True, False)
+
+            await app.set_mode(Mode.NORMAL)
+            assert runtime.permission.mode == "dev"
+
+    async def test_it_is_not_the_focused_button(self, runtime: Runtime) -> None:
+        """Enter must not reach it. The focused choice is the least consequential one."""
+        import asyncio
+
+        from textual.widgets import Button
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm")))
+            await pilot.pause()
+
+            focused = app.focused
+            assert isinstance(focused, Button)
+            assert focused.id == "choice-yes"
+
+            await pilot.press("escape")
+            await asyncio.wait_for(asking, timeout=2)
+
+    async def test_escape_never_reaches_it(self, runtime: Runtime) -> None:
+        """Auto is the last choice, and escape_value used to default to the last one."""
+        import asyncio
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm")))
+            await pilot.pause()
+            await pilot.press("escape")
+
+            assert await asyncio.wait_for(asking, timeout=2) == (False, False)
+            assert app.mode is not Mode.AUTO
+
+    async def test_an_escalation_never_offers_it(self, runtime: Runtime) -> None:
+        """A question about retrying has no business turning off permission prompts."""
+        import asyncio
+
+        from ramp.error.escalation import Escalation, EscalationKind
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asking = asyncio.create_task(
+                app._escalate(Escalation(EscalationKind.DOOM_LOOP, "stuck"))
+            )
+            await pilot.pause()
+
+            assert isinstance(app.screen, ChoiceDialog)
+            assert "auto" not in {c.value for c in app.screen.choices}
+
+            await pilot.press("a")
+            await asyncio.wait_for(asking, timeout=2)
