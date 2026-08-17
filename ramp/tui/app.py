@@ -20,6 +20,7 @@ import asyncio
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 from textual import on, work
@@ -27,7 +28,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Footer, Header, Static
+from textual.widgets import Static
 
 from ramp.agent.goal import GoalTurn, TurnResult
 from ramp.agent.loop import AgentLoop
@@ -40,6 +41,7 @@ from ramp.session.actor import SessionActor
 from ramp.tui import modes
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.input import PromptInput
+from ramp.tui.theme import resolve, styled
 from ramp.tui.widgets import AssistantMessage, Notice, Thinking, ToolOutput, UserMessage
 
 
@@ -76,9 +78,9 @@ class StatusBar(Static):
 
         right = []
         if model:
-            right.append(f"[dim]{model.rsplit('/', 1)[-1]}[/]")
+            right.append(styled("muted", model.rsplit("/", 1)[-1]))
         if context:
-            right.append(f"[dim]ctx {context}[/]")
+            right.append(styled("muted", f"ctx {context}"))
         right.extend(modes or [])
 
         self.last_text = "  ·  ".join(left) + ("   " + "  ".join(right) if right else "")
@@ -86,16 +88,34 @@ class StatusBar(Static):
 
 
 class HintBar(Static):
-    """One line under the prompt: slash-command matches, or the key hints."""
+    """One line under the prompt: slash-command matches, or the key hints.
 
-    DEFAULT = "[dim]/help · enter sends · shift+enter newline · tab completes[/]"
+    This replaced Textual's Footer, which listed all seven bindings permanently. A
+    fixed wall of shortcuts is read once and then becomes furniture, so the bar shows a
+    few keys relevant to the current state and always points at ``/help`` for the rest.
+    The rule that no binding may be undiscoverable still holds -- it is now satisfied by
+    the bar plus ``/help``, and tested against the rendered text rather than the
+    binding list.
+    """
+
+    # Four fit comfortably at 80 columns with the trailing pointer.
+    SHOWN = 4
+
+    DEFAULT = styled("faint", "/help  ·  enter sends  ·  shift+enter newline  ·  tab completes")
+
+    def show_keys(self, bindings: list[Binding], *, busy: bool) -> None:
+        """Advertise the keys that can do something right now."""
+        relevant = [b for b in bindings if busy or b.action != "cancel"]
+        shown = relevant[: self.SHOWN]
+        keys = "  ·  ".join(f"{b.key} {b.description.lower()}" for b in shown)
+        self.update(styled("faint", f"{keys}  ·  /help for the rest"))
 
     def show(self, matches: list[str]) -> None:
         if not matches:
             self.update(self.DEFAULT)
             return
-        shown = "  ".join(f"[cyan]/{m}[/]" for m in matches[:8])
-        more = f" [dim]+{len(matches) - 8} more[/]" if len(matches) > 8 else ""
+        shown = "  ".join(styled("accent", f"/{m}") for m in matches[:8])
+        more = styled("faint", f"  +{len(matches) - 8} more") if len(matches) > 8 else ""
         self.update(f"{shown}{more}")
 
 
@@ -107,54 +127,104 @@ class RampApp(App[None]):
     # cover discovery, so the palette is redundant here.
     ENABLE_COMMAND_PALETTE = False
 
+    def get_css_variables(self) -> dict[str, str]:
+        """Make the palette available to CSS and to markup.
+
+        Overriding here rather than ``get_theme_variable_defaults`` because variable
+        substitution is a single pass: a default of ``$foreground`` would reach the
+        parser verbatim and fail every rule that used it. By this point the theme's own
+        variables are resolved, so the greys can be derived from them.
+
+        The same mapping becomes ``App.theme_variables``, which is what resolves
+        ``[$ramp-muted]`` in markup -- so CSS and markup cannot disagree.
+        """
+        variables = super().get_css_variables()
+        return {**variables, **resolve(variables)}
+
     CSS = """
     Screen { layout: vertical; }
 
     #transcript { height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }
 
+    /* One left rail, one weight. The prompt gets a different treatment below so a
+       submitted message and an empty input box are never confusable. */
     .user-message {
         margin: 1 0 0 0;
         padding: 0 0 0 1;
-        border-left: thick $accent;
+        border-left: thick $ramp-accent;
+        color: $ramp-text;
     }
-    .assistant-message { margin: 0 0 1 0; padding: 0; }
+    .assistant-message { margin: 0 0 1 0; padding: 0 0 0 2; }
+    /* Textual paints inline code orange, which is a colour the palette does not
+       otherwise use and reads louder than the prose around it. */
+    .assistant-message MarkdownBlock > .code_inline {
+        color: $ramp-accent;
+        background: transparent;
+        text-style: none;
+    }
 
-    .tool-output { margin: 0 0 1 0; }
+    /* Collapsible ships with a full-width hkey rule along its top and a surface
+       background. Stacked, that drew a horizontal ruler between every tool call --
+       the single loudest piece of terminal furniture on screen. */
+    .tool-output {
+        margin: 0 0 1 0;
+        border: none;
+        background: transparent;
+        padding: 0;
+    }
+    .tool-output > CollapsibleTitle {
+        padding: 0;
+        color: $ramp-muted;
+        text-style: none;
+    }
+    .tool-output > CollapsibleTitle:focus {
+        background: transparent;
+        color: $ramp-accent;
+        text-style: none;
+    }
+    .tool-output > Contents { padding: 0 0 0 1; }
+
+    /* Tool output is FULL brightness by default. It used to be uniformly muted,
+       which dimmed stack traces -- exactly the content this widget exists to show.
+       Muting is now opt-in for uneventful results. */
     .tool-body {
         padding: 0 0 0 2;
-        color: $text-muted;
-        border-left: solid $primary-darken-2;
+        color: $ramp-text;
+        border-left: solid $ramp-faint;
     }
+    .tool-output.quiet .tool-body { color: $ramp-muted; }
 
-    .notice { color: $text-muted; margin: 0 0 0 1; }
-    .notice.warning { color: $warning; }
-    .notice.error { color: $error; }
-    .notice.success { color: $success; }
-    .thinking { color: $text-muted; margin: 0 0 0 1; }
+    .notice { color: $ramp-muted; margin: 0 0 1 0; padding: 0 0 0 2; }
+    .notice.warning { color: $ramp-warning; }
+    .notice.error   { color: $ramp-error; }
+    .notice.success { color: $ramp-success; }
 
-    #status { height: 1; background: $panel; color: $text-muted; padding: 0 2; }
-    #hint { height: 1; padding: 0 3; color: $text-muted; }
+    #status { height: 1; background: $panel; color: $ramp-muted; padding: 0 2; }
+    #hint   { height: 1; padding: 0 2; color: $ramp-faint; }
 
-    /* The prompt needs visible chrome. A borderless TextArea with no content is an
-       invisible blank line, and the user cannot tell the app takes input. */
+    /* The rail is the transcript's mark for "you said this". The prompt keeps a rail
+       of its own but never the accent one, or a submitted message and an empty input
+       box read as the same thing; focus shows as a lift in the background instead. */
     #prompt {
         border: none;
-        border-left: thick $accent;
-        background: $boost;
+        border-left: thick $ramp-faint;
+        background: $surface;
         padding: 0 1;
         max-height: 12;
     }
-    #prompt:focus { border-left: thick $success; }
+    #prompt:focus { background: $boost; }
     """
 
+    # Order is display order: the hint bar shows the first few that apply, and /help
+    # prints the list. Most-reached-for first, quit last.
     BINDINGS: ClassVar = [
-        Binding("ctrl+c", "cancel", "Cancel", priority=True),
-        Binding("ctrl+d", "quit", "Quit", priority=True),
-        Binding("ctrl+l", "clear", "Clear"),
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
-        Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
+        Binding("ctrl+c", "cancel", "Cancel", priority=True),
         Binding("ctrl+u", "undo", "Undo", priority=True),
         Binding("ctrl+r", "show_diff", "Diff", priority=True),
+        Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
+        Binding("ctrl+l", "clear", "Clear"),
+        Binding("ctrl+d", "quit", "Quit", priority=True),
     ]
 
     def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
@@ -182,12 +252,13 @@ class RampApp(App[None]):
     # --- layout ---------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=False)
+        # Two chrome rows when idle. Header showed the app's own name in a full-width
+        # coloured band -- the most terminal-ish element on screen -- and Footer
+        # permanently listed seven bindings that the hint bar carries contextually.
         yield VerticalScroll(id="transcript")
         yield StatusBar(id="status")
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
         yield HintBar(HintBar.DEFAULT, id="hint")
-        yield Footer()
 
     @property
     def transcript(self) -> VerticalScroll:
@@ -204,6 +275,17 @@ class RampApp(App[None]):
     async def write(self, text: str, level: str = "info") -> None:
         """Append a one-line notice -- the common case for commands and events."""
         await self.mount_widget(Notice(text, level))
+
+    async def write_block(self, lines: list[str], level: str = "info") -> None:
+        """Append several lines as ONE notice.
+
+        Seven command handlers used to emit N separate zero-margin widgets in a loop,
+        which is the real reason command output rendered as a solid block -- margins
+        were only half the story. One widget means one margin to tune.
+        """
+        rendered = [line for line in lines if line is not None]
+        if rendered:
+            await self.mount_widget(Notice("\n".join(rendered), level))
 
     async def mount_widget(self, widget: Widget) -> None:
         await self.transcript.mount(widget)
@@ -222,16 +304,19 @@ class RampApp(App[None]):
         self.actor = actor
         self.loop = loop
         self.session_id = session.id
-        self.sub_title = f"{self.runtime.workdir}  ·  {session.id[:8]}"
-
         self.refresh_status()
-        await self.write(
-            "ready — /help for commands · shift+tab changes mode · ctrl+u undo",
-            "success",
-        )
-        await self.write(
-            f"{modes.spec_for(self.mode).badge}  {modes.spec_for(self.mode).summary}"
-        )
+
+        # Where you are and what mode you are in, said once. This used to live in a
+        # permanent Header band plus a green "ready" line -- green being reserved for
+        # things that actually succeeded, and a header being furniture you stop seeing
+        # after the first minute.
+        spec = modes.spec_for(self.mode)
+        home = str(Path.home())
+        where = str(self.runtime.workdir).replace(home, "~")
+        await self.write_block([
+            styled("muted", f"{where}  ·  session {session.id[:8]}"),
+            f"{spec.badge}  {styled('muted', spec.summary)}",
+        ])
         self.prompt.focus()
         self.consume_events()
 
@@ -374,7 +459,7 @@ class RampApp(App[None]):
             self.prompt.focus()
         else:
             await self.write(
-                f"[dim]({len(self._pending_asks) - 1} more question(s) queued)[/]"
+                styled("faint", f"({len(self._pending_asks) - 1} more question(s) queued)")
             )
         return await future
 
@@ -399,17 +484,29 @@ class RampApp(App[None]):
 
     # --- status ---------------------------------------------------------------------
 
+    @property
+    def key_bindings(self) -> list[Binding]:
+        """The bindings, typed. BINDINGS also accepts tuples, which /help cannot read."""
+        return [b for b in self.BINDINGS if isinstance(b, Binding)]
+
     def refresh_status(self) -> None:
         spec = modes.spec_for(self.mode)
-        badges = [f"[{spec.colour}][reverse] {spec.label} [/][/]"]
+        badges = [spec.badge]
         if self.runtime.config.tool.packs:
-            badges.append(f"[reverse] {'+'.join(self.runtime.config.tool.packs).upper()} [/]")
+            packs = "+".join(self.runtime.config.tool.packs).upper()
+            badges.append(styled("muted", packs))
 
         elapsed = (
             f"{time.monotonic() - self._turn_started:.0f}s"
             if self._busy and self._turn_started
             else ""
         )
+
+        # The hint bar follows the same refresh, so the keys on offer track what the
+        # app can actually do -- cancel appears only while there is a turn to cancel.
+        hint = self.query("#hint")
+        if hint and not self.prompt.suggestions():
+            hint.first(HintBar).show_keys(self.key_bindings, busy=self._busy)
 
         self.status.show(
             state="working" if self._busy else "ready",

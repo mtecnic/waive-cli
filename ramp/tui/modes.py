@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from ramp.tui.theme import styled
+
 
 class Mode(StrEnum):
     PLAN = "plan"
@@ -30,11 +32,15 @@ class ModeSpec:
     summary: str
     permission: str  # the underlying permission preset
     plan: bool
-    colour: str
+    # A palette role, never a colour name. Only AUTO carries a real colour: it is the
+    # one mode where not noticing has consequences. The rest share the single accent,
+    # because a reversed block per mode was the heaviest possible treatment applied to
+    # the least-changing information on screen.
+    role: str
 
     @property
     def badge(self) -> str:
-        return f"[{self.colour}][reverse] {self.label} [/][/]"
+        return styled(self.role, self.label)
 
 
 # Ordered least to most autonomous. The cycle follows this list.
@@ -45,7 +51,7 @@ SPECS: tuple[ModeSpec, ...] = (
         "investigate only — editing and shell tools are withheld",
         permission="safe",
         plan=True,
-        colour="cyan",
+        role="accent",
     ),
     ModeSpec(
         Mode.MANUAL,
@@ -53,7 +59,7 @@ SPECS: tuple[ModeSpec, ...] = (
         "approve every change and every command",
         permission="safe",
         plan=False,
-        colour="yellow",
+        role="accent",
     ),
     ModeSpec(
         Mode.NORMAL,
@@ -61,7 +67,7 @@ SPECS: tuple[ModeSpec, ...] = (
         "edits apply automatically, shell commands ask",
         permission="dev",
         plan=False,
-        colour="green",
+        role="accent",
     ),
     ModeSpec(
         Mode.AUTO,
@@ -69,7 +75,7 @@ SPECS: tuple[ModeSpec, ...] = (
         "never ask — edits and commands both run unattended",
         permission="auto",
         plan=False,
-        colour="red",
+        role="warning",
     ),
 )
 
