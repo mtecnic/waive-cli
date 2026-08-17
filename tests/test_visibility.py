@@ -35,14 +35,58 @@ def notices(app: RampApp) -> str:
 
 
 class TestBindingsAreDiscoverable:
-    def test_no_binding_is_hidden_from_the_footer(self) -> None:
+    """Textual's Footer used to list every binding permanently. It is gone, so these
+    assert against what is actually rendered now -- the hint bar and /help -- rather
+    than against the binding list, which proves nothing about what reached the screen.
+    """
+
+    def test_no_binding_is_hidden(self) -> None:
         """A binding nobody can discover is a binding nobody uses."""
         hidden = [b for b in RampApp.BINDINGS if getattr(b, "show", True) is False]
         assert hidden == [], f"hidden bindings: {[b.key for b in hidden]}"
 
-    def test_the_footer_advertises_undo_and_diff(self) -> None:
-        keys = {b.key for b in RampApp.BINDINGS}
-        assert {"ctrl+u", "ctrl+r", "ctrl+l"} <= keys
+    async def test_help_prints_every_binding(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "help", "")
+            await pilot.pause()
+
+            text = notices(app)
+            for binding in app.key_bindings:
+                assert binding.key in text, f"{binding.key} is not in /help"
+
+    async def test_the_hint_bar_offers_keys_not_just_slash_commands(
+        self, runtime: Runtime
+    ) -> None:
+        from ramp.tui.app import HintBar
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.refresh_status()
+            await pilot.pause()
+
+            hint = str(app.query_one("#hint", HintBar).render())
+            assert "shift+tab" in hint
+            assert "/help" in hint
+
+    async def test_cancel_is_offered_only_while_there_is_something_to_cancel(
+        self, runtime: Runtime
+    ) -> None:
+        from ramp.tui.app import HintBar
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.refresh_status()
+            await pilot.pause()
+            assert "ctrl+c" not in str(app.query_one("#hint", HintBar).render())
+
+            app._busy = True
+            app.refresh_status()
+            await pilot.pause()
+            assert "ctrl+c" in str(app.query_one("#hint", HintBar).render())
 
 
 class TestFilesChanged:
@@ -310,3 +354,50 @@ class TestCommandCoverage:
     def test_every_command_is_documented(self) -> None:
         for command in COMMANDS.commands:
             assert command.summary
+
+
+class TestOnePalette:
+    """The TUI ran two colour systems at once: Textual design tokens in CSS and 83
+    hardcoded Rich colour names in Python strings. A Notice was coloured by both, and
+    the same meaning could render as two different hues depending on which path made
+    it. These keep the second system from growing back.
+    """
+
+    def test_no_hardcoded_colour_names_in_the_tui(self) -> None:
+        import re
+
+        tui = Path(__file__).resolve().parent.parent / "ramp" / "tui"
+        pattern = re.compile(r"\[(dim|cyan|green|red|yellow|blue|magenta|reverse)[\] ]")
+        offenders = [
+            f"{path.name}:{n}: {line.strip()}"
+            for path in sorted(tui.glob("*.py"))
+            for n, line in enumerate(path.read_text().splitlines(), 1)
+            if pattern.search(line) and "theme.py" not in path.name
+        ]
+        assert offenders == [], "hardcoded colours:\n" + "\n".join(offenders)
+
+    def test_every_role_resolves_to_a_real_colour(self) -> None:
+        """A role that resolves to the literal string '$foreground' would reach the CSS
+        parser unresolved and take every rule using it down at startup.
+        """
+        from ramp.tui.theme import TOKENS, resolve
+
+        resolved = resolve({"foreground": "#e0e0e0", "primary": "#0087d7",
+                            "success": "#00af5f", "error": "#d70000",
+                            "warning": "#d78700", "surface": "#121212"})
+        assert set(resolved) == set(TOKENS)
+        for name, value in resolved.items():
+            assert value.startswith("#"), f"{name} did not resolve: {value}"
+
+    def test_the_greys_are_actually_grey(self) -> None:
+        """Markup has no background to blend an alpha against, so a token left as
+        "#e0e0e0 60%" renders at full brightness -- a palette where nothing is muted.
+        """
+        from ramp.tui.theme import resolve
+
+        resolved = resolve({"foreground": "#e0e0e0", "surface": "#121212",
+                            "primary": "#0087d7", "success": "#00af5f",
+                            "error": "#d70000", "warning": "#d78700"})
+        assert resolved["ramp-text"] == "#e0e0e0"
+        assert resolved["ramp-muted"] < resolved["ramp-text"]
+        assert resolved["ramp-faint"] < resolved["ramp-muted"]

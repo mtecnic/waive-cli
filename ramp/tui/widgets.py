@@ -16,9 +16,11 @@ per role.
 
 from __future__ import annotations
 
-from rich.syntax import Syntax
 from rich.text import Text
 from textual.widgets import Collapsible, Markdown, Static
+
+from ramp.tui.markup import safe
+from ramp.tui.theme import styled
 
 # Tool output longer than this starts collapsed; short output is always visible,
 # because collapsing three lines costs a keystroke and saves nothing.
@@ -87,16 +89,24 @@ class ToolOutput(Collapsible):
         )
         lines = content.count("\n") + 1
 
-        mark = "[red]✗[/]" if is_error else "[green]✓[/]"
+        # Two status glyphs used to sit side by side: Collapsible's own disclosure
+        # arrow and a tick of ours. The arrow already says "there is more here", so it
+        # is the only marker for ordinary rows -- and a green tick on every success
+        # spends the one colour that should mean "this mattered". Only failure is
+        # marked, and only failure is coloured.
+        mark = f"{styled('error', '✗')} " if is_error else ""
         summary = _summary(content, diff)
-        timing = f" [dim]{duration_ms:.0f}ms[/]" if duration_ms else ""
-        title = f"{mark} [bold]{name}[/]  {summary}{timing}"
+        timing = styled("faint", f"  {duration_ms:.0f}ms") if duration_ms else ""
+        title = f"{mark}{styled('muted', safe(name))}  {summary}{timing}"
 
+        classes = "tool-output error" if is_error else "tool-output quiet"
         super().__init__(
             body,
             title=title,
             collapsed=not is_error and lines > COLLAPSE_OVER_LINES,
-            classes="tool-output error" if is_error else "tool-output",
+            classes=classes,
+            collapsed_symbol="\u203a",
+            expanded_symbol="\u2304",
         )
 
 
@@ -105,13 +115,13 @@ def _summary(content: str, diff: str | None) -> str:
     if diff:
         added = sum(1 for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
         removed = sum(1 for line in diff.splitlines() if line.startswith("-") and not line.startswith("---"))
-        return f"[dim][green]+{added}[/] [red]-{removed}[/][/]"
+        return f"{styled('success', f'+{added}')} {styled('error', f'-{removed}')}"
 
     first = content.strip().split("\n", 1)[0]
     lines = content.count("\n") + 1
-    extra = f" [dim](+{lines - 1} lines)[/]" if lines > 1 else ""
+    extra = styled("faint", f"  +{lines - 1} lines") if lines > 1 else ""
     clipped = first if len(first) <= 70 else first[:70] + "…"
-    return f"[dim]{clipped}[/]{extra}"
+    return f"{styled('muted', safe(clipped))}{extra}"
 
 
 def _body_text(content: str, diff: str | None) -> str:
@@ -124,23 +134,37 @@ def _body_text(content: str, diff: str | None) -> str:
     return text
 
 
-def _render_diff(diff: str) -> Syntax:
-    """Syntax-highlight a unified diff, so + and - read at a glance."""
-    return Syntax(
-        diff, "diff", theme="ansi_dark", background_color="default", word_wrap=False
-    )
+def _render_diff(diff: str) -> str:
+    """Mark up a unified diff, so + and - read at a glance.
+
+    Hand-rolled rather than Rich's ``Syntax(theme="ansi_dark")``, which was a third
+    colour system on screen: it paints additions lime and deletions hot pink, several
+    steps louder than anything else in the transcript and unrelated to the theme.
+    Here green and red mean added and removed, at the same weight as everywhere else.
+    """
+    out = []
+    for line in diff.splitlines():
+        if line.startswith(("+++", "---")):
+            out.append(styled("faint", safe(line)))
+        elif line.startswith("@@"):
+            out.append(styled("muted", safe(line)))
+        elif line.startswith("+"):
+            out.append(styled("success", safe(line)))
+        elif line.startswith("-"):
+            out.append(styled("error", safe(line)))
+        else:
+            out.append(styled("muted", safe(line)))
+    return "\n".join(out)
 
 
 class Notice(Static):
     """A one-line event: checkpoint, compaction, doom loop, error."""
 
     def __init__(self, text: str, level: str = "info") -> None:
-        colour = {
-            "warning": "yellow",
-            "error": "red",
-            "success": "green",
-        }.get(level, "dim")
-        super().__init__(f"[{colour}]{text}[/]", classes=f"notice {level}")
+        # Colour comes from the ``.notice.<level>`` CSS rule alone. This used to also
+        # wrap the text in a Rich colour name, so a notice was coloured twice by two
+        # systems that could disagree.
+        super().__init__(text, classes=f"notice {level}")
         # Textual 8.x Static does not expose its content back, and both tests and any
         # future transcript search need to read what was displayed.
         self.notice_text = text
@@ -170,11 +194,11 @@ class Thinking(Static):
         self._tokens += added_tokens
         self._text += text
 
-        spinner = f"[cyan]{self.FRAMES[self._frame]}[/]"
+        spinner = styled("accent", self.FRAMES[self._frame])
         if self._text.strip():
             tail = " ".join(self._text.split())[-self.TAIL_CHARS :]
-            self.update(f"{spinner} [dim italic]{tail}[/]")
+            self.update(f"{spinner} {styled('faint', safe(tail))}")
             return
 
-        suffix = f" [dim]({self._tokens} tokens)[/]" if self._tokens else ""
-        self.update(f"{spinner} [dim]thinking…[/]{suffix}")
+        suffix = styled("faint", f"  ({self._tokens} tokens)") if self._tokens else ""
+        self.update(f"{spinner} {styled('muted', 'thinking…')}{suffix}")
