@@ -98,6 +98,29 @@ its first line.
 - `AssistantMessage` is a `Markdown` widget; streamed text re-renders as it grows,
   because markdown cannot be rendered incrementally.
 - `ToolOutput` is a `Collapsible`. Errors start expanded, long successes collapsed.
+- **Tool work does not live in the transcript.** `tui/lane.py` holds an `ActivityLane`
+  (one line above the prompt, narrating in the present tense while a call runs) and an
+  `ActivityGroup` (a run of consecutive same-kind calls folded to one line, holding
+  every member's output inside it). Failures never fold: they mount on their own,
+  expanded, at full brightness. `/last` reprints the most recent run.
+- **`tui/presentation.py` owns every user-facing description of a tool call.** It reads
+  `ToolResult.metadata`, never the model-facing string. Adding a tool means adding an
+  entry *and* a test — `tests/test_presentation.py` asserts every entry has one, because
+  the exact failure to avoid is a lookup table nobody wired up.
+- **`tui/theme.py` is the only place a colour is named.** Call sites ask for a role
+  (`text`, `muted`, `faint`, `accent`, `success`, `error`, `warning`). Two things about
+  it are non-obvious: the palette is injected via `get_css_variables`, not
+  `get_theme_variable_defaults`, because substitution is a single pass and a value of
+  `$foreground` would reach the parser verbatim; and greys are blended to opaque hex,
+  because markup has no background to apply an alpha against and `"#e0e0e0 60%"`
+  renders at full brightness inside a widget title. A test forbids bare Rich colour
+  names anywhere in `ramp/tui/`.
+- **Spacing is marked, not styled.** Textual CSS has no sibling combinator, so
+  `mount_widget` adds a `boundary` class where the *kind* of content changes. The
+  `.boundary` rules must stay last in the stylesheet: every widget rule above sets
+  `margin`, and at equal specificity the later rule wins.
+- `TodoPanel` is pinned and updated in place, reading `TodoList.items` from the
+  *loop's* `ToolContext` — `Runtime.tool_context()` builds a fresh `TodoList` per call.
 - `PromptInput` is a `TextArea`: multi-line, history on up/down, tab-completes slash
   commands. Its prompt history is `prompt_history` — `TextArea.history` is already the
   editor's own undo stack.
@@ -110,7 +133,14 @@ its first line.
   wraps at the *safe* end, never one keystroke past AUTO.
 
 Textual 8.x `Static` does not expose its content back, so widgets keep their text on
-themselves (`notice_text`, `prompt_text`, `body_text`, `last_text`) for tests.
+themselves (`notice_text`, `prompt_text`, `body_text`, `last_text`, `panel_text`) for
+tests.
+
+**Render before believing.** Every TUI bug of consequence in this repo was invisible in
+the source and obvious in a screenshot: an invisible prompt, a palette in which nothing
+was actually grey, a boundary rule overridden by every widget below it, a status clock
+frozen at 11s beside a lane counting 68s. `app.save_screenshot(path)` under
+`run_test()`, then read the SVG's text rows back.
 
 ## Working here
 
