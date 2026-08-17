@@ -159,12 +159,12 @@ class RampApp(App[None]):
     /* One left rail, one weight. The prompt gets a different treatment below so a
        submitted message and an empty input box are never confusable. */
     .user-message {
-        margin: 1 0 0 0;
+        margin: 0;
         padding: 0 0 0 1;
         border-left: thick $ramp-accent;
         color: $ramp-text;
     }
-    .assistant-message { margin: 0 0 1 0; padding: 0 0 0 2; }
+    .assistant-message { margin: 0; padding: 0 0 0 2; }
     /* Textual paints inline code orange, which is a colour the palette does not
        otherwise use and reads louder than the prose around it. */
     .assistant-message MarkdownBlock > .code_inline {
@@ -177,7 +177,7 @@ class RampApp(App[None]):
        background. Stacked, that drew a horizontal ruler between every tool call --
        the single loudest piece of terminal furniture on screen. */
     .tool-output {
-        margin: 0 0 1 0;
+        margin: 0;
         border: none;
         background: transparent;
         padding: 0;
@@ -204,7 +204,7 @@ class RampApp(App[None]):
     }
     .tool-output.quiet .tool-body { color: $ramp-muted; }
 
-    .notice { color: $ramp-muted; margin: 0 0 1 0; padding: 0 0 0 2; }
+    .notice { color: $ramp-muted; margin: 0; padding: 0 0 0 2; }
     .notice.warning { color: $ramp-warning; }
     .notice.error   { color: $ramp-error; }
     .notice.success { color: $ramp-success; }
@@ -212,6 +212,7 @@ class RampApp(App[None]):
     /* Pinned above the lane, so the plan stays visible while the transcript scrolls.
        Hidden entirely when there are no tasks. */
     #todos { height: auto; padding: 0 2; margin: 1 0 0 0; }
+    .compact #todos { margin: 0; }
 
     /* The lane occupies no rows when nothing is running: it sets display=False, and
        a hidden widget in a vertical layout takes no height. */
@@ -245,6 +246,18 @@ class RampApp(App[None]):
         max-height: 12;
     }
     #prompt:focus { background: $boost; }
+
+    /* Spacing is applied at boundaries, not per widget: a blank line appears where the
+       *kind* of content changes and nowhere inside a run of the same thing. Textual CSS
+       has no sibling combinator, so mount_widget marks the boundaries and these rules
+       act on the mark. Density scales the one number involved.
+
+       These come last on purpose. Every rule above sets `margin`, and a same-specificity
+       rule later in the sheet wins -- written earlier, the boundary would be silently
+       overridden by each widget's own margin and no spacing would happen at all. */
+    .boundary { margin-top: 1; }
+    .compact .boundary { margin-top: 0; }
+    .airy .boundary { margin-top: 2; }
     """
 
     # Order is display order: the hint bar shows the first few that apply, and /help
@@ -330,6 +343,19 @@ class RampApp(App[None]):
         # line can never swallow work that happened after the text below it.
         if self._group is not None and widget is not self._group:
             self._group = None
+
+        # A blank line goes where the kind of content changes, and nowhere inside a run
+        # of the same thing. Uniform per-widget margins spent a line between every pair
+        # of tool summaries, which is most of what made the screen feel loose.
+        previous = self.transcript.children[-1] if self.transcript.children else None
+        if (
+            previous is not None
+            and _content_kind(previous) != _content_kind(widget)
+            # Markdown ends a paragraph with a blank line of its own, so adding a
+            # boundary after prose spends two lines where every other seam spends one.
+            and not isinstance(previous, AssistantMessage)
+        ):
+            widget.add_class("boundary")
         await self.transcript.mount(widget)
         self.transcript.scroll_end(animate=False)
 
@@ -346,6 +372,7 @@ class RampApp(App[None]):
         self.actor = actor
         self.loop = loop
         self.session_id = session.id
+        self.apply_density()
         self.refresh_status()
 
         # Where you are and what mode you are in, said once. This used to live in a
@@ -535,6 +562,33 @@ class RampApp(App[None]):
     def lane(self) -> ActivityLane:
         return self.query_one(ActivityLane)
 
+    # --- density --------------------------------------------------------------------
+
+    #: Terminal height at or below which "auto" tightens up. A split pane has around
+    #: this much room, and blank lines are the first thing to give up there.
+    COMPACT_UNDER_ROWS = 24
+
+    def apply_density(self, choice: str | None = None) -> str:
+        """Set how much vertical room the transcript is given.
+
+        "auto" is derived on every resize rather than written back to the setting, so
+        growing the window restores the roomier layout instead of leaving the terminal
+        stuck in whatever shape it was first opened at.
+        """
+        if choice is not None:
+            self.runtime.config.tui.density = choice  # type: ignore[assignment]
+        setting = self.runtime.config.tui.density
+        resolved = setting
+        if setting == "auto":
+            resolved = "compact" if self.size.height <= self.COMPACT_UNDER_ROWS else "normal"
+
+        for name in ("compact", "normal", "airy"):
+            self.set_class(name == resolved, name)
+        return resolved
+
+    def on_resize(self) -> None:
+        self.apply_density()
+
     @property
     def todos(self) -> TodoPanel:
         return self.query_one(TodoPanel)
@@ -573,7 +627,7 @@ class RampApp(App[None]):
             context=self.last_context,
             modes=badges,
             elapsed=elapsed,
-            tokens=self._tokens,
+            tokens=self._tokens if self.runtime.config.tui.show_tokens else "",
         )
 
     # --- goal loop --------------------------------------------------------------------
@@ -836,6 +890,17 @@ class RampApp(App[None]):
         if self._thinking is not None:
             await self._thinking.remove()
             self._thinking = None
+
+
+def _content_kind(widget: Widget) -> str:
+    """Which run of content a widget belongs to, for spacing purposes."""
+    if isinstance(widget, ActivityGroup | ToolOutput):
+        return "work"
+    if isinstance(widget, UserMessage):
+        return "user"
+    if isinstance(widget, AssistantMessage | Thinking):
+        return "assistant"
+    return "notice"
 
 
 def _running_detail(arguments: dict[str, object]) -> str:

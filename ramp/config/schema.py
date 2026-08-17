@@ -103,6 +103,9 @@ class TuiConfig(BaseModel):
     theme: str = "dark"
     show_tokens: bool = True
     show_reasoning: bool = True
+    # How much room the transcript is given. "auto" follows the terminal height, so a
+    # split pane tightens up on its own and going full screen relaxes again.
+    density: Literal["compact", "normal", "airy", "auto"] = "auto"
 
 
 class Config(BaseModel):
