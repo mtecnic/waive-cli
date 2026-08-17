@@ -78,7 +78,11 @@ class TerminalTool(ToolBase[TerminalInput]):
             return ToolResult(
                 content=pty_result.output.strip() or "[no output]",
                 is_error=not pty_result.ok,
-                metadata={"exit_code": pty_result.exit_code, "pty": True},
+                metadata={
+                    "exit_code": pty_result.exit_code,
+                    "pty": True,
+                    "command": args.command,
+                },
             )
 
         result = await run_command(
@@ -91,7 +95,11 @@ class TerminalTool(ToolBase[TerminalInput]):
         return ToolResult(
             content=result.render(context.max_result_chars),
             is_error=not result.ok,
-            metadata={"exit_code": result.exit_code, "timed_out": result.timed_out},
+            metadata={
+                "exit_code": result.exit_code,
+                "timed_out": result.timed_out,
+                "command": args.command,
+            },
         )
 
 

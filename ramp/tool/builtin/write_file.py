@@ -53,7 +53,15 @@ class WriteFileTool(ToolBase[WriteFileInput]):
         if outcome.issue is not None:
             message += f"\n\nWARNING: {outcome.issue.describe()}"
 
-        return ToolResult(content=message, paths=[str(path)])
+        return ToolResult(
+            content=message,
+            paths=[str(path)],
+            metadata={
+                "created": outcome.created,
+                "lines": lines,
+                "bytes": outcome.bytes_written,
+            },
+        )
 
 
 register(WriteFileTool())

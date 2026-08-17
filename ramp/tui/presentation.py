@@ -1,0 +1,279 @@
+"""How a tool call is described to a person.
+
+``ToolOutput`` used to head each block with the raw tool name and the first line of
+the *model-facing* string, clipped to 70 characters. For ``read_file`` that is a
+padded line number and a literal tab; for ``list_dir`` it is the first filename. The
+header said nothing you wanted to know, and the thing you did want -- what file, how
+much of it, whether anything changed -- was already sitting in ``ToolResult.metadata``
+and being thrown away.
+
+Every builtin populates metadata now, so a summary never has to parse a string meant
+for the model to find a number.
+
+Two rules keep this honest:
+
+- **Nothing here invents a fact.** A summary reports metadata or it falls back to the
+  tool name. A plausible-sounding but wrong summary is worse than a dull one.
+- **Every entry is wired.** The research doc records a reference TUI that built a
+  gerund table for exactly this and never imported it; ``scripts/deadcode.py`` and the
+  per-tool tests exist so that cannot happen quietly here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from ramp.tool.base import ToolResult
+
+
+class Kind(StrEnum):
+    """What a tool *does*, for grouping and for tense.
+
+    Coarser than the tool list on purpose: consecutive calls fold into one summary
+    line by kind, so ``read_file`` and ``list_dir`` reading around a directory should
+    land in different groups only if they read differently.
+    """
+
+    READ = "read"
+    SEARCH = "search"
+    LIST = "list"
+    EDIT = "edit"
+    WRITE = "write"
+    RUN = "run"
+    CHECK = "check"
+    PLAN = "plan"
+    MEMORY = "memory"
+    DELEGATE = "delegate"
+    OTHER = "other"
+
+
+# Present tense while it happens, past tense once it has. Both forms are needed:
+# the activity lane narrates in the present and the transcript records in the past.
+_VERBS: dict[Kind, tuple[str, str]] = {
+    Kind.READ: ("Reading", "Read"),
+    Kind.SEARCH: ("Searching", "Searched"),
+    Kind.LIST: ("Listing", "Listed"),
+    Kind.EDIT: ("Editing", "Edited"),
+    Kind.WRITE: ("Writing", "Wrote"),
+    Kind.RUN: ("Running", "Ran"),
+    Kind.CHECK: ("Checking", "Checked"),
+    Kind.PLAN: ("Planning", "Planned"),
+    Kind.MEMORY: ("Remembering", "Remembered"),
+    Kind.DELEGATE: ("Delegating", "Delegated"),
+    Kind.OTHER: ("Working", "Did"),
+}
+
+_NOUNS: dict[Kind, tuple[str, str]] = {
+    Kind.READ: ("file", "files"),
+    Kind.SEARCH: ("search", "searches"),
+    Kind.LIST: ("directory", "directories"),
+    Kind.EDIT: ("edit", "edits"),
+    Kind.WRITE: ("file", "files"),
+    Kind.RUN: ("command", "commands"),
+    Kind.CHECK: ("check", "checks"),
+    Kind.PLAN: ("plan", "plans"),
+    Kind.MEMORY: ("note", "notes"),
+    Kind.DELEGATE: ("subagent", "subagents"),
+    Kind.OTHER: ("step", "steps"),
+}
+
+
+def verb(kind: Kind, *, running: bool = False) -> str:
+    present, past = _VERBS.get(kind, _VERBS[Kind.OTHER])
+    return present if running else past
+
+
+def noun(kind: Kind, count: int = 1) -> str:
+    singular, plural = _NOUNS.get(kind, _NOUNS[Kind.OTHER])
+    return singular if count == 1 else plural
+
+
+def relative_path(path: str | Path, workdir: Path | None = None) -> str:
+    """The shortest honest way to write a path.
+
+    Absolute paths are the single largest waste of horizontal room in a summary line,
+    and the leading directories are the part nobody is reading.
+    """
+    text = str(path)
+    if not text:
+        return text
+    try:
+        candidate = Path(text).resolve()
+    except OSError:  # pragma: no cover - only on a path the OS refuses to resolve
+        return text
+
+    if workdir is not None:
+        try:
+            return str(candidate.relative_to(workdir.resolve()))
+        except ValueError:
+            pass
+    try:
+        return "~/" + str(candidate.relative_to(Path.home()))
+    except ValueError:
+        return text
+
+
+@dataclass(frozen=True, slots=True)
+class Presentation:
+    kind: Kind
+    summarise: Callable[[ToolResult, dict[str, Any], Path | None], str]
+
+
+def _first_path(result: ToolResult, workdir: Path | None) -> str:
+    return relative_path(result.paths[0], workdir) if result.paths else ""
+
+
+def _read(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    name = _first_path(result, workdir)
+    shown, total = meta.get("shown"), meta.get("total_lines")
+    if shown and total and shown < total:
+        return f"{name} · {shown} of {total} lines"
+    if total:
+        return f"{name} · {total} lines"
+    return name
+
+
+def _search(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    pattern = str(meta.get("pattern", "")).strip()
+    found = meta.get("total_found")
+    quoted = f"{pattern!r}" if pattern else ""
+    if found is None:
+        return quoted
+    hits = "no matches" if found == 0 else f"{found} match{'' if found == 1 else 'es'}"
+    return f"{quoted} · {hits}" if quoted else hits
+
+
+def _list(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    # The workspace root relativizes to ".", which reads as a typo in a sentence.
+    # Naming it adds nothing either -- it is where everything already happens.
+    name = _first_path(result, workdir)
+    entries, directories = meta.get("entries"), meta.get("directories", 0)
+    if entries is None:
+        return name if name != "." else ""
+    files = entries - directories
+    parts = [] if name in ("", ".") else [name]
+    counts = []
+    if directories:
+        counts.append(f"{directories} director{'y' if directories == 1 else 'ies'}")
+    if files or not counts:
+        counts.append(f"{files} file{'' if files == 1 else 's'}")
+    return " · ".join([*parts, ", ".join(counts)])
+
+
+def _edit(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    name = _first_path(result, workdir)
+    diff = result.display or ""
+    added = sum(1 for x in diff.splitlines() if x.startswith("+") and not x.startswith("+++"))
+    removed = sum(1 for x in diff.splitlines() if x.startswith("-") and not x.startswith("---"))
+    counts = f"+{added} -{removed}" if diff else ""
+    # The fuzzy strategies are worth naming: "matched by whitespace" is the difference
+    # between an edit that landed where you meant it and one that merely landed.
+    strategy = str(meta.get("strategy", ""))
+    note = f" ({strategy})" if strategy and strategy != "exact" else ""
+    return f"{name} {counts}{note}".strip()
+
+
+def _write(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    name = _first_path(result, workdir)
+    lines = meta.get("lines")
+    what = "new" if meta.get("created") else "replaced"
+    return f"{name} · {what}, {lines} lines" if lines else f"{name} · {what}"
+
+
+def _run(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    command = str(meta.get("command", "")).strip().replace("\n", " ")
+    if len(command) > 48:
+        command = command[:48] + "…"
+    if meta.get("timed_out"):
+        return f"{command} · timed out"
+    if meta.get("process_id"):
+        return f"{command} · running in the background"
+    code = meta.get("exit_code")
+    if code:
+        return f"{command} · exit {code}"
+    return command
+
+
+def _check(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    errors, total = meta.get("errors", 0), meta.get("total", 0)
+    checkers = str(meta.get("checkers", "")).replace(",", ", ")
+    if total == 0:
+        head = "clean"
+    elif errors:
+        warnings = total - errors
+        head = f"{errors} error{'' if errors == 1 else 's'}"
+        if warnings:
+            head += f", {warnings} warning{'' if warnings == 1 else 's'}"
+    else:
+        head = f"{total} warning{'' if total == 1 else 's'}"
+    return f"{head} ({checkers})" if checkers else head
+
+
+def _delegate(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    count, failed = meta.get("subagents", 0), meta.get("failed", 0)
+    head = f"{count} {noun(Kind.DELEGATE, count)}"
+    return f"{head} · {failed} failed" if failed else head
+
+
+def _plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    done, total = meta.get("done"), meta.get("total")
+    if total:
+        return f"{done or 0} of {total} done"
+    return ""
+
+
+def _bare(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    """Fall back to the first line of content, for tools with nothing structured."""
+    first = result.content.strip().split("\n", 1)[0]
+    return first if len(first) <= 60 else first[:60] + "…"
+
+
+PRESENTATIONS: dict[str, Presentation] = {
+    "read_file": Presentation(Kind.READ, _read),
+    "search_files": Presentation(Kind.SEARCH, _search),
+    "session_search": Presentation(Kind.SEARCH, _search),
+    "list_dir": Presentation(Kind.LIST, _list),
+    "patch": Presentation(Kind.EDIT, _edit),
+    "write_file": Presentation(Kind.WRITE, _write),
+    "terminal": Presentation(Kind.RUN, _run),
+    "process": Presentation(Kind.RUN, _bare),
+    "diagnostics": Presentation(Kind.CHECK, _check),
+    "todo": Presentation(Kind.PLAN, _plan),
+    "memory": Presentation(Kind.MEMORY, _bare),
+    "delegate": Presentation(Kind.DELEGATE, _delegate),
+}
+
+
+def kind_of(tool: str) -> Kind:
+    entry = PRESENTATIONS.get(tool)
+    return entry.kind if entry else Kind.OTHER
+
+
+def describe(tool: str, result: ToolResult, workdir: Path | None = None) -> str:
+    """A person-facing headline for one completed call.
+
+    Never raises: a summary is decoration, and a tool that returned something
+    unexpected must still show its output rather than take the transcript down.
+    """
+    entry = PRESENTATIONS.get(tool)
+    kind = entry.kind if entry else Kind.OTHER
+    try:
+        detail = entry.summarise(result, result.metadata, workdir) if entry else _bare(
+            result, result.metadata, workdir
+        )
+    except Exception:  # pragma: no cover - a summariser must never break rendering
+        detail = ""
+    head = verb(kind)
+    return f"{head} {detail}" if detail else head
+
+
+def title_for(tool: str, result: ToolResult, workdir: Path | None = None) -> str:
+    """The header line, with the raw tool name kept only when nothing better exists."""
+    described = describe(tool, result, workdir)
+    if described.split(" ", 1)[0] == verb(Kind.OTHER):
+        return tool.replace("_", " ")
+    return described

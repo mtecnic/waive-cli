@@ -66,7 +66,13 @@ class TodoTool(ToolBase[TodoInput]):
             raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no task list in this context")
 
         if args.action == "show":
-            return ToolResult(content=todos.render())
+            return ToolResult(
+                content=todos.render(),
+                metadata={
+                    "done": sum(1 for _, st in todos.items if st is TodoState.COMPLETED),
+                    "total": len(todos.items),
+                },
+            )
 
         if args.action != "set":
             raise ToolError(
@@ -91,6 +97,7 @@ class TodoTool(ToolBase[TodoInput]):
         return ToolResult(
             content=f"{todos.render()}\n\n({done}/{len(items)} complete)",
             display=todos.render(),
+            metadata={"done": done, "total": len(items)},
         )
 
 
