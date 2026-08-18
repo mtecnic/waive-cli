@@ -86,9 +86,16 @@ class ScriptedProvider:
         return [t["function"]["name"] for t in tools]
 
 
-async def run_turn(store: SessionStore, loop: AgentLoop, prompt: str) -> list:
-    """Run one turn through a real actor and collect its events."""
-    session = await store.create_session(session_id="s1")
+async def run_turn(
+    store: SessionStore, loop: AgentLoop, prompt: str, session_id: str = "s1"
+) -> list:
+    """Run one turn through a real actor and collect its events.
+
+    ``session_id`` is a parameter because a test that runs two turns against one store
+    otherwise trips the sessions.id unique constraint -- which reads as a mysterious
+    IntegrityError rather than "you asked for the same session twice".
+    """
+    session = await store.create_session(session_id=session_id)
     collected: list = []
 
     actor = SessionActor(session.id, loop.run_turn)
