@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import signal
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -32,10 +34,61 @@ app = typer.Typer(
 console = Console()
 
 
+class _Interrupted(Exception):
+    """ctrl-c, delivered as a cancellation rather than as a KeyboardInterrupt."""
+
+
+async def _graceful(coro):  # type: ignore[no-untyped-def]
+    """Run ``coro``, turning ctrl-c into an orderly shutdown.
+
+    Without a handler, SIGINT raises KeyboardInterrupt straight out of
+    ``run_until_complete``; ``asyncio.run`` then cancels every task and closes the loop,
+    so cleanup runs -- if it runs at all -- inside an already-cancelled coroutine, where
+    the next ``await`` can be cancelled again. Anything skipped there is a subprocess
+    whose transport is finalised after the loop is gone, which prints
+    ``RuntimeError: Event loop is closed`` and a traceback over the top of the exit.
+
+    Cancelling the task ourselves instead means the ``finally`` blocks -- including
+    ``Runtime.aclose`` -- run normally, on a live loop, with time to shut down MCP
+    servers and close pipes.
+    """
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    assert task is not None
+    hit = False
+
+    def interrupt() -> None:
+        nonlocal hit
+        if hit:
+            # A second ctrl-c means "stop asking". The first one is still unwinding;
+            # this one gives up on doing it tidily.
+            raise KeyboardInterrupt
+        hit = True
+        task.cancel()
+
+    installed = True
+    try:
+        loop.add_signal_handler(signal.SIGINT, interrupt)
+    except (NotImplementedError, RuntimeError):
+        # Not every platform or embedding allows this; the old behaviour is the fallback.
+        installed = False
+
+    try:
+        return await coro
+    except asyncio.CancelledError:
+        if hit:
+            raise _Interrupted from None
+        raise
+    finally:
+        if installed:
+            with contextlib.suppress(NotImplementedError, RuntimeError):
+                loop.remove_signal_handler(signal.SIGINT)
+
+
 def _run(coro):  # type: ignore[no-untyped-def]
     try:
-        return asyncio.run(coro)
-    except KeyboardInterrupt:
+        return asyncio.run(_graceful(coro))
+    except (KeyboardInterrupt, _Interrupted):
         console.print("\n[dim]interrupted[/]")
         raise typer.Exit(130) from None
 

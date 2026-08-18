@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -135,20 +136,25 @@ async def _run(args: list[str], timeout: float) -> str:
         ) from exc
 
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
-        raise ToolError(
-            ToolErrorKind.TIMEOUT, f"search timed out after {timeout:.0f}s"
-        ) from None
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=timeout
+            )
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise ToolError(
+                ToolErrorKind.TIMEOUT, f"search timed out after {timeout:.0f}s"
+            ) from None
 
-    # rg exits 1 for "no matches", which is a normal result rather than a failure.
-    if process.returncode not in (0, 1):
-        detail = stderr.decode("utf-8", "replace").strip()[:300]
-        raise ToolError(ToolErrorKind.EXECUTION_ERROR, f"ripgrep failed: {detail}")
+        # rg exits 1 for "no matches", a normal result rather than a failure.
+        if process.returncode not in (0, 1):
+            detail = stderr.decode("utf-8", "replace").strip()[:300]
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, f"ripgrep failed: {detail}")
 
-    return stdout.decode("utf-8", "replace")
+        return stdout.decode("utf-8", "replace")
+    finally:
+        release(process)
 
 
 def _parse_json_output(

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -179,17 +180,22 @@ class GitCheckpointer:
             return None
 
         try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=GIT_TIMEOUT
-            )
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-            log.warning("git %s timed out", args[0])
-            return None
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=GIT_TIMEOUT
+                )
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+                log.warning("git %s timed out", args[0])
+                return None
 
-        if process.returncode != 0:
-            log.debug("git %s failed: %s", args[0], stderr.decode("utf-8", "replace")[:200])
-            return None
-        return stdout.decode("utf-8", "replace")
+            if process.returncode != 0:
+                log.debug(
+                    "git %s failed: %s", args[0], stderr.decode("utf-8", "replace")[:200]
+                )
+                return None
+            return stdout.decode("utf-8", "replace")
+        finally:
+            release(process)

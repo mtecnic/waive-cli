@@ -26,6 +26,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -238,16 +239,21 @@ async def _run_checker(
         start_new_session=True,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        raise TimeoutError(f"{spec.name} timed out after {timeout:.0f}s") from None
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=timeout
+            )
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise TimeoutError(f"{spec.name} timed out after {timeout:.0f}s") from None
 
-    if process.returncode not in spec.ok_returncodes:
-        detail = stderr.decode("utf-8", "replace").strip()[:200]
-        raise RuntimeError(detail or f"exit code {process.returncode}")
+        if process.returncode not in spec.ok_returncodes:
+            detail = stderr.decode("utf-8", "replace").strip()[:200]
+            raise RuntimeError(detail or f"exit code {process.returncode}")
+    finally:
+        release(process)
 
     text = stdout.decode("utf-8", "replace")
     parser = {

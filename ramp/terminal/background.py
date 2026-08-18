@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -131,10 +132,7 @@ class BackgroundProcess:
 
     async def release(self) -> None:
         """Close the underlying transport once the process has exited."""
-        transport = getattr(self.process, "_transport", None)
-        if transport is not None:
-            with contextlib.suppress(Exception):
-                transport.close()
+        release(self.process)
 
     def describe(self) -> str:
         status = self.poll().value

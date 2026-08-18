@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -98,6 +99,7 @@ async def run_in_pty(
 
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(process.wait(), timeout=5.0)
+    release(process)
 
     return PtyResult(
         output=collected.decode("utf-8", "replace"),

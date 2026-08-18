@@ -24,6 +24,7 @@ from ramp.mcp.protocol import (
     initialize_params,
 )
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -124,30 +125,25 @@ class MCPClient:
 
         process = self._process
         self._process = None
-        if process is None or process.returncode is not None:
+        if process is None:
             return
 
-        with contextlib.suppress(ProcessLookupError, OSError):
-            process.terminate()
+        # Released whatever happens, including for a server that had already exited on
+        # its own -- reaping a child does not close its pipes, and those keep the whole
+        # transport alive past `asyncio.run`.
         try:
-            await asyncio.wait_for(process.wait(), timeout=5.0)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                process.kill()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(process.wait(), timeout=5.0)
-
-        # Reaping the process is not the same as releasing its pipes. Those stay
-        # registered with the event loop as readers, which keeps the whole transport
-        # alive past `asyncio.run`; it is then finalised at interpreter shutdown, where
-        # its close() calls call_soon on a dead loop and prints
-        # `RuntimeError: Event loop is closed` as an ignored-exception traceback. Every
-        # `ramp run` ended with one. asyncio offers no public close for a subprocess
-        # transport, hence the private attribute.
-        transport = getattr(process, "_transport", None)
-        if transport is not None:
-            with contextlib.suppress(Exception):
-                transport.close()
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        process.kill()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=5.0)
+        finally:
+            release(process)
 
     # --- transport -------------------------------------------------------------------
 

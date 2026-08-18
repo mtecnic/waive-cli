@@ -15,6 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -94,21 +95,24 @@ async def _run_command(command: str, body: str) -> bool:
         return False
 
     try:
-        _, stderr = await asyncio.wait_for(
-            process.communicate(body.encode()), timeout=30.0
-        )
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        log.error("delivery command timed out")
-        return False
+        try:
+            _, stderr = await asyncio.wait_for(
+                process.communicate(body.encode()), timeout=30.0
+            )
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            log.error("delivery command timed out")
+            return False
 
-    if process.returncode != 0:
-        log.error("delivery command exited %s: %s", process.returncode,
-                  stderr.decode("utf-8", "replace")[:200])
-        return False
-    return True
+        if process.returncode != 0:
+            log.error("delivery command exited %s: %s", process.returncode,
+                      stderr.decode("utf-8", "replace")[:200])
+            return False
+        return True
+    finally:
+        release(process)
 
 
 def history(cron_dir: Path, job_name: str, limit: int = 20) -> list[str]:

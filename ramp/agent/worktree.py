@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ramp.file import ignore as ignore_rules
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -101,12 +102,7 @@ async def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
         await process.wait()
         raise WorktreeError(f"git {args[0]} timed out after {GIT_TIMEOUT:.0f}s") from exc
     finally:
-        # Reaping the child is not the same as releasing its pipes; see the same note in
-        # ramp/mcp/client.py.
-        transport = getattr(process, "_transport", None)
-        if transport is not None:
-            with contextlib.suppress(Exception):
-                transport.close()
+        release(process)
 
     if process.returncode != 0:
         detail = stderr.decode("utf-8", "replace").strip()[:300]
@@ -289,10 +285,7 @@ async def apply_to(worktree: Worktree, target: Path) -> list[str]:
         await process.wait()
         raise WorktreeError("applying the subagent's changes timed out") from exc
     finally:
-        transport = getattr(process, "_transport", None)
-        if transport is not None:
-            with contextlib.suppress(Exception):
-                transport.close()
+        release(process)
 
     if process.returncode != 0:
         detail = stderr.decode("utf-8", "replace").strip()[:300]

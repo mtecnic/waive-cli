@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ramp.terminal.env import ShellState, build_script
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -131,7 +132,7 @@ async def run_command(
                     dump_path.read_text(encoding="utf-8", errors="replace"), workdir
                 )
 
-    _release(process)
+    release(process)
 
     stdout = stdout_raw.decode("utf-8", "replace")
     stderr = stderr_raw.decode("utf-8", "replace")
@@ -209,14 +210,3 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=KILL_GRACE)
 
 
-def _release(process: asyncio.subprocess.Process) -> None:
-    """Close the subprocess transport once the process has exited.
-
-    Without this the transport is closed by its destructor, which may run after the
-    event loop has shut down and raises "Event loop is closed" from __del__ -- noise
-    that can mask real errors.
-    """
-    transport = getattr(process, "_transport", None)
-    if transport is not None:
-        with contextlib.suppress(Exception):
-            transport.close()
