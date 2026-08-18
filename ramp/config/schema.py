@@ -107,6 +107,46 @@ class WebConfig(BaseModel):
     timeout: float = 15.0
 
 
+ArchiveDetail = Literal["simple", "advanced"]
+
+
+class ArchiveConfig(BaseModel):
+    """Conversations mirrored into a git repo you own.
+
+    Off by default, and local-only until you set a remote: this copies everything ramp
+    has ever seen -- pasted files, terminal output, keys the model echoed back -- into a
+    directory whose whole purpose is to be pushed somewhere else.
+    """
+
+    enabled: bool = False
+    # simple = the conversation, the way you would read it back.
+    # advanced = everything: reasoning traces, tool calls, token counts, the messages
+    # compaction hid, and the subagents' own transcripts. Simple is for people,
+    # advanced is what you would train on.
+    detail: ArchiveDetail = "advanced"
+    # Kept out of the profile directory: it is a git repo you push and back up, and
+    # several profiles may point at one archive.
+    path: Path = Path("~/.ramp/archive")
+    # A git remote URL, or empty for local-only. Never embed a token -- `ramp config`
+    # prints this verbatim.
+    remote: str = ""
+    branch: str = "main"
+    # Separate from `remote` on purpose: committing locally is cheap and reversible,
+    # pushing is neither.
+    push: bool = False
+    # Export when a session opens and again when it closes, rather than only on demand.
+    auto: bool = True
+    # Flush again this often in a long-lived TUI; 0 disables. Open-and-close alone loses
+    # a day's work if the terminal is killed rather than quit.
+    interval_seconds: int = 900
+    # Look for credential-shaped strings and report them. It never blocks a commit --
+    # it is a sieve, not a boundary.
+    scan_secrets: bool = True
+    # Used as `git -c user.name=... -c user.email=...`, so the archive never depends on
+    # or modifies your global git identity.
+    author: str = "ramp <ramp@localhost>"
+
+
 class SkillConfig(BaseModel):
     # Extra directories to read skills from, beyond the project and profile dirs.
     # Point this at ~/.claude/skills, ~/.openclaw/skills, or any corpus on disk.
@@ -143,6 +183,7 @@ class Config(BaseModel):
     skills: SkillConfig = Field(default_factory=SkillConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
+    archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
 
     profile: str = "default"
     workdir: Path | None = None

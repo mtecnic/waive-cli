@@ -43,6 +43,16 @@ class ProfilePaths:
         return self.root / "cron"
 
     @property
+    def archive_dir(self) -> Path:
+        """Archive bookkeeping. The repo itself lives outside the profile.
+
+        The secret-scan report goes here rather than in the repo: a file naming where
+        every credential is, inside the repo you may one day publish, is worse than the
+        original leak.
+        """
+        return self.root / "archive"
+
+    @property
     def mcp_file(self) -> Path:
         return self.root / "mcp_servers.yaml"
 
@@ -62,6 +72,7 @@ class ProfilePaths:
             self.cron_dir,
             self.cache_dir,
             self.checkpoint_dir,
+            self.archive_dir,
         )
 
 

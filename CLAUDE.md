@@ -146,7 +146,10 @@ Each of these was a real, shipped bug in the prior attempt at this spec. Do not 
     KeyboardInterrupt, cleanup runs inside an already-cancelled coroutine where the next
     `await` can be cancelled again, and whatever is skipped becomes the traceback above.
     A second ctrl-c stops asking nicely.
-12. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
+12. **`ramp/util/git.py` is the only place a git subprocess is spawned**, aside from
+    `checkpoint.py` and `workspace.py`, which return `None` on failure on purpose. It
+    had drifted to four copies before; `worktree.py` now wraps it.
+13. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
     racing on one modal means the user sees the last dialog and answers it for all of
     them, and "allow for this session" never takes effect for the losers.
 
@@ -222,6 +225,36 @@ frozen at 11s beside a lane counting 68s. `app.save_screenshot(path)` under
   honours them from `trusted_roots`: `read_file` returns file *contents*, and a planted
   `[image: /elsewhere.png]` line would otherwise make ramp fetch that path on the file
   author's behalf.
+
+## Archive
+
+`ramp archive` mirrors conversations into a git repo you own. Off by default, and local
+until `archive.remote` and `archive.push` are both set.
+
+- **Append-only, one JSONL file per session**, under `sessions/<profile>/<YYYY>/<MM>/`.
+  Rewriting files each sync would rewrite every git blob and grow the repo
+  superlinearly. Partitioned by date, not project: a workdir is unbounded, is not a safe
+  filename, and moves.
+- **`Message.to_archive()` is lossless and separate from `to_openai()`**, which drops
+  reasoning, tokens, model and timestamps by design. `from_archive(to_archive(m)) == m`
+  is the test that makes the corpus worth keeping.
+- **Append first, set the cursor second.** The other order loses messages permanently and
+  silently. If `archive_state` has no row but the file exists, the cursor is rebuilt from
+  the file's last line — which is what makes a fresh clone safe.
+- **New tables only, never new columns.** `CREATE TABLE IF NOT EXISTS` re-runs on every
+  `open()`, so a new table lands on an existing database; there is no `ALTER TABLE` path
+  anywhere and `SCHEMA_VERSION` is written but never read, so a column would work on a
+  fresh DB and silently do nothing on a real one.
+- **The secret scan warns; it never blocks or edits.** A `Finding` carries a masked
+  excerpt only — the warning is printed into the TUI, which makes it a message, which the
+  next sync would archive. The report goes in the profile dir, never the repo.
+- **A push failure is never fatal.** The commit stays local and the next sync retries.
+  Never `--force`, never an automatic rebase.
+- **`GIT_TERMINAL_PROMPT=0` on every git call** (`ramp/util/git.py`). Without it an https
+  remote with no credential helper hangs the TUI for the full timeout with no visible
+  cause.
+- ramp never handles a credential: `gh` owns it, `gh auth setup-git` wires git to ask
+  `gh`, and `ramp archive init` only shells out to `gh repo create`.
 
 ## Working here
 

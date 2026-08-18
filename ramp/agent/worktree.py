@@ -32,15 +32,13 @@ and let it write there, which is the exact thing this module exists to prevent.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.file import ignore as ignore_rules
+from ramp.util.git import GitError, run_git
 from ramp.util.log import get_logger
-from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -75,39 +73,20 @@ class Worktree:
         return str(self.path)
 
 
-async def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
+async def _git(
+    cwd: Path, *args: str, env: dict[str, str] | None = None, stdin: bytes | None = None
+) -> str:
     """Run git, raising on any failure.
 
-    Unlike the checkpointer's helper this never returns ``None``. See the module
+    A thin rename over ``ramp.util.git.run_git``: the subprocess half is shared, but a
+    worktree failure stays a ``WorktreeError`` so callers here keep one exception type.
+    Unlike the checkpointer's helper this never returns ``None`` -- see the module
     docstring: a silent failure here is a subagent writing to the parent's tree.
     """
     try:
-        process = await asyncio.create_subprocess_exec(
-            "git",
-            "-C",
-            str(cwd),
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, **(env or {})},
-        )
-    except (OSError, FileNotFoundError) as exc:
-        raise WorktreeError(f"git is not available: {exc}") from exc
-
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=GIT_TIMEOUT)
-    except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        raise WorktreeError(f"git {args[0]} timed out after {GIT_TIMEOUT:.0f}s") from exc
-    finally:
-        release(process)
-
-    if process.returncode != 0:
-        detail = stderr.decode("utf-8", "replace").strip()[:300]
-        raise WorktreeError(f"git {' '.join(args)} failed: {detail}")
-    return stdout.decode("utf-8", "replace")
+        return await run_git(cwd, *args, env=env, timeout=GIT_TIMEOUT, stdin=stdin)
+    except GitError as exc:
+        raise WorktreeError(str(exc)) from exc
 
 
 async def is_repo(root: Path) -> bool:
@@ -269,30 +248,13 @@ async def apply_to(worktree: Worktree, target: Path) -> list[str]:
     if not patch.strip():
         return []
 
-    process = await asyncio.create_subprocess_exec(
-        "git", "-C", str(target), "apply", "--whitespace=nowarn", "-",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        _, stderr = await asyncio.wait_for(
-            process.communicate(patch.encode()), timeout=GIT_TIMEOUT
-        )
-    except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        raise WorktreeError("applying the subagent's changes timed out") from exc
-    finally:
-        release(process)
-
-    if process.returncode != 0:
-        detail = stderr.decode("utf-8", "replace").strip()[:300]
+        await _git(target, "apply", "--whitespace=nowarn", "-", stdin=patch.encode())
+    except WorktreeError as exc:
         raise WorktreeError(
             f"the subagent's changes did not apply cleanly, so none of them were "
-            f"applied: {detail}"
-        )
+            f"applied: {exc}"
+        ) from exc
     return await changed_files(worktree)
 
 

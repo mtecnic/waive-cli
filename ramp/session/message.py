@@ -46,6 +46,11 @@ class ToolCallRecord:
         )
 
 
+# Bumped when the on-disk archive record shape changes. Written on every record so a
+# reader can tell which shape it is holding.
+ARCHIVE_VERSION = 1
+
+
 @dataclass(slots=True)
 class Message:
     """One conversation entry."""
@@ -94,6 +99,62 @@ class Message:
         if self.tool_calls and not text:
             text = ", ".join(f"{c.name}(…)" for c in self.tool_calls)
         return text[:120]
+
+    def to_archive(self, *, detail: str = "advanced") -> dict[str, Any]:
+        """Render for the archive: lossless, and not what the API sees.
+
+        ``to_openai`` is lossy by design -- it drops reasoning, tokens, model and
+        timestamps, and reshapes the payload per role. ``asdict`` is no good either: it
+        chokes on ``datetime`` and emits ``Role`` as an enum. So this is written out by
+        hand, and ``from_archive(to_archive(m)) == m`` is the test that makes "usable
+        later" a guarantee rather than a hope.
+
+        ``simple`` keeps what a person would read back. ``advanced`` keeps everything.
+        """
+        payload: dict[str, Any] = {
+            "type": "message",
+            "v": ARCHIVE_VERSION,
+            "id": self.id,
+            "role": self.role.value,
+            "content": self.content,
+            "created_at": self.created_at.isoformat(),
+        }
+        if detail == "simple":
+            return payload
+
+        payload.update(
+            {
+                "session_id": self.session_id,
+                "reasoning": self.reasoning,
+                "tool_calls": [c.to_openai() for c in self.tool_calls],
+                "tool_call_id": self.tool_call_id,
+                "is_error": self.is_error,
+                "model": self.model,
+                "tokens": self.tokens,
+                "hidden": self.hidden,
+            }
+        )
+        return payload
+
+    @classmethod
+    def from_archive(cls, payload: dict[str, Any]) -> Message:
+        """Rebuild a message from its archived form."""
+        return cls(
+            role=Role(payload["role"]),
+            content=payload.get("content", ""),
+            id=payload.get("id"),
+            session_id=payload.get("session_id", ""),
+            reasoning=payload.get("reasoning", ""),
+            tool_calls=[
+                ToolCallRecord.from_dict(c) for c in payload.get("tool_calls") or []
+            ],
+            tool_call_id=payload.get("tool_call_id"),
+            is_error=bool(payload.get("is_error", False)),
+            model=payload.get("model"),
+            tokens=payload.get("tokens"),
+            created_at=datetime.fromisoformat(payload["created_at"]),
+            hidden=bool(payload.get("hidden", False)),
+        )
 
     def encode_tool_calls(self) -> str | None:
         if not self.tool_calls:

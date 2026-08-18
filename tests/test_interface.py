@@ -137,7 +137,7 @@ class TestSlashCommands:
             await pilot.pause()
 
     @pytest.mark.parametrize(
-        "name", ["tools", "skills", "sessions", "context", "diff", "compact"]
+        "name", ["tools", "skills", "sessions", "search", "archive", "context", "diff", "compact"]
     )
     async def test_every_command_runs_without_raising(
         self, runtime: Runtime, name: str

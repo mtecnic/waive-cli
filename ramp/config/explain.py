@@ -70,6 +70,16 @@ DESCRIPTIONS: dict[str, str] = {
     # top level
     "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs.",
     "workdir": "Workspace root. Normally the directory ramp was started in.",
+    "archive.enabled": "Mirror conversations into a git repo you own.",
+    "archive.detail": "Simple keeps the conversation; advanced adds reasoning, tool calls and subagents.",
+    "archive.path": "Where the archive repo lives. Created on `ramp archive init`.",
+    "archive.remote": "Git remote for the archive. Empty keeps it local. Never put a token here.",
+    "archive.branch": "Branch the archive commits to.",
+    "archive.push": "Push after committing. Off means the archive never leaves this machine.",
+    "archive.auto": "Export when a session opens and closes, not only on `ramp archive sync`.",
+    "archive.interval_seconds": "How often a long-running session flushes to the archive. 0 disables.",
+    "archive.scan_secrets": "Report credential-shaped strings before committing. It warns; it never blocks.",
+    "archive.author": "Identity used for archive commits, as 'Name <email>'.",
 }
 
 

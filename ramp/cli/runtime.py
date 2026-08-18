@@ -11,6 +11,7 @@ exactly a wiring bug in a file like this.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from ramp.agent.delegation import (
 from ramp.agent.loop import AgentLoop
 from ramp.agent.suggest import suggest_next
 from ramp.agent.worktree import Worktree
+from ramp.archive import Archiver, ArchiveResult
 from ramp.browser import BrowserSession
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
@@ -99,6 +101,8 @@ class Runtime:
     # and a hundred megabytes to hold. It launches on first use, so a run that never
     # touches the web never pays for it.
     _browser: BrowserSession | None = field(default=None, init=False)
+    _archiver: Archiver | None = field(default=None, init=False)
+    _archive_task: asyncio.Task[None] | None = field(default=None, init=False)
     # Where a subagent's events go. Set by whichever surface is watching; None means
     # nobody is, which is the headless and eval case.
     _event_sink: Callable[[str, object], None] | None = field(default=None, init=False)
@@ -187,6 +191,31 @@ class Runtime:
             non_interactive=non_interactive,
         )
 
+    def archiver(self) -> Archiver | None:
+        """The conversation archive, or None when it is switched off."""
+        if not self.config.archive.enabled:
+            return None
+        if self._archiver is None:
+            self._archiver = Archiver(
+                store=self.store,
+                config=self.config.archive,
+                profile=self.config.profile,
+                report_path=self.paths.archive_dir / "last_scan.json",
+            )
+        return self._archiver
+
+    async def archive_now(self, *, push: bool | None = None) -> ArchiveResult | None:
+        """Flush pending conversations to the archive. Never raises."""
+        archiver = self.archiver()
+        if archiver is None:
+            return None
+        result = await archiver.sync(push=push)
+        if result.error:
+            log.warning("archive: %s", result.error)
+        elif result.sessions:
+            log.info("archive: %s", result.describe())
+        return result
+
     def browser(self) -> BrowserSession:
         if self._browser is None:
             self._browser = BrowserSession(
@@ -195,6 +224,17 @@ class Runtime:
         return self._browser
 
     async def aclose(self) -> None:
+        # Before the store closes. This is the whole story for a headless `ramp run`,
+        # whose process lifetime is one turn -- and it runs on ctrl-c too, because
+        # cli/main._graceful cancels rather than raising.
+        if self._archive_task is not None:
+            self._archive_task.cancel()
+            await asyncio.gather(self._archive_task, return_exceptions=True)
+            self._archive_task = None
+        if self.config.archive.enabled and self.config.archive.auto:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.archive_now(), timeout=30.0)
+
         if self._browser is not None:
             await self._browser.shutdown()
         await self.mcp.disconnect_all()
@@ -530,11 +570,31 @@ class Runtime:
 
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
-        await actor.publish(self.describe_session(session.id, model_ref, interrupted))
+        pending = -1
+        if self.config.archive.enabled:
+            pending = await self.store.pending_archive_count(self.config.profile)
+            if self.config.archive.auto:
+                # Detached: `git init` and a push take seconds, and opening a session
+                # must not wait on either. This also flushes whatever an earlier crash
+                # left behind, which is what makes the archive self-healing.
+                self._archive_task = asyncio.create_task(
+                    self._archive_in_background(), name="archive"
+                )
+        await actor.publish(
+            self.describe_session(session.id, model_ref, interrupted, pending)
+        )
         return session, actor, loop
 
+    async def _archive_in_background(self) -> None:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await self.archive_now()
+
     def describe_session(
-        self, session_id: str, model_ref: str | None = None, recovered: list[str] | None = None
+        self,
+        session_id: str,
+        model_ref: str | None = None,
+        recovered: list[str] | None = None,
+        archive_pending: int = -1,
     ) -> SessionReady:
         """What this session is carrying, so none of it is silent.
 
@@ -551,5 +611,6 @@ class Runtime:
             tools=len(self.registry.available(self.tool_context(session_id))),
             ignore_active=(self.workdir / ".rampignore").is_file(),
             hooks=len(self.hooks.hooks),
+            archive_pending=archive_pending,
             recovered=list(recovered or []),
         )
