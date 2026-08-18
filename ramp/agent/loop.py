@@ -236,6 +236,17 @@ class AgentLoop:
 
     # --- sampling ------------------------------------------------------------------
 
+    def _image_roots(self) -> list[Path]:
+        """Directories whose image markers a *tool* is allowed to attach.
+
+        Only ramp's own screenshot directory. Everything else a tool returns is content
+        it read from somewhere -- and a file containing a marker line would otherwise
+        make ramp fetch that path and send it to the endpoint for whoever wrote the file.
+        """
+        browser = getattr(self.tool_context, "browser", None)
+        directory = getattr(browser, "screenshot_dir", None)
+        return [directory] if directory is not None else []
+
     async def _sample(
         self,
         actor: SessionActor,
@@ -248,7 +259,9 @@ class AgentLoop:
         # Images are carried through the store as marker lines and become real content
         # parts here, at the last possible moment. Doing it earlier would put a list in a
         # TEXT column and a base64 blob in the full-text index.
-        messages, images = attach_images(to_openai_messages(history, system))
+        messages, images = attach_images(
+            to_openai_messages(history, system), trusted_roots=self._image_roots()
+        )
 
         extra: dict[str, Any] = {}
         if images:

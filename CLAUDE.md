@@ -89,6 +89,12 @@ spawns with `cwd=context.workdir`, pointing that at a worktree *is* the isolatio
 tool changed. The parent is expected to partition the work; two subagents on one file get
 a clean refusal, never a merge. Depth stays 1.
 
+**The browser is addressed by role and name.** `browser` returns playwright's
+`aria_snapshot()` — literally `button "Sign in"` — and the model then clicks
+`role="button", name="Sign in"`, which is `get_by_role` verbatim. The snapshot *is* the
+address book. Opaque refs would go stale on every re-render; playwright 1.62 has no
+snapshot-with-refs in the Python bindings anyway, and `page.accessibility` is **removed**.
+
 ## Delegation
 
 - **The worktree is removed in a `finally`,** including on cancellation and timeout. A
@@ -185,6 +191,25 @@ the source and obvious in a screenshot: an invisible prompt, a palette in which 
 was actually grey, a boundary rule overridden by every widget below it, a status clock
 frozen at 11s beside a lane counting 68s. `app.save_screenshot(path)` under
 `run_test()`, then read the SVG's text rows back.
+
+## Browser
+
+- **One `BrowserSession` per process**, lazily started, shut down in `Runtime.aclose()`.
+  A browser rebuilt per call makes a login impossible; one started eagerly costs a second
+  and 100 MB for a run that never touches the web.
+- **`playwright install chromium` is a real setup step** (~150 MB). A failure to launch
+  says that, rather than surfacing a missing-executable traceback.
+- **`goto` accepts http and https only.** `file://` would read any file on disk through
+  the browser, past the ignore rules and the permission checks every file tool goes
+  through.
+- **`mutates=True`, `permission_action="network"`.** Investigating with a browser that
+  clicks is not investigating, so it is withheld in plan mode.
+- **A screenshot returns an `[image: …]` marker**, not a path, so the model actually sees
+  the page — the endpoint reads an image inside a *tool*-role message correctly (verified
+  live). That makes tool output a second source of markers, so `images.attach` only
+  honours them from `trusted_roots`: `read_file` returns file *contents*, and a planted
+  `[image: /elsewhere.png]` line would otherwise make ramp fetch that path on the file
+  author's behalf.
 
 ## Working here
 

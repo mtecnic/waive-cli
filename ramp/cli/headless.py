@@ -15,6 +15,7 @@ import sys
 from dataclasses import dataclass, field
 
 from rich.console import Console
+from rich.markup import escape
 
 from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
@@ -142,8 +143,18 @@ class HeadlessRenderer:
 
 
 def _first_line(text: str, limit: int = 100) -> str:
+    """One line of tool output, safe to hand to Rich.
+
+    Escaped, because this is arbitrary text: a file listing, a stack trace, a
+    screenshot's `[image: …]` marker. Rich reads square brackets as markup and silently
+    swallows anything that parses as a tag -- which is how a screenshot's summary line
+    came out completely blank. The TUI has had ``tui/markup.safe`` for this all along;
+    headless did not.
+    """
     line = text.strip().split("\n", 1)[0]
-    return line if len(line) <= limit else line[:limit] + "…"
+    if len(line) > limit:
+        line = line[:limit] + "…"
+    return escape(line)
 
 
 def _summary_line(complete: ev.TurnComplete) -> str:

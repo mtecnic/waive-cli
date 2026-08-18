@@ -231,6 +231,38 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"total_found": 2, "pattern": "auth"})
         assert describe("session_search", result, tmp_path) == "Searched 'auth' · 2 matches"
 
+    def test_browser(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="…",
+            metadata={
+                "action": "click",
+                "title": "Checkout",
+                "url": "https://shop.example/pay",
+                "target": "Pay now",
+            },
+        )
+        assert describe("browser", result, tmp_path) == (
+            'Browsed Checkout · clicked "Pay now"'
+        )
+
+    def test_browser_navigation_is_just_where_it_went(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="…", metadata={"action": "goto", "title": "Checkout"}
+        )
+        assert describe("browser", result, tmp_path) == "Browsed Checkout"
+
+    def test_browser_falls_back_to_the_url(self, tmp_path: Path) -> None:
+        """A page with no title still has to say where it is."""
+        result = ToolResult(
+            content="…",
+            metadata={"action": "goto", "title": "", "url": "https://shop.example/a?b=c"},
+        )
+        assert describe("browser", result, tmp_path) == "Browsed shop.example/a?b=c"
+
+    def test_browser_screenshot_says_so(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"action": "screenshot", "title": "Home"})
+        assert describe("browser", result, tmp_path) == "Browsed Home · screenshot"
+
     def test_every_registry_entry_has_a_test(self) -> None:
         """A table nobody reads the output of is the failure this module documents."""
         tested = {

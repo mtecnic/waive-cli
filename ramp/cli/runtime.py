@@ -28,6 +28,7 @@ from ramp.agent.delegation import (
 from ramp.agent.loop import AgentLoop
 from ramp.agent.suggest import suggest_next
 from ramp.agent.worktree import Worktree
+from ramp.browser import BrowserSession
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
@@ -94,6 +95,10 @@ class Runtime:
     non_interactive: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
+    # One browser for the process, not one per session: chromium costs a second to start
+    # and a hundred megabytes to hold. It launches on first use, so a run that never
+    # touches the web never pays for it.
+    _browser: BrowserSession | None = field(default=None, init=False)
     # Where a subagent's events go. Set by whichever surface is watching; None means
     # nobody is, which is the headless and eval case.
     _event_sink: Callable[[str, object], None] | None = field(default=None, init=False)
@@ -182,7 +187,16 @@ class Runtime:
             non_interactive=non_interactive,
         )
 
+    def browser(self) -> BrowserSession:
+        if self._browser is None:
+            self._browser = BrowserSession(
+                screenshot_dir=self.paths.cache_dir / "screenshots"
+            )
+        return self._browser
+
     async def aclose(self) -> None:
+        if self._browser is not None:
+            await self._browser.shutdown()
         await self.mcp.disconnect_all()
         for terminal in self._terminals.values():
             await terminal.shutdown()
@@ -392,6 +406,7 @@ class Runtime:
             skills=self.skills,
             skills_dir=self.paths.skills_dir,
             web=self.config.web,
+            browser=self.browser(),
             ignore=self.ignore,
             hooks=self.hooks,
             read_only=self.plan_mode if read_only is None else read_only,
