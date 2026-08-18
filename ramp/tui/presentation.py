@@ -49,6 +49,7 @@ class Kind(StrEnum):
     MEMORY = "memory"
     SKILL = "skill"
     WEB = "web"
+    BROWSE = "browse"
     DELEGATE = "delegate"
     OTHER = "other"
 
@@ -67,6 +68,7 @@ _VERBS: dict[Kind, tuple[str, str]] = {
     Kind.MEMORY: ("Remembering", "Remembered"),
     Kind.SKILL: ("Reading", "Read"),
     Kind.WEB: ("Searching", "Searched"),
+    Kind.BROWSE: ("Browsing", "Browsed"),
     Kind.DELEGATE: ("Delegating", "Delegated"),
     Kind.OTHER: ("Working", "Did"),
 }
@@ -83,6 +85,7 @@ _NOUNS: dict[Kind, tuple[str, str]] = {
     Kind.MEMORY: ("note", "notes"),
     Kind.SKILL: ("skill", "skills"),
     Kind.WEB: ("page", "pages"),
+    Kind.BROWSE: ("page", "pages"),
     Kind.DELEGATE: ("subagent", "subagents"),
     Kind.OTHER: ("step", "steps"),
 }
@@ -232,6 +235,32 @@ def _delegate(result: ToolResult, meta: dict[str, Any], workdir: Path | None) ->
     return head
 
 
+def _browser(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    """Where the browser is, and what it just did there.
+
+    The title rather than the URL: after three clicks a person reading the transcript
+    wants to know they are on the checkout page, not to parse a query string.
+    """
+    where = str(meta.get("title") or meta.get("url") or "")
+    if where.startswith(("http://", "https://")):
+        where = where.removeprefix("https://").removeprefix("http://")
+    if len(where) > 48:
+        where = where[:48] + "…"
+
+    # Location first, then what was done to it, so the line reads as a sentence after
+    # the verb: "Browsed Checkout · clicked "Pay"".
+    target = str(meta.get("target") or "")
+    did = {
+        "click": f'clicked "{target}"' if target else "clicked",
+        "type": f'typed into "{target}"' if target else "typed",
+        "scroll": "scrolled",
+        "back": "went back",
+        "screenshot": "screenshot",
+    }.get(str(meta.get("action", "")), "")
+
+    return " · ".join(part for part in (where, did) if part)
+
+
 def _plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     done, total = meta.get("done"), meta.get("total")
     if total:
@@ -303,6 +332,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "skill": Presentation(Kind.SKILL, _skill),
     "web_search": Presentation(Kind.WEB, _web),
     "web_fetch": Presentation(Kind.WEB, _web),
+    "browser": Presentation(Kind.BROWSE, _browser),
     "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
 }

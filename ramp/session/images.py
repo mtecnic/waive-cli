@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,14 @@ def is_image(path: Path) -> bool:
     return path.suffix.lower() in SUFFIXES
 
 
+def _within(path: Path, roots: list[Path]) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return any(resolved.is_relative_to(root) for root in roots)
+
+
 def marker_for(path: Path) -> str:
     """The line that carries an attachment through the database."""
     return f"[image: {path}]"
@@ -90,7 +99,10 @@ def _data_url(path: Path) -> str | None:
     return url
 
 
-def attach(rendered: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+def attach(
+    rendered: list[dict[str, Any]],
+    trusted_roots: Sequence[Path] = (),
+) -> tuple[list[dict[str, Any]], int]:
     """Turn marker lines into image parts, in place of the messages that carry them.
 
     Returns the messages and how many images were attached, so the caller knows whether
@@ -101,13 +113,22 @@ def attach(rendered: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     A message whose image cannot be read keeps its marker text and is sent as-is: the
     model then sees that something was meant to be attached and can say so, which beats
     silently answering about an image it never received.
+
+    **Tool output is trusted only inside ``trusted_roots``.** A user message may attach
+    anything -- the user typed the `@`. A tool message is different: `read_file` returns
+    file *contents*, and a file containing the line ``[image: /somewhere/else.png]``
+    would otherwise make ramp read that path and ship it to the endpoint on the author's
+    behalf. Only ramp's own output directories are listed, so `browser screenshot` works
+    and a planted marker does not.
     """
     attached = 0
     out: list[dict[str, Any]] = []
+    roots = [root.resolve() for root in trusted_roots]
 
     for message in rendered:
         content = message.get("content")
-        if message.get("role") != "user" or not isinstance(content, str):
+        role = message.get("role")
+        if role not in ("user", "tool") or not isinstance(content, str):
             out.append(message)
             continue
 
@@ -125,6 +146,11 @@ def attach(rendered: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
             cursor = match.end()
 
             path = Path(match.group("path"))
+            if role == "tool" and not _within(path, roots):
+                # Not ours to read. Left as text so it is visible in the transcript.
+                log.warning("ignoring image marker from tool output: %s", path)
+                pieces.append(match.group(0))
+                continue
             url = _data_url(path)
             if url is None:
                 # Left as-is, so the model can see something was meant to be attached

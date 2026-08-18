@@ -1,0 +1,232 @@
+"""One headless browser, held open across tool calls.
+
+Launching chromium takes about a second and a fresh context loses every cookie and
+every bit of scroll position, so a browser that lived for one tool call would make a
+login impossible and a multi-step form absurd. This has the same lifetime as
+``TerminalSession``: created lazily on first use, held on the ``Runtime``, shut down in
+``aclose()``.
+
+**Pages are addressed by role and name, not by coordinates or opaque ids.** The snapshot
+is playwright's ``aria_snapshot()``, which prints exactly ``button "Sign in"`` -- and the
+model then clicks ``role="button", name="Sign in"``, which is `get_by_role` verbatim.
+That correspondence is the whole interface: there is nothing to translate, nothing to
+remember between calls, and a snapshot taken after the page re-renders still addresses
+the same things. Opaque refs (``e17``) would go stale on every re-render and mean nothing
+to the person reading the transcript.
+
+Note for anyone updating playwright: ``page.accessibility`` was **removed**. 1.62 has
+``Locator.aria_snapshot()``, and it takes no ``ref`` argument -- there is no
+snapshot-with-refs in the Python bindings, which is the other reason for role+name.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+# Long enough for a slow page, short enough that a wrong URL is not a two-minute stall.
+NAVIGATE_TIMEOUT = 30_000
+# Deliberately much shorter. A missing element is the common case -- the model guessed a
+# name -- and the useful response is a fresh snapshot, fast, not a patient wait.
+ACTION_TIMEOUT = 5_000
+
+# What the model gets back. A whole page's accessibility tree can be enormous; past this
+# it is truncated with a note, because a snapshot that fills the context window has
+# defeated its own purpose.
+MAX_SNAPSHOT_CHARS = 12_000
+
+# file:// would let the model read any file on disk through the browser, sidestepping
+# the ignore rules and the permission system that every file tool goes through.
+ALLOWED_SCHEMES = ("http", "https")
+
+
+class BrowserUnavailable(Exception):
+    """The browser could not be started, and the message says what to do about it."""
+
+
+@dataclass(slots=True)
+class PageState:
+    """What the model is told after anything that could have changed the page."""
+
+    url: str
+    title: str
+    snapshot: str
+    truncated: bool = False
+
+    def render(self) -> str:
+        head = f"{self.title} — {self.url}" if self.title else self.url
+        body = self.snapshot or "[the page has no accessible content]"
+        if self.truncated:
+            body += f"\n[… snapshot truncated at {MAX_SNAPSHOT_CHARS:,} characters …]"
+        return f"{head}\n\n{body}"
+
+
+class BrowserSession:
+    """A chromium instance and its one page."""
+
+    def __init__(self, *, screenshot_dir: Path, headless: bool = True) -> None:
+        self.screenshot_dir = screenshot_dir
+        self.headless = headless
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._context: Any = None
+        self._page: Any = None
+        # Playwright is not safe against two coroutines driving one page, and parallel
+        # tool calls are normal here.
+        self._lock = asyncio.Lock()
+
+    # --- lifetime --------------------------------------------------------------------
+
+    @property
+    def started(self) -> bool:
+        return self._page is not None
+
+    async def _start(self) -> None:
+        from playwright.async_api import async_playwright
+
+        try:
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.launch(headless=self.headless)
+        except Exception as exc:
+            await self.shutdown()
+            message = str(exc)
+            if "Executable doesn't exist" in message or "playwright install" in message:
+                # The one dependency that is not just a Python package. Saying which
+                # command fixes it beats a stack trace about a missing executable.
+                raise BrowserUnavailable(
+                    "the browser is not downloaded yet — run `playwright install "
+                    "chromium` (about 150 MB, once)"
+                ) from exc
+            raise BrowserUnavailable(f"could not start the browser: {message[:200]}") from exc
+
+        self._context = await self._browser.new_context()
+        self._context.set_default_timeout(ACTION_TIMEOUT)
+        self._context.set_default_navigation_timeout(NAVIGATE_TIMEOUT)
+        self._page = await self._context.new_page()
+        log.info("browser started (headless=%s)", self.headless)
+
+    async def shutdown(self) -> None:
+        """Close everything. Never raises -- this runs from Runtime.aclose()."""
+        for name in ("_context", "_browser"):
+            handle = getattr(self, name)
+            if handle is not None:
+                try:
+                    await handle.close()
+                except Exception as exc:
+                    log.debug("closing %s: %s", name, exc)
+                setattr(self, name, None)
+
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception as exc:
+                log.debug("stopping playwright: %s", exc)
+            self._playwright = None
+        self._page = None
+
+    # --- actions ---------------------------------------------------------------------
+
+    async def goto(self, url: str) -> PageState:
+        scheme = url.split(":", 1)[0].lower() if ":" in url else ""
+        if scheme not in ALLOWED_SCHEMES:
+            raise BrowserUnavailable(
+                f"only {' and '.join(ALLOWED_SCHEMES)} URLs can be opened (got {url!r}). "
+                "Use read_file for local files."
+            )
+        async with self._ready() as page:
+            await page.goto(url, wait_until="domcontentloaded")
+            return await self._state(page)
+
+    async def snapshot(self) -> PageState:
+        async with self._ready() as page:
+            return await self._state(page)
+
+    async def back(self) -> PageState:
+        async with self._ready() as page:
+            await page.go_back(wait_until="domcontentloaded")
+            return await self._state(page)
+
+    async def click(self, role: str, name: str, index: int = 0) -> PageState:
+        async with self._ready() as page:
+            await self._locate(page, role, name, index).click()
+            # A click very often navigates, and reporting the old page would be a lie.
+            await self._settle(page)
+            return await self._state(page)
+
+    async def type(self, role: str, name: str, text: str, index: int = 0, submit: bool = False) -> PageState:
+        async with self._ready() as page:
+            target = self._locate(page, role, name, index)
+            await target.fill(text)
+            if submit:
+                await target.press("Enter")
+                await self._settle(page)
+            return await self._state(page)
+
+    async def scroll(self, amount: int = 1) -> PageState:
+        """Scroll by whole viewport heights. Negative goes up."""
+        async with self._ready() as page:
+            height = (page.viewport_size or {}).get("height", 720)
+            await page.mouse.wheel(0, height * amount)
+            return await self._state(page)
+
+    async def screenshot(self, full_page: bool = False) -> tuple[Path, PageState]:
+        """Write a PNG and report where it went, alongside the usual page state."""
+        async with self._ready() as page:
+            self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+            path = self.screenshot_dir / f"page-{abs(hash(page.url)) % 10**8:08d}.png"
+            await page.screenshot(path=str(path), full_page=full_page)
+            return path, await self._state(page)
+
+    # --- internals -------------------------------------------------------------------
+
+    def _ready(self) -> Any:
+        """Hold the lock, starting the browser first if this is the first call."""
+        session = self
+
+        class _Ready:
+            async def __aenter__(self) -> Any:
+                await session._lock.acquire()
+                try:
+                    if session._page is None:
+                        await session._start()
+                except BaseException:
+                    session._lock.release()
+                    raise
+                return session._page
+
+            async def __aexit__(self, *exc: object) -> None:
+                session._lock.release()
+
+        return _Ready()
+
+    def _locate(self, page: Any, role: str, name: str, index: int) -> Any:
+        target = page.get_by_role(role, name=name) if name else page.get_by_role(role)
+        return target.nth(index)
+
+    async def _settle(self, page: Any) -> None:
+        """Give a navigation a moment to start and finish, without insisting it does.
+
+        Most clicks do not navigate, so waiting for a load event unconditionally would
+        add the full timeout to every button press.
+        """
+        from playwright.async_api import Error as PlaywrightError
+
+        with contextlib.suppress(PlaywrightError):
+            await page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT)
+
+    async def _state(self, page: Any) -> PageState:
+        snapshot = await page.locator("body").aria_snapshot()
+        truncated = len(snapshot) > MAX_SNAPSHOT_CHARS
+        return PageState(
+            url=page.url,
+            title=await page.title(),
+            snapshot=snapshot[:MAX_SNAPSHOT_CHARS] if truncated else snapshot,
+            truncated=truncated,
+        )

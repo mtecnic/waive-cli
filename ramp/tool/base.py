@@ -97,6 +97,9 @@ class ToolContext:
     skills: Any = None
     skills_dir: Any = None
     web: Any = None
+    # The BrowserSession. One per process, shared by every session, because chromium is
+    # a second of startup and a hundred megabytes of resident memory.
+    browser: Any = None
     ignore: Any = None
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.

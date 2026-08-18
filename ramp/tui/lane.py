@@ -59,6 +59,7 @@ CHARMS: dict[Kind, tuple[str, ...]] = {
     Kind.MEMORY: ("still writing that down…", "one moment…"),
     Kind.SKILL: ("reading up on this…", "checking the procedure…"),
     Kind.WEB: ("still searching…", "reading the page…"),
+    Kind.BROWSE: ("waiting for the page…", "still loading…"),
     Kind.DELEGATE: ("the subagents are working…", "still waiting on them…"),
     Kind.OTHER: ("still working…", "hang on…"),
 }
