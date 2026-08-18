@@ -289,6 +289,88 @@ async def _compact(app: RampApp, rest: str) -> None:
     )
 
 
+async def _search(app: RampApp, rest: str) -> None:
+    """Find things said in earlier sessions.
+
+    Searches every project by default -- the store spans a lot of directories, most of
+    them throwaway, and "how did I solve this before" rarely respects a workdir.
+    """
+    from ramp.tui.markup import highlight, safe
+    from ramp.tui.theme import styled
+
+    tokens = rest.split()
+    here = any(t in ("--here", "-h") for t in tokens)
+    query = " ".join(t for t in tokens if t not in ("--here", "-h")).strip()
+
+    if not query:
+        await app.write(styled("faint", "/search [--here] <words>"))
+        return
+
+    hits = await app.runtime.store.search(
+        query, limit=10, session_id=app.session_id if here else None
+    )
+    if not hits:
+        where = "this session" if here else "any session"
+        await app.write(styled("faint", f"nothing matching {query!r} in {where}"))
+        return
+
+    lines = []
+    for hit in hits:
+        # Titles are model-generated and snippets carry FTS's own brackets; neither is
+        # safe to interpolate raw.
+        title = safe(hit.session_title or hit.session_id[:8])
+        when = styled("faint", f"{hit.created_at:%m-%d %H:%M}")
+        lines.append(f"  {when}  {styled('muted', title)}  {highlight(hit.snippet)}")
+
+    if not here:
+        lines.append(styled("faint", "   /search --here stays in this conversation"))
+    await app.write_block(lines)
+
+
+async def _archive(app: RampApp, rest: str) -> None:
+    """Show or change what is being mirrored to the archive repo.
+
+    Toggling writes the global config, so it survives the session -- a switch that only
+    lasted until you quit would be worse than no switch.
+    """
+    from ramp.archive.repo import mask_remote
+    from ramp.config.loader import global_config_path
+    from ramp.config.write import ConfigWriteError, set_scalar
+    from ramp.tui.markup import safe
+    from ramp.tui.theme import styled
+
+    config = app.runtime.config.archive
+    action = rest.strip().lower()
+
+    if action in ("on", "off", "simple", "advanced"):
+        key, value = (
+            ("enabled", action == "on") if action in ("on", "off") else ("detail", action)
+        )
+        try:
+            set_scalar(global_config_path(), "archive", key, value)
+        except ConfigWriteError as exc:
+            await app.write(str(exc), "error")
+            return
+        setattr(config, key, value)
+        await app.write(f"archive {action}")
+        return
+
+    if action:
+        await app.write(styled("faint", "/archive [on|off|simple|advanced]"))
+        return
+
+    pending = await app.runtime.store.pending_archive_count(app.runtime.config.profile)
+    await app.write_block(
+        [
+            f"  archiving   {'on' if config.enabled else 'off'}",
+            f"  detail      {config.detail}",
+            f"  path        {safe(str(config.path))}",
+            f"  remote      {safe(mask_remote(config.remote) or '(local only)')}",
+            f"  pending     {pending} message{'' if pending == 1 else 's'}",
+        ]
+    )
+
+
 async def _sessions(app: RampApp, rest: str) -> None:
     found = await app.runtime.store.list_sessions(limit=10, profile=app.runtime.config.profile)
     if not found:
@@ -524,6 +606,24 @@ for _command in (
     Command("skills", "Skills, and what a task matches", _skills, usage="/skills [task]"),
     Command("compact", "Summarise history now", _compact),
     Command("sessions", "Recent sessions", _sessions),
+    Command(
+        "archive",
+        "Mirror conversations to a git repo",
+        _archive,
+        usage="/archive [on|off|simple|advanced]",
+    ),
+    Command(
+        "search",
+        "Find things said in earlier sessions",
+        _search,
+        usage="/search [--here] <words>",
+    ),
+    Command(
+        "search",
+        "Find things said in earlier sessions",
+        _search,
+        usage="/search [--here] <words>",
+    ),
     Command("context", "Where the context window is going", _context),
     Command(
         "goal",

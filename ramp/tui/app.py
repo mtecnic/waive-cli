@@ -1029,6 +1029,12 @@ class RampApp(App[None]):
             loaded.append(f"{mark('ops')} {ready.hooks} hooks")
         if ready.ignore_active:
             loaded.append(f"{mark('ops')} .rampignore")
+        if ready.archive_pending >= 0:
+            waiting = ready.archive_pending
+            loaded.append(
+                f"{mark('state')} "
+                + ("archived" if not waiting else f"{waiting} to archive")
+            )
 
         await self.mount_widget(
             SessionCard(

@@ -697,6 +697,239 @@ async def _check(paths: list[str] | None, workdir: Path | None) -> None:
         raise typer.Exit(1)
 
 
+archive_app = typer.Typer(help="Mirror conversations into a git repo you own.")
+app.add_typer(archive_app, name="archive")
+
+
+@archive_app.command("init")
+def archive_init(
+    remote: Annotated[str | None, typer.Option("--remote", help="Git remote URL")] = None,
+    create: Annotated[
+        bool, typer.Option("--create/--no-create", help="Create a private GitHub repo with gh")
+    ] = True,
+) -> None:
+    """Set up the archive repository."""
+    _run(_archive_init(remote, create))
+
+
+async def _archive_init(remote: str | None, create: bool) -> None:
+    from ramp.archive.repo import ArchiveRepo, mask_remote
+    from ramp.config.write import set_scalar
+
+    runtime = await Runtime.create()
+    try:
+        config = runtime.config.archive
+        repo = ArchiveRepo(config)
+        created = await repo.ensure()
+        console.print(
+            f"[green]✓[/] {'created' if created else 'using'} {repo.root}"
+        )
+
+        url = remote or config.remote
+        if create and not url:
+            url = await _gh_create_repo(repo.root)
+
+        path = global_config_path()
+        set_scalar(path, "archive", "enabled", True)
+        if url:
+            set_scalar(path, "archive", "remote", url)
+            set_scalar(path, "archive", "push", True)
+            console.print(f"[green]✓[/] remote {mask_remote(url)}")
+        console.print(f"[dim]updated {path}[/]")
+
+        console.print(
+            "\n[yellow]This archive is not encrypted.[/] It holds everything ramp has "
+            "seen — files it read, terminal output, anything you pasted. Keep the "
+            "remote private."
+        )
+        console.print("[dim]next: ramp archive sync[/]")
+    finally:
+        await runtime.aclose()
+
+
+async def _gh_create_repo(root: Path) -> str:
+    """Create a private GitHub repo with `gh`, and report honestly if we cannot.
+
+    ramp never handles a token: `gh` already owns the credential, and `gh auth
+    setup-git` wires git to ask it. Creating the repo is the one step that needs the
+    API, and gh is the only thing here that talks to it.
+    """
+    import asyncio
+
+    async def gh(*args: str) -> tuple[int, str]:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "gh", *args, cwd=str(root),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+        except (OSError, FileNotFoundError):
+            return 127, "gh is not installed"
+        try:
+            out, _ = await asyncio.wait_for(process.communicate(), timeout=60)
+        finally:
+            from ramp.util.proc import release
+
+            release(process)
+        return process.returncode or 0, out.decode("utf-8", "replace").strip()
+
+    code, _ = await gh("auth", "status")
+    if code != 0:
+        console.print(
+            "[yellow]gh is not logged in.[/] Run [bold]gh auth login[/], then "
+            "[bold]ramp archive init[/] again — or set archive.remote by hand."
+        )
+        return ""
+
+    code, out = await gh(
+        "repo", "create", "ramp-archive", "--private", "--source", ".", "--remote", "origin"
+    )
+    if code != 0:
+        console.print(f"[yellow]could not create the repo:[/] {out.splitlines()[-1][:200]}")
+        return ""
+
+    code, url = await gh("repo", "view", "--json", "sshUrl", "-q", ".sshUrl")
+    return url if code == 0 and url else ""
+
+
+@archive_app.command("on")
+def archive_on() -> None:
+    """Turn archiving on."""
+    _archive_set("enabled", True, "archiving on")
+
+
+@archive_app.command("off")
+def archive_off() -> None:
+    """Turn archiving off."""
+    _archive_set("enabled", False, "archiving off")
+
+
+@archive_app.command("detail")
+def archive_detail(
+    mode: Annotated[str, typer.Argument(help="simple | advanced")],
+) -> None:
+    """Choose how much of each conversation is kept."""
+    if mode not in ("simple", "advanced"):
+        console.print("[red]detail must be 'simple' or 'advanced'[/]")
+        raise typer.Exit(2)
+    _archive_set("detail", mode, f"archive detail: {mode}")
+
+
+def _archive_set(key: str, value: object, message: str) -> None:
+    from ramp.config.write import ConfigWriteError, set_scalar
+
+    path = global_config_path()
+    try:
+        set_scalar(path, "archive", key, value)
+    except ConfigWriteError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]✓[/] {message}  [dim]{path}[/]")
+
+
+@archive_app.command("sync")
+def archive_sync(
+    push: Annotated[bool | None, typer.Option("--push/--no-push")] = None,
+) -> None:
+    """Export pending conversations and commit them."""
+    _run(_archive_sync(push))
+
+
+async def _archive_sync(push: bool | None) -> None:
+    runtime = await Runtime.create()
+    try:
+        if not runtime.config.archive.enabled:
+            console.print("[yellow]archiving is off[/] — ramp archive on")
+            raise typer.Exit(1)
+
+        result = await runtime.archive_now(push=push)
+        if result is None:
+            return
+        if result.error:
+            console.print(f"[red]✗[/] {result.error}")
+            raise typer.Exit(1)
+
+        console.print(f"[green]✓[/] {result.describe()}")
+        if result.push_error:
+            console.print(f"[yellow]push failed:[/] {result.push_error.splitlines()[0][:200]}")
+            console.print("[dim]the commit is local; the next sync will retry it[/]")
+        _print_findings(result.findings, runtime)
+    finally:
+        await runtime.aclose()
+
+
+@archive_app.command("status")
+def archive_status() -> None:
+    """Where the archive is, and what is waiting for it."""
+    _run(_archive_status())
+
+
+async def _archive_status() -> None:
+    from ramp.archive.repo import ArchiveRepo, mask_remote
+
+    runtime = await Runtime.create()
+    try:
+        config = runtime.config.archive
+        repo = ArchiveRepo(config)
+        pending = await runtime.store.pending_archive_count(runtime.config.profile)
+
+        table = Table(show_header=False, box=None)
+        table.add_row("archiving", "on" if config.enabled else "off")
+        table.add_row("detail", config.detail)
+        table.add_row("path", str(repo.root))
+        table.add_row("repo", "yes" if await repo.exists() else "not created")
+        table.add_row("branch", config.branch)
+        table.add_row("remote", mask_remote(config.remote) or "(local only)")
+        table.add_row("push", "yes" if config.push else "no")
+        table.add_row("head", await repo.head() or "—")
+        table.add_row("pending", f"{pending} message{'' if pending == 1 else 's'}")
+        console.print(table)
+    finally:
+        await runtime.aclose()
+
+
+@archive_app.command("scan")
+def archive_scan() -> None:
+    """Look for credential-shaped strings in what is waiting to be archived."""
+    _run(_archive_scan())
+
+
+async def _archive_scan() -> None:
+    from ramp.archive.redact import scan_records
+
+    runtime = await Runtime.create()
+    try:
+        findings = []
+        sessions = await runtime.store.sessions_pending_archive(runtime.config.profile)
+        for session in sessions:
+            cursor = await runtime.store.archive_cursor(session.id)
+            messages = await runtime.store.messages_after(session.id, cursor)
+            findings.extend(
+                scan_records(session.id, [m.to_archive() for m in messages])
+            )
+
+        if not findings:
+            console.print(f"[green]✓[/] nothing obvious in {len(sessions)} pending session(s)")
+        _print_findings(findings, runtime)
+    finally:
+        await runtime.aclose()
+
+
+def _print_findings(findings: list, runtime: Runtime) -> None:
+    if not findings:
+        return
+    console.print(
+        f"\n[yellow]⚠ {len(findings)} credential-shaped string(s)[/] in what was archived:"
+    )
+    for finding in findings[:20]:
+        console.print(f"  [dim]{finding.describe()}[/]")
+    if len(findings) > 20:
+        console.print(f"  [dim]… and {len(findings) - 20} more[/]")
+    console.print(
+        "[dim]this is a pattern match, not a guarantee — it never blocks a commit[/]"
+    )
+    console.print(f"[dim]full report: {runtime.paths.archive_dir / 'last_scan.json'}[/]")
+
+
 memory_app = typer.Typer(help="Inspect what ramp remembers between sessions.")
 app.add_typer(memory_app, name="memory")
 

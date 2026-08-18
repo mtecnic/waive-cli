@@ -24,7 +24,7 @@ from typing import Any
 
 import aiosqlite
 
-from ramp.session.message import Message, Role
+from ramp.session.message import ARCHIVE_VERSION, Message, Role
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -120,6 +120,23 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 
 CREATE INDEX IF NOT EXISTS idx_checkpoints_session
     ON checkpoints(session_id, id DESC);
+
+-- How far each session has been exported to the git archive. A table rather than a
+-- state file: it shares a connection with the messages it describes, so "read up to N,
+-- record N" cannot interleave with a concurrent write; it gets ON DELETE CASCADE
+-- cleanup for free; and it is per-profile automatically, because the database is.
+--
+-- Note this is a NEW table, deliberately. CREATE TABLE IF NOT EXISTS re-runs on every
+-- open(), so it appears on databases that already exist. A new *column* would not --
+-- there is no ALTER TABLE path anywhere and SCHEMA_VERSION is written but never read,
+-- so a column addition works on a fresh database and silently does nothing on a real
+-- one. See tests/test_archive.py::test_a_new_table_appears_in_an_existing_database.
+CREATE TABLE IF NOT EXISTS archive_state (
+    session_id      TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    path            TEXT NOT NULL DEFAULT '',
+    exported_at     TEXT NOT NULL
+);
 """
 
 
@@ -146,6 +163,28 @@ class Session:
     workdir: str | None = None
     profile: str = "default"
     archived: bool = False
+
+
+def session_to_archive(session: Session, kind: str) -> dict[str, Any]:
+    """The header line of a session's archive file.
+
+    ``kind`` distinguishes a conversation someone had from a subagent transcript ramp
+    generated for itself, so a later pass can filter without re-deriving it from the
+    title.
+    """
+    return {
+        "type": "session",
+        "v": ARCHIVE_VERSION,
+        "id": session.id,
+        "kind": kind,
+        "title": session.title,
+        "model": session.model,
+        "workdir": session.workdir,
+        "profile": session.profile,
+        "archived": session.archived,
+        "created_at": session.created_at.isoformat(),
+        "updated_at": session.updated_at.isoformat(),
+    }
 
 
 @dataclass(slots=True)
@@ -351,6 +390,92 @@ class SessionStore:
         ) as cursor:
             rows = await cursor.fetchall()
         return [_row_to_message(row) for row in rows]
+
+    # --- archive bookkeeping ---------------------------------------------------------
+
+    async def archive_cursor(self, session_id: str) -> int:
+        """The id of the last message exported for this session, or 0."""
+        async with self.db.execute(
+            "SELECT last_message_id FROM archive_state WHERE session_id = ?",
+            (session_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["last_message_id"]) if row else 0
+
+    async def set_archive_cursor(
+        self, session_id: str, last_message_id: int, path: str = ""
+    ) -> None:
+        """Record how far a session has been exported.
+
+        Always called *after* the write it describes has landed. The other order loses
+        messages permanently and invisibly: the cursor says done, the file disagrees,
+        and nothing ever reads it again.
+        """
+        await self.db.execute(
+            "INSERT INTO archive_state(session_id, last_message_id, path, exported_at)"
+            " VALUES (?,?,?,?)"
+            " ON CONFLICT(session_id) DO UPDATE SET"
+            " last_message_id = excluded.last_message_id,"
+            " path = excluded.path, exported_at = excluded.exported_at",
+            (session_id, last_message_id, path, datetime.now(UTC).isoformat()),
+        )
+        await self.db.commit()
+
+    async def messages_after(
+        self, session_id: str, after_id: int, limit: int = 5000
+    ) -> list[Message]:
+        """Messages newer than ``after_id``, oldest first.
+
+        By id rather than by offset, which is what ``get_messages`` uses: offset
+        arithmetic goes wrong the moment anything filters rows out of the middle.
+        """
+        async with self.db.execute(
+            "SELECT * FROM messages WHERE session_id = ? AND id > ?"
+            " ORDER BY id LIMIT ?",
+            (session_id, after_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_message(row) for row in rows]
+
+    async def sessions_pending_archive(
+        self, profile: str | None = None, limit: int = 500
+    ) -> list[Session]:
+        """Sessions with messages newer than their archive cursor, oldest first."""
+        sql = (
+            "SELECT s.* FROM sessions s"
+            " JOIN messages m ON m.session_id = s.id"
+            " LEFT JOIN archive_state a ON a.session_id = s.id"
+        )
+        params: list[Any] = []
+        if profile is not None:
+            sql += " WHERE s.profile = ?"
+            params.append(profile)
+        sql += (
+            " GROUP BY s.id HAVING MAX(m.id) > COALESCE(a.last_message_id, 0)"
+            " ORDER BY s.updated_at LIMIT ?"
+        )
+        params.append(limit)
+
+        async with self.db.execute(sql, params) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_session(row) for row in rows]
+
+    async def pending_archive_count(self, profile: str | None = None) -> int:
+        """How many messages are waiting to be archived. One query, for the session card."""
+        sql = (
+            "SELECT COUNT(*) AS n FROM messages m"
+            " JOIN sessions s ON s.id = m.session_id"
+            " LEFT JOIN archive_state a ON a.session_id = s.id"
+            " WHERE m.id > COALESCE(a.last_message_id, 0)"
+        )
+        params: list[Any] = []
+        if profile is not None:
+            sql += " AND s.profile = ?"
+            params.append(profile)
+
+        async with self.db.execute(sql, params) as cursor:
+            row = await cursor.fetchone()
+        return int(row["n"]) if row else 0
 
     async def count_messages(self, session_id: str) -> int:
         async with self.db.execute(

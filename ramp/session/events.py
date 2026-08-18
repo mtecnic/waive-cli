@@ -61,6 +61,9 @@ class SessionReady:
     tools: int = 0
     ignore_active: bool = False
     hooks: int = 0
+    # Messages waiting to be archived; -1 means archiving is off, and the session card
+    # hides the entry entirely rather than showing a zero nobody asked about.
+    archive_pending: int = -1
     recovered: list[str] = field(default_factory=list)
 
 
