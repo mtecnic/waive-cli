@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -142,14 +143,17 @@ async def _execute(
         return False, f"could not run hook: {exc}"
 
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        return False, f"hook timed out after {timeout:.0f}s"
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            return False, f"hook timed out after {timeout:.0f}s"
 
-    return process.returncode == 0, stdout.decode("utf-8", "replace")
+        return process.returncode == 0, stdout.decode("utf-8", "replace")
+    finally:
+        release(process)
 
 
 def load_hooks(raw: list[dict[str, Any]] | None) -> list[Hook]:

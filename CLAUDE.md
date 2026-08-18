@@ -131,10 +131,22 @@ Each of these was a real, shipped bug in the prior attempt at this spec. Do not 
 7. **The cancel token comes from the actor.** Never construct an `asyncio.Event()` at a call site.
 8. **The AST discovery cache is checked *before* parsing.**
 9. **Textual APIs are verified against the installed version**, never against ARCH.md's snippets.
-10. **A subprocess transport is closed, not just reaped.** Its pipes stay registered with
-    the event loop, so the transport is finalised after `asyncio.run` returns and prints
-    `RuntimeError: Event loop is closed`. Every `ramp run` used to end with one.
-11. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
+10. **A subprocess transport is closed, not just reaped** — `ramp.util.proc.release`, in
+    a `finally`, at every spawn site. Reaping tells you the child exited; the pipes stay
+    registered with the loop, so a transport still open at shutdown is finalised
+    afterwards and prints `RuntimeError: Event loop is closed` with a traceback. This is
+    **version-dependent**: 3.12's `communicate()` closes it, 3.11's does not for
+    `stdout=PIPE` alone — and `uv` installs 3.11, so a green suite on 3.12 proves
+    nothing. It first shipped as a private `_release` copied into four modules while six
+    other spawn sites had nothing; `tests/test_shutdown.py` fails on both the absence and
+    a re-grown copy.
+11. **ctrl-c cancels; it does not raise.** `cli/main._graceful` installs a SIGINT
+    handler that cancels the task, so `finally` blocks — including `Runtime.aclose` —
+    run on a live loop with time to stop MCP servers and close pipes. Left as a
+    KeyboardInterrupt, cleanup runs inside an already-cancelled coroutine where the next
+    `await` can be cancelled again, and whatever is skipped becomes the traceback above.
+    A second ctrl-c stops asking nicely.
+12. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
     racing on one modal means the user sees the last dialog and answers it for all of
     them, and "allow for this session" never takes effect for the losers.
 

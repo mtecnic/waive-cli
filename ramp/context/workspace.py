@@ -14,6 +14,8 @@ import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ramp.util.proc import release
+
 MAX_TREE_ENTRIES = 60
 MAX_CHANGED_FILES = 20
 
@@ -103,16 +105,19 @@ async def _run_git(root: Path, *args: str) -> str | None:
         return None
 
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=5.0)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        return None
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=5.0)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            return None
 
-    if process.returncode != 0:
-        return None
-    return stdout.decode("utf-8", "replace")
+        if process.returncode != 0:
+            return None
+        return stdout.decode("utf-8", "replace")
+    finally:
+        release(process)
 
 
 def _walk(root: Path, depth: int) -> tuple[list[str], bool]:
