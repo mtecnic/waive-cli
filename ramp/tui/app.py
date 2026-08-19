@@ -574,7 +574,54 @@ class RampApp(App[None]):
         self.refresh_status()
 
     async def action_clear(self) -> None:
+        """ctrl+l means the same thing as /clear: a fresh session."""
+        await self.restart_session()
+
+    async def restart_session(self) -> bool:
+        """Start a new session in place. The old one stays on disk.
+
+        Nothing is destroyed -- the previous conversation is still in SQLite and
+        `/search` still finds it -- so there is no confirmation. What there is instead
+        is an order that has to be right:
+
+        the old actor is stopped *before* it is replaced, or its task leaks; the event
+        consumer is re-started, because it iterates the old actor's queue and returns on
+        that queue's sentinel rather than following the swap; and the transcript is
+        emptied last, so the new SessionReady mounts its card into a clean one.
+
+        This also fixes what ctrl+l used to do. It removed the transcript's children but
+        left `_group` and `last_group` pointing at them, so the next same-kind tool call
+        appended to an unmounted widget and the output silently vanished.
+        """
+        if self._busy or self.goal_running:
+            await self.write("still working — ctrl+c to stop first", "warning")
+            return False
+
+        if self.actor is not None:
+            await self.actor.stop()
+
+        session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
+        self.actor = actor
+        self.loop = loop
+        self.session_id = session.id
+        self._session_label = f"{_shorten(self.runtime.workdir)} · session {session.id[:8]}"
+
+        # Everything that referred to the conversation that just ended.
+        self._group = None
+        self.last_group = None
+        self._last_task = ""
+        self._last_reasoning = ""
+        self._reasoning = ""
+        self._tokens = ""
+        self.last_context = ""
+        self.todos.show([])
+        self.lane.clear()
+        self.prompt.suggest("")
+
         await self.transcript.remove_children()
+        self.refresh_status()
+        self.consume_events()
+        return True
 
     async def action_cycle_mode(self) -> None:
         """shift+tab moves one step round the dial, toward more autonomy."""

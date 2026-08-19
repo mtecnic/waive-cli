@@ -13,6 +13,7 @@ import pytest
 
 from ramp.cli.loop import CommandCheck, WatchState, run_until, watch
 from ramp.cli.runtime import Runtime
+from ramp.session import events as ev
 from ramp.tui.app import RampApp
 from ramp.tui.commands import COMMANDS, dispatch, parse
 
@@ -500,3 +501,157 @@ class TestPackWiring:
         registry = ToolRegistry(ToolConfig(packs=["file"]))
         registry.discover()
         assert "write_file" in {t.name for t in registry.available()}
+
+
+def notices(app: RampApp) -> str:
+    from ramp.tui.widgets import Notice
+
+    return "\n".join(n.notice_text for n in app.query(Notice))
+
+
+class TestClear:
+    """`/clear` starts a fresh session rather than wiping the screen.
+
+    Wiping the screen would be the cheaper thing and the wrong one: the model would
+    still see the whole conversation, so the next reply references things that are no
+    longer on screen. Starting a session is the operation people actually want, and
+    nothing is lost -- the old conversation stays in SQLite and /search finds it.
+    """
+
+    async def test_it_is_registered_with_its_alias(self) -> None:
+        command = COMMANDS.find("clear")
+
+        assert command is not None
+        assert COMMANDS.find("new") is command
+
+    async def test_it_starts_a_new_session(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            first = app.session_id
+
+            await dispatch(app, "clear", "")
+            await pilot.pause()
+
+            assert app.session_id != first
+
+    async def test_the_old_conversation_survives(self, runtime: Runtime) -> None:
+        """Nothing is destroyed, which is why there is no confirmation."""
+        from ramp.session.message import Message, Role
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            first = app.session_id
+            await runtime.store.add_message(
+                first, Message(role=Role.USER, content="a distinctive earlier remark")
+            )
+
+            await dispatch(app, "clear", "")
+            await pilot.pause()
+
+            assert await runtime.store.search("distinctive")
+            assert await runtime.store.get_messages(first)
+
+    async def test_tool_output_still_renders_afterwards(self, runtime: Runtime) -> None:
+        """The regression. ctrl+l used to remove the transcript's children but leave
+        `_group` pointing at one of them, so the next same-kind tool call tried to mount
+        into an unmounted widget -- `NoMatches: No nodes match 'Contents'` -- and the
+        consumer turned that into a `render error:` line where the output should be."""
+        from ramp.tool.base import ToolResult
+        from ramp.tui.widgets import ToolOutput
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.ToolResultEvent("i", "read_file", ToolResult(content="x", paths=["a.py"]), 3.0)
+            )
+            await pilot.pause()
+            assert app._group is not None, "the fold must be open for this to be a test"
+
+            await dispatch(app, "clear", "")
+            await pilot.pause()
+            assert app._group is None
+            assert app.last_group is None
+
+            await app._render(
+                ev.ToolResultEvent("j", "read_file", ToolResult(content="y", paths=["b.py"]), 3.0)
+            )
+            for _ in range(10):
+                await pilot.pause()
+
+            assert list(app.query(ToolOutput)), "tool output vanished after the clear"
+            assert "render error" not in notices(app)
+
+    async def test_the_card_comes_back(self, runtime: Runtime) -> None:
+        """ctrl+l removed the session card and never re-mounted it."""
+        from ramp.tui.widgets import SessionCard
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "clear", "")
+            for _ in range(10):
+                await pilot.pause()
+
+            assert len(list(app.query(SessionCard))) == 1
+
+    async def test_it_refuses_mid_turn(self, runtime: Runtime) -> None:
+        """Swapping the actor out from under a running turn would strand it."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            before = app.session_id
+            app._busy = True
+
+            await dispatch(app, "clear", "")
+            await pilot.pause()
+
+            assert app.session_id == before
+            assert "still working" in notices(app)
+
+    async def test_ctrl_l_means_the_same_thing(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            first = app.session_id
+
+            await app.action_clear()
+            await pilot.pause()
+
+            assert app.session_id != first
+
+
+class TestTheRegistryRefusesDuplicates:
+    """`/search` was registered twice and nothing failed. /help listed it twice, and
+    tab-completing `/sea` found two matches so it fell to the common-prefix branch and
+    stopped adding the trailing space. Three tests missed it because they all build a
+    set of names first."""
+
+    def test_every_name_is_unique(self) -> None:
+        names = [name for command in COMMANDS.commands for name in command.names]
+
+        assert len(names) == len(set(names)), "a command name is registered twice"
+
+    def test_adding_a_taken_name_raises(self) -> None:
+        from ramp.tui.commands import Command, Registry
+
+        async def handler(app, rest):  # type: ignore[no-untyped-def]
+            return None
+
+        registry = Registry()
+        registry.add(Command("thing", "does a thing", handler))
+        with pytest.raises(ValueError, match="already a command"):
+            registry.add(Command("thing", "does it again", handler))
+
+    def test_adding_a_taken_alias_raises(self) -> None:
+        from ramp.tui.commands import Command, Registry
+
+        async def handler(app, rest):  # type: ignore[no-untyped-def]
+            return None
+
+        registry = Registry()
+        registry.add(Command("thing", "does a thing", handler, aliases=("t",)))
+        with pytest.raises(ValueError, match="already a command"):
+            registry.add(Command("other", "different", handler, aliases=("t",)))

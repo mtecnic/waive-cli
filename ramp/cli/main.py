@@ -697,6 +697,57 @@ async def _check(paths: list[str] | None, workdir: Path | None) -> None:
         raise typer.Exit(1)
 
 
+@app.command(name="init")
+def init_command(
+    notes: Annotated[list[str] | None, typer.Argument(help="Extra guidance")] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Write without asking")] = False,
+) -> None:
+    """Write a project instruction file for this repository."""
+    _run(_init(" ".join(notes or []), model, workdir, yes))
+
+
+async def _init(notes: str, model: str | None, workdir: Path | None, assume_yes: bool) -> None:
+    from ramp.context import init_prompt
+    from ramp.util.fs import atomic_write_bytes
+
+    runtime = await Runtime.create(workdir=workdir)
+    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=True))
+    runtime.set_escalation_handler(make_escalation_handler(console))
+    try:
+        path, existing = init_prompt.target(runtime.workdir)
+        console.print(
+            f"[dim]{'updating' if existing else 'creating'} {path.name} in "
+            f"{runtime.workdir}[/]"
+        )
+
+        _session, actor, _ = await runtime.start_session(model_ref=model)
+        renderer = HeadlessRenderer(console=console, quiet=False)
+        answer = await renderer.run(actor, init_prompt.build(runtime.workdir, notes))
+        await actor.stop()
+
+        draft = init_prompt.extract(answer)
+        if not draft.strip():
+            console.print("[yellow]no file was drafted[/] — nothing written")
+            raise typer.Exit(1)
+
+        if not assume_yes and sys.stdin.isatty():
+            answer_yn = typer.prompt(
+                f"write {draft.count(chr(10))} lines to {path.name}? [y/N]",
+                default="n",
+                show_default=False,
+            )
+            if not answer_yn.strip().lower().startswith("y"):
+                console.print("[dim]not written[/]")
+                return
+
+        atomic_write_bytes(path, draft.encode("utf-8"))
+        console.print(f"[green]✓[/] wrote {path} · {draft.count(chr(10))} lines")
+    finally:
+        await runtime.aclose()
+
+
 archive_app = typer.Typer(help="Mirror conversations into a git repo you own.")
 app.add_typer(archive_app, name="archive")
 
