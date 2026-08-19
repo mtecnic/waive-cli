@@ -28,6 +28,11 @@ log = get_logger(__name__)
 
 DEFAULT_TIMEOUT = 120.0
 MAX_OUTPUT_BYTES = 1024 * 1024
+
+# How much we will read and throw away to let a chatty command finish. Draining is what
+# stops the child deadlocking on a full pipe, but an endless producer (`yes` with no
+# `head`) would drain forever -- so past this we take what we have and kill it.
+DRAIN_CEILING = 64 * 1024 * 1024
 # Grace between SIGTERM and SIGKILL so a process can flush and clean up.
 KILL_GRACE = 3.0
 
@@ -158,17 +163,33 @@ async def _read_bounded(
         if stream is None:
             return b""
         chunks: list[bytes] = []
-        total = 0
-        while total < limit:
+        kept = 0
+        seen = 0
+        while True:
             chunk = await stream.read(65536)
             if not chunk:
                 break
-            chunks.append(chunk)
-            total += len(chunk)
+            seen += len(chunk)
+            if kept < limit:
+                chunks.append(chunk)
+                kept += len(chunk)
+            # Keep reading past the limit, discarding. Stopping here instead deadlocks:
+            # the child blocks writing into a pipe nobody is draining, so it can never
+            # exit, and `process.wait()` below waits for it until the timeout. It only
+            # looked fine because ~128KB fits in the pipe buffer plus asyncio's
+            # read-ahead -- past that, `max_output` hung on exactly the large output it
+            # exists to bound.
+            if seen >= DRAIN_CEILING:
+                break
         return b"".join(chunks)[:limit]
 
     stdout, stderr = await asyncio.gather(drain(process.stdout), drain(process.stderr))
-    await process.wait()
+    if not process.stdout or process.stdout.at_eof():
+        await process.wait()
+    else:
+        # We stopped at the ceiling rather than at EOF, so the child is still producing
+        # and would block forever. We have what we were asked for.
+        await _terminate(process)
     return stdout, stderr
 
 
