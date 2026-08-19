@@ -1,8 +1,8 @@
 # ramp
 
-Local-first, LLM-driven CLI IDE and coding agent. Everything speaks the
-OpenAI-compatible API, so a local vLLM box and a hosted provider travel the same code
-path, and adding a provider is a URL.
+**Rapid Agent Modification Pipeline** — a local-first, LLM-driven CLI IDE and coding
+agent. Everything speaks the OpenAI-compatible API, so a local vLLM box and a hosted
+provider travel the same code path, and adding a provider is a URL.
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
