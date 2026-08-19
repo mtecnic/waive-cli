@@ -1,34 +1,76 @@
 # ramp
 
-Local-first, LLM-driven CLI IDE and coding agent. Built on the OpenAI-compatible
-API standard; auto-discovers local endpoints.
+Local-first, LLM-driven CLI IDE and coding agent. Everything speaks the
+OpenAI-compatible API, so a local vLLM box and a hosted provider travel the same code
+path, and adding a provider is a URL.
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
+uv run playwright install chromium        # for the browser tool (~150 MB, once)
 
-ramp discover 192.0.2.24:8000     # find a server and its models
+ramp discover 192.0.2.24:8000          # find a server and its models
 ramp run "add a --verbose flag and a test for it"
-ramp tui                             # interactive
+ramp tui                                  # interactive
 ```
 
 ## What it does
 
-- **Auto-discovery** — point it at a `host:port`; it finds the server, lists models,
-  reads each model's real context window, and caches the result.
-- **Local or hosted** — Ollama, llama.cpp, vLLM, LM Studio and hosted APIs all travel
-  the same code path.
-- **Ten built-in tools** — read, write, patch, search, terminal (foreground and
-  background), process control, todo, memory, session search. Plus any MCP server.
-- **Git checkpoints** before the first mutating action of a turn, so any turn is
-  undoable.
-- **Real durability** — tool calls are recorded before they execute; an interrupted
-  call is found and reported on restart.
-- **Exact context accounting** via the server's `/tokenize`, not a character estimate.
+**Writes code, and checks its own work.** 17 built-in tools: `read_file`, `write_file`,
+`patch`, `search_files`, `list_dir`, `terminal` (foreground and background), `process`,
+`diagnostics`, `todo`, `memory`, `session_search`, `skill`, `skill_write`, `delegate`,
+`web_search`, `web_fetch`, `browser`. Plus any MCP server you point it at.
+
+**Sees.** Reference an image with `@screenshot.png` and it goes to the model as an
+image, not a filename — so "why does this look wrong" is answerable.
+
+**Drives a browser.** `browser` holds a real headless Chromium open across tool calls,
+so logins and multi-step flows work. Pages come back as an accessibility tree, and the
+model clicks what it can see, by role and name. Screenshots come back as images it can
+actually look at.
+
+**Delegates work that writes.** `delegate(write=true)` gives each subagent its own git
+worktree, seeded from your *working* tree rather than HEAD, and applies its diff back
+when it finishes. Two subagents on separate files both land; two on the same file get a
+clean refusal rather than a merge.
+
+**Remembers.** Every conversation is searchable (`ramp sessions --search`, `/search`,
+or the agent's own `session_search`). `ramp archive` mirrors them all into a git repo
+you control — JSONL, one file per session, optionally pushed to a private remote.
+
+**Reads procedures.** 30 packaged skills, plus anything in `~/.claude/skills`,
+`~/.agents/skills` or your own `.ramp/skills`. An index sits in the prompt; the full
+text is fetched only when it is needed.
+
+**Is hard to lose work with.** Git checkpoints before the first mutating action of a
+turn, so `ramp undo` reverts any turn. Tool calls are recorded *before* they execute,
+so an interrupted call is found and reported on restart rather than silently replayed.
+
+**Counts context honestly.** Token counts come from the server's `/tokenize` and the
+model's real `max_model_len`, never a character estimate. The UI marks anything it had
+to guess.
+
+## Commands
+
+```bash
+ramp run "..."          # headless, one task
+ramp tui                # interactive
+ramp goal "..."         # keep going until a condition holds
+ramp continue           # resume the last session
+
+ramp discover HOST:PORT # probe an endpoint      ramp scan       # sweep the LAN
+ramp models | tools | skills | sessions | config | profiles
+
+ramp undo               # revert the last turn   ramp checkpoints
+ramp archive on|sync|status|scan                 # conversation mirror
+ramp cron add NAME "PROMPT" -s daily             # scheduled runs
+ramp mcp add NAME COMMAND [ARGS...]              # MCP servers
+```
 
 ## Configuration
 
-`~/.ramp/config.yaml`, overridden by `.ramp.yaml` in a project, overridden by
-`RAMP_*` environment variables.
+`~/.ramp/config.yaml`, overridden by `.ramp.yaml` in a project, overridden by `RAMP_*`
+environment variables (`RAMP_AGENT__MAX_ITERATIONS=10` sets `agent.max_iterations`).
+`ramp config --explain` describes every setting.
 
 ```yaml
 model:
@@ -37,22 +79,38 @@ model:
 providers:
   - name: lan
     url: http://192.0.2.24:8000
-  - name: lan2
-    url: http://192.0.2.30:8000
 permission:
-  mode: dev            # safe | dev | auto
+  mode: dev            # safe = ask before editing | dev = auto-edit, ask before shell | auto = no prompts
+  rules:
+    - action: edit
+      path_pattern: "**/.env*"
+      policy: deny
+archive:
+  enabled: false       # mirror conversations to a git repo
+  detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
+
+Plan mode (`ramp run --plan`, or ctrl+p in the TUI) withholds every mutating tool, so
+the agent can investigate a change it cannot make.
+
+**A note on the archive:** it is not encrypted and it is not filtered. It holds whatever
+the agent saw — files it read, terminal output, anything you pasted. `ramp archive scan`
+looks for credential-shaped strings and warns, but that is a pattern match, not a
+guarantee. Keep the remote private.
 
 ## Development
 
 ```bash
-uv run pytest tests/ -q       # unit + integration, hermetic
+uv run pytest tests/ -q       # ~1350 tests, hermetic
 uv run pytest -m live         # against a real endpoint
 uv run ruff check ramp/ tests/ scripts/ evals/
 uv run mypy ramp/
 uv run python scripts/deadcode.py
-uv run python evals/run.py    # agent task corpus
+uv run python evals/run.py    # agent task corpus against a live model
 ```
 
-See `ARCH.md` for the architecture, `COMPARATIVE_ANALYSIS.md` for the research
-behind it, and `CLAUDE.md` for the invariants worth not breaking.
+Supports Python 3.11–3.13. Worth running the suite on 3.11 as well as your default —
+asyncio's subprocess behaviour differs, and a bug has hidden in that gap before.
+
+See `ARCH.md` for the architecture, `COMPARATIVE_ANALYSIS.md` for the research behind
+it, and `CLAUDE.md` for the invariants worth not breaking.
