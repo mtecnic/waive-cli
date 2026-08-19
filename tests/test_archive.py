@@ -480,3 +480,48 @@ class TestPendingCounts:
         await archiver.sync()
 
         assert await store.pending_archive_count("default") == 0
+
+
+class TestRemoteHandling:
+    """A real mismatch happened: `ramp archive init` wrote the ssh URL to config while
+    `gh repo create` set origin to https (gh honours the user's configured protocol).
+    Every sync then logged "remote 'origin' is …, not the configured …" while working
+    perfectly. Two lessons, one test each."""
+
+    async def test_an_existing_origin_is_never_repointed(
+        self, config: ArchiveConfig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The behaviour that kept the mismatch harmless. Silently repointing the remote
+        of a repo full of someone's history is not a tool's decision to make."""
+        repo = ArchiveRepo(config)
+        await repo.ensure()
+        subprocess.run(
+            ["git", "-C", str(repo.root), "remote", "add", "origin",
+             "https://github.com/me/archive.git"],
+            check=True, capture_output=True,
+        )
+        config.remote = "git@github.com:me/archive.git"
+
+        await repo.ensure_remote()
+
+        assert git(repo.root, "remote", "get-url", "origin").strip() == (
+            "https://github.com/me/archive.git"
+        )
+        assert "leaving it alone" in caplog.text
+
+    async def test_a_missing_origin_is_added(self, config: ArchiveConfig) -> None:
+        repo = ArchiveRepo(config)
+        await repo.ensure()
+        config.remote = "https://github.com/me/archive.git"
+
+        await repo.ensure_remote()
+
+        assert git(repo.root, "remote", "get-url", "origin").strip() == config.remote
+
+    async def test_no_remote_configured_adds_nothing(self, config: ArchiveConfig) -> None:
+        repo = ArchiveRepo(config)
+        await repo.ensure()
+
+        await repo.ensure_remote()
+
+        assert "origin" not in git(repo.root, "remote")

@@ -787,8 +787,16 @@ async def _gh_create_repo(root: Path) -> str:
         console.print(f"[yellow]could not create the repo:[/] {out.splitlines()[-1][:200]}")
         return ""
 
-    code, url = await gh("repo", "view", "--json", "sshUrl", "-q", ".sshUrl")
-    return url if code == 0 and url else ""
+    # Read back the remote gh actually set, rather than asking for the ssh URL. gh
+    # honours the user's configured protocol -- https here -- so requesting sshUrl
+    # writes a config value that disagrees with origin forever, and every sync logs
+    # "remote 'origin' is …, not the configured …" while working perfectly.
+    from ramp.util.git import GitError, run_git
+
+    try:
+        return (await run_git(root, "remote", "get-url", "origin")).strip()
+    except GitError:
+        return ""
 
 
 @archive_app.command("on")

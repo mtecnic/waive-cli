@@ -87,6 +87,15 @@ describes, and `skill_write` to record one worth keeping.
 - `web_search` for anything you cannot know from the workspace -- current versions, \
 library documentation, an unfamiliar error -- then `web_fetch` on a result URL to read \
 the page. Do not guess at facts about the world that a search would settle.
+- `browser` when a page needs javascript, a login, or a click -- `web_fetch` only reads \
+text a crawler already has. It stays open between calls, so a multi-step flow works. \
+Click what the snapshot shows you, by role and name.
+- `session_search` when the user refers to something from before -- "we decided", "last \
+time", "the bug you fixed" -- or when a problem feels familiar. It searches every past \
+conversation on this machine. Prefer it over asking the user to remind you.
+- `list_dir` to see what is in a directory you have not looked at; `search_files` is \
+better once you know what you are looking for.
+- `process` to check on, read or stop something `terminal` started in the background.
 - Call independent tools together in one turn instead of one at a time. Reading three \
 files takes one turn, not three.
 """
@@ -187,6 +196,12 @@ as a command in some later session where it does not apply.
 
 Do not record task progress, what you just finished, PR or issue numbers, or anything \
 tied to this conversation. If it will be stale in a week, it does not belong there.
+
+Every conversation is also kept whole, in a local database `session_search` reads. If \
+the user has switched the archive on, those transcripts are additionally mirrored into \
+a git repository they control, and may be pushed to a private remote -- so if you are \
+asked where this conversation goes, that is the honest answer. It is not encrypted and \
+it is not filtered: anything you read into the conversation goes with it.
 """
 
 
