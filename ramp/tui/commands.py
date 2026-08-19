@@ -39,6 +39,16 @@ class Registry:
     commands: list[Command] = field(default_factory=list)
 
     def add(self, command: Command) -> None:
+        """Register a command, refusing a name or alias that is already taken.
+
+        An unconditional append let `/search` be registered twice: `/help` listed it
+        twice, and tab-completing `/sea` found two matches, so it fell to the
+        common-prefix branch and stopped adding the trailing space. Nothing failed
+        loudly, and three tests missed it because they all build a set of names first.
+        """
+        for name in command.names:
+            if self.find(name) is not None:
+                raise ValueError(f"{name!r} is already a command")
         self.commands.append(command)
 
     def find(self, name: str) -> Command | None:
@@ -371,6 +381,78 @@ async def _archive(app: RampApp, rest: str) -> None:
     )
 
 
+async def _init(app: RampApp, rest: str) -> None:
+    """Draft a project instruction file, then write it on `/init write`.
+
+    The draft is an ordinary turn -- the agent investigates with the tools it already
+    has. Only the writing is ramp's, so "review it first" is a real gate rather than a
+    line in a prompt the model may skip.
+    """
+    from ramp.context import init_prompt
+    from ramp.tui.markup import safe
+    from ramp.tui.theme import styled
+    from ramp.util.fs import atomic_write_bytes
+
+    root = app.runtime.workdir
+    path, existing = init_prompt.target(root)
+
+    if rest.strip().lower() in ("write", "save"):
+        draft = await _last_draft(app)
+        if not draft:
+            await app.write("nothing drafted yet — run /init first", "warning")
+            return
+        try:
+            atomic_write_bytes(path, draft.encode("utf-8"))
+        except OSError as exc:
+            await app.write(f"could not write {path.name}: {exc}", "error")
+            return
+
+        # The prompt is frozen for prompt-cache stability, so a file that appears
+        # mid-session is invisible until something rebuilds it. This is the boundary
+        # invalidate() was written for; one cache miss is the price of the file
+        # counting from the next turn rather than the next session.
+        if app.loop is not None:
+            app.loop.context_builder.invalidate()
+
+        lines = draft.count("\n")
+        await app.write(f"wrote {safe(str(path))} · {lines} lines", "success")
+        return
+
+    if app._busy or app.goal_running:
+        await app.write("still working — ctrl+c to stop first", "warning")
+        return
+
+    where = f"updating {existing}" if existing else f"creating {path.name}"
+    # on_submit already mounted the "/init" line before dispatching here.
+    await app.write(styled("faint", f"{where} — review it, then /init write"))
+    if app.actor is not None:
+        await app.actor.prompt(init_prompt.build(root, rest))
+
+
+async def _last_draft(app: RampApp) -> str:
+    """The fenced block from the most recent assistant reply."""
+    from ramp.context import init_prompt
+    from ramp.session.message import Role
+
+    if app.session_id is None:
+        return ""
+    messages = await app.runtime.store.get_messages(app.session_id)
+    for message in reversed(messages):
+        if message.role is Role.ASSISTANT and message.content.strip():
+            return init_prompt.extract(message.content)
+    return ""
+
+
+async def _clear(app: RampApp, rest: str) -> None:
+    """Start a fresh session. The one you were in stays on disk."""
+    from ramp.tui.theme import styled
+
+    if await app.restart_session():
+        await app.write(
+            styled("faint", "new session — /search still finds the last one")
+        )
+
+
 async def _sessions(app: RampApp, rest: str) -> None:
     found = await app.runtime.store.list_sessions(limit=10, profile=app.runtime.config.profile)
     if not found:
@@ -605,18 +687,19 @@ for _command in (
     Command("tools", "Tools by group, and what is withheld", _tools),
     Command("skills", "Skills, and what a task matches", _skills, usage="/skills [task]"),
     Command("compact", "Summarise history now", _compact),
+    Command("clear", "Start a fresh session (ctrl+l)", _clear, aliases=("new",)),
+    Command(
+        "init",
+        "Draft a project instruction file for this repo",
+        _init,
+        usage="/init [notes] | /init write",
+    ),
     Command("sessions", "Recent sessions", _sessions),
     Command(
         "archive",
         "Mirror conversations to a git repo",
         _archive,
         usage="/archive [on|off|simple|advanced]",
-    ),
-    Command(
-        "search",
-        "Find things said in earlier sessions",
-        _search,
-        usage="/search [--here] <words>",
     ),
     Command(
         "search",
