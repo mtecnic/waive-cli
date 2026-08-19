@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ramp"
 version = "0.1.0"
-description = "Local-first, LLM-driven CLI IDE and coding agent"
+description = "Local-first agent harness for coding and systems work"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }

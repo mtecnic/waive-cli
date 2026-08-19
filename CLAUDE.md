@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-**ramp** — a local-first, LLM-driven CLI IDE and coding agent, implemented in Python against `ARCH.md`. All 13 architecture modules are built and wired; `ramp run` performs real multi-step coding work against a local model.
+**ramp** — a local-first agent harness for coding and systems work, implemented in Python against `ARCH.md`. All 13 architecture modules are built and wired; `ramp run` performs real multi-step coding work against a local model.
 
 - `ARCH.md` — the specification. Module interfaces, SQLite schema, config schema, and a ~50-pattern table mapping each pattern to its target module.
 - `COMPARATIVE_ANALYSIS.md` — the research behind it (Grok Build / Hermes / OpenCode). Consult when a design choice looks arbitrary.

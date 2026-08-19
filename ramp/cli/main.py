@@ -27,7 +27,7 @@ from ramp.util.log import configure_logging
 
 app = typer.Typer(
     name="ramp",
-    help="Local-first, LLM-driven CLI IDE and coding agent.",
+    help="Local-first agent harness for coding and systems work.",
     no_args_is_help=False,
     add_completion=False,
 )

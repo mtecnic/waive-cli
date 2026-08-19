@@ -1,8 +1,8 @@
 # ramp
 
-**Real Agents Maximizing Productivity** — a local-first, LLM-driven CLI IDE and coding
-agent. Everything speaks the OpenAI-compatible API, so a local vLLM box and a hosted
-provider travel the same code path, and adding a provider is a URL.
+**Real Agents Maximizing Productivity** — a local-first agent harness for coding and
+systems work. Everything speaks the OpenAI-compatible API, so a local vLLM box and a
+hosted provider travel the same code path, and adding a provider is a URL.
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
