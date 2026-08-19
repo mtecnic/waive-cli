@@ -73,6 +73,33 @@ class TestForeground:
         assert len(result.stdout) <= 1000
         assert result.truncated
 
+    async def test_a_command_that_outruns_the_pipe_still_finishes(
+        self, workspace: Path
+    ) -> None:
+        """`max_output` used to deadlock on exactly the large output it exists to bound.
+
+        The reader stopped at the limit and then waited for the process, so the child
+        blocked writing into a pipe nobody was draining and could never exit -- it hung
+        until the 120s timeout and returned nothing. It looked fine only while the whole
+        output fitted in the pipe buffer plus asyncio's read-ahead, about 128KB, which
+        is why `test_output_is_bounded` at 200,000 bytes passed alone and failed in a
+        full suite. Measured before the fix: 500,000 bytes timed out with 0 read.
+        """
+        result = await run_command(
+            "yes hello | head -c 2000000", workspace, max_output=1000, timeout=20.0
+        )
+
+        assert not result.timed_out, "draining stopped, so the child could never exit"
+        assert result.truncated
+        assert len(result.stdout) <= 1000
+
+    async def test_an_endless_producer_is_still_stopped(self, workspace: Path) -> None:
+        """Draining is what unblocks the child, but it must not become an excuse to read
+        forever. A producer with no end is the timeout's job."""
+        result = await run_command("yes hello", workspace, max_output=1000, timeout=3.0)
+
+        assert result.timed_out
+
     async def test_large_output_is_summarised_for_the_model(self, workspace: Path) -> None:
         result = await run_command("seq 1 20000", workspace)
         rendered = result.render(max_chars=500)
