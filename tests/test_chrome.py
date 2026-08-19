@@ -14,8 +14,9 @@ import pytest
 
 from ramp.cli.runtime import Runtime
 from ramp.session import events as ev
+from ramp.tui import splash
 from ramp.tui.app import RampApp, _shorten
-from ramp.tui.theme import MARKS, RAMP_THEME, mark, pill, resolve
+from ramp.tui.theme import MARKS, RAMP_THEME, mark, pill, resolve, token
 from ramp.tui.widgets import SessionCard
 
 # Codepoints with wide font coverage. The mockup's per-skill Nerd Font icons live in the
@@ -176,3 +177,109 @@ class TestSkillColumns:
         rendered = " ".join(_skill_columns([Fake(n) for n in names], 120))
         for name in names:
             assert rendered.count(name) == 1
+
+
+class TestTheWordmark:
+    """The splash folded into the session card.
+
+    The failure mode for terminal art is that it *wraps*, and a wrapped wordmark does
+    not look like a smaller wordmark -- it looks like line noise. So the thresholds are
+    derived from the art rather than written beside it.
+    """
+
+    def test_every_row_is_the_same_width(self) -> None:
+        """A ragged row is how art shatters."""
+        assert len({len(row) for row in splash.WORDMARK}) == 1
+
+    def test_the_threshold_is_derived_from_the_art(self) -> None:
+        """The hermes bug, as a test: it prints its logo at `term_width >= 95` while the
+        logo is 101 columns wide, so between 95 and 100 the wordmark shatters. A
+        constant beside the art it describes will drift from it."""
+        assert splash.MIN_WIDTH == splash.WIDTH + splash.CHROME
+        assert (
+            splash.WIDTH + splash.GAP + len(splash.TAGLINE) + splash.CHROME
+        ) == splash.TAGLINE_WIDTH
+
+    def test_the_art_never_exceeds_the_width_it_claims_to_need(self) -> None:
+        for width in (splash.MIN_WIDTH, splash.TAGLINE_WIDTH, 200):
+            for art, tail in splash.rows(width):
+                assert len(art) + len(tail) + splash.CHROME <= width
+
+    def test_no_glyph_needs_a_font_you_do_not_have(self) -> None:
+        """Half-block only. Of the harnesses surveyed, only one guards against a
+        terminal rendering braille as tofu; the others gamble."""
+        for row in splash.WORDMARK:
+            for glyph in set(row) - {" "}:
+                assert ord(glyph) not in PRIVATE_USE
+                assert 0x2580 <= ord(glyph) <= 0x259F, f"{glyph!r} is not a block element"
+
+    @pytest.mark.parametrize(
+        ("width", "art", "tagline"),
+        [(120, True, True), (68, True, True), (60, True, False), (30, True, False),
+         (24, False, False)],
+    )
+    def test_it_degrades_by_tier(self, width: int, art: bool, tagline: bool) -> None:
+        produced = splash.rows(width)
+
+        assert bool(produced) is art
+        assert any(tail for _, tail in produced) is tagline
+
+
+class TestTheWordmarkOnScreen:
+    """Rendered, not assumed. Reading the text back is the only check that proves the
+    glyphs survived the trip through a widget."""
+
+    async def test_a_wide_terminal_shows_the_mark_and_the_tagline(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", tools=17, skill_count=30))
+            await pilot.pause()
+
+            text = list(app.query(SessionCard))[-1].card_text
+            for row in splash.WORDMARK:
+                assert row in text
+            assert splash.TAGLINE in text
+
+    async def test_a_narrow_terminal_shows_the_card_it_always_did(
+        self, runtime: Runtime
+    ) -> None:
+        """The fallback is not a degraded splash, it is the card as it was -- which was
+        already dense and readable, so the narrow tier costs nothing."""
+        app = RampApp(runtime)
+        async with app.run_test(size=(28, 20)) as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", tools=17, skill_count=30))
+            await pilot.pause()
+
+            text = list(app.query(SessionCard))[-1].card_text
+            assert not any(row.strip() in text for row in splash.WORDMARK)
+            assert "17 tools" in text
+            assert "NORMAL" in text
+
+    async def test_the_mark_is_the_accent_and_the_tagline_is_not(
+        self, runtime: Runtime
+    ) -> None:
+        """One line, two things. Colouring them alike would read as one long label."""
+        app = RampApp(runtime)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", tools=17, skill_count=30))
+            await pilot.pause()
+
+            text = list(app.query(SessionCard))[-1].card_text
+            assert f"[{token('accent')}]{splash.WORDMARK[0]}" in text
+            assert f"[{token('muted')}]" in text
+
+    async def test_it_still_names_no_skills(self, runtime: Runtime) -> None:
+        """The card's standing rule -- counts, not an inventory. The tagline must not
+        smuggle a comma-joined list past it."""
+        app = RampApp(runtime)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", tools=17, skill_count=40))
+            await pilot.pause()
+
+            assert list(app.query(SessionCard))[-1].card_text.count(",") <= 1

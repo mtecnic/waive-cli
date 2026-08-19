@@ -40,7 +40,7 @@ from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
-from ramp.tui import modes
+from ramp.tui import modes, splash
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog
 from ramp.tui.input import PromptInput
@@ -1036,10 +1036,22 @@ class RampApp(App[None]):
                 + ("archived" if not waiting else f"{waiting} to archive")
             )
 
+        # The wordmark rides in the card rather than in a widget of its own. A widget
+        # yielded from compose() would appear during the session handshake and have the
+        # card land underneath it a moment later -- the same race that is the documented
+        # reason the card is not mounted in on_mount.
+        art = [
+            styled("accent", mark_row) + (styled("muted", tail) if tail else "")
+            for mark_row, tail in splash.rows(self.size.width)
+        ]
+        if art:
+            art.append("")
+
         await self.mount_widget(
             SessionCard(
                 styled("muted", safe(self._session_label)),
                 [
+                    *art,
                     f"{pill(spec.role, spec.label)}  {styled('muted', spec.summary)}",
                     styled("faint", "   ".join([*loaded, "   /help"])),
                 ],
