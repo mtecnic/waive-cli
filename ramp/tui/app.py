@@ -360,9 +360,14 @@ class RampApp(App[None]):
         yield VerticalScroll(id="transcript")
         yield TodoPanel()
         yield ActivityLane()
-        yield StatusBar(id="status")
+        # Prompt directly under the lane, status last. The lane narrates in the present
+        # tense about work in flight, so it belongs against the thing you are typing
+        # into; the status bar is a footer and reads as one at the bottom. The hint bar
+        # stays with the prompt because it is about what you are typing, not about the
+        # session.
         yield PromptInput(completions=[c.name for c in COMMANDS.commands])
         yield HintBar()
+        yield StatusBar(id="status")
 
     @property
     def transcript(self) -> VerticalScroll:
