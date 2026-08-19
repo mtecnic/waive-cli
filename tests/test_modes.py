@@ -661,3 +661,175 @@ class TestAutoModeFromTheDialog:
 
             await pilot.press("a")
             await asyncio.wait_for(asking, timeout=2)
+
+
+class TestPlanModeReachesTheLiveLoop:
+    """Plan mode shipped inert, and every existing test passed on the broken code.
+
+    `build_loop` takes two snapshots of `plan_mode` -- one into a fresh `ContextBuilder`,
+    one baked into `read_only` on a single `ToolContext` -- and runs once per session.
+    Toggling the flag afterwards changed neither. The tests missed it because they all
+    assert against `app.current_context()`, which builds a *fresh* context; nothing
+    checked `loop.tool_context`, which is the one the agent actually uses.
+
+    So every assertion below is against the live loop, deliberately.
+    """
+
+    async def test_toggling_withholds_tools_from_the_running_loop(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
+            assert "write_file" in offered
+
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
+            assert "write_file" not in offered, "the live loop is still offering it"
+            assert "read_file" in offered
+
+    async def test_the_running_loop_refuses_to_execute_a_withheld_tool(
+        self, runtime: Runtime, workspace: Path
+    ) -> None:
+        """The second gate. Being absent from the schema is not enough -- a model that
+        names the tool anyway must still be refused."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            result = await runtime.registry.execute(
+                "write_file",
+                {"path": "sneaky.txt", "content": "x"},
+                app.loop.tool_context,
+            )
+
+            assert result.is_error
+            assert "plan mode" in result.content
+            assert not (workspace / "sneaky.txt").exists()
+
+    async def test_leaving_gives_the_tools_back_to_the_running_loop(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+            await app.set_mode(modes.Mode.NORMAL)
+            await pilot.pause()
+
+            offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
+            assert "write_file" in offered
+
+    async def test_the_prompt_follows_too(self, runtime: Runtime) -> None:
+        """The prompt is frozen for cache stability, so it needs invalidating -- which
+        is the boundary `invalidate()` was written for and never used at."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            before = await app.loop.context_builder.build()
+            assert "Plan mode is active" not in before
+
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            after = await app.loop.context_builder.build()
+            assert "Plan mode is active" in after
+
+    async def test_ctrl_p_reaches_the_loop(self, runtime: Runtime) -> None:
+        """The binding people actually use."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.action_toggle_plan()
+            await pilot.pause()
+
+            offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
+            assert "write_file" not in offered
+
+
+class TestTheShellWhilePlanning:
+    """`terminal` stays offered in plan mode and refuses the calls that write.
+
+    Withholding it entirely also withheld `git log`, and a plan written without a
+    project's history is a worse plan. The other harnesses solve this by leaving the
+    shell open and asking the model nicely; this gates it per command instead.
+    """
+
+    async def test_the_shell_is_still_offered(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
+            assert "terminal" in offered
+            assert "write_file" not in offered
+
+    async def test_a_reading_command_runs(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            result = await runtime.registry.execute(
+                "terminal", {"command": "echo planning"}, app.loop.tool_context
+            )
+
+            assert not result.is_error
+            assert "planning" in result.content
+
+    async def test_a_writing_command_is_refused(
+        self, runtime: Runtime, workspace: Path
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+
+            result = await runtime.registry.execute(
+                "terminal",
+                {"command": f"echo oops > {workspace / 'written.txt'}"},
+                app.loop.tool_context,
+            )
+
+            assert result.is_error
+            assert "only read" in result.content
+            assert not (workspace / "written.txt").exists()
+
+    async def test_the_shell_is_unrestricted_again_afterwards(
+        self, runtime: Runtime, workspace: Path
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await app.set_mode(modes.Mode.PLAN)
+            await pilot.pause()
+            await app.set_mode(modes.Mode.AUTO)
+            await pilot.pause()
+
+            result = await runtime.registry.execute(
+                "terminal",
+                {"command": f"echo fine > {workspace / 'written.txt'}"},
+                app.loop.tool_context,
+            )
+
+            assert not result.is_error
+            assert (workspace / "written.txt").exists()

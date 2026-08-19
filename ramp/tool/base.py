@@ -107,7 +107,7 @@ class ToolContext:
     hooks: Any = None
     delegator: Any = None
     env: dict[str, str] = field(default_factory=dict)
-    max_result_chars: int = 8192
+    max_result_chars: int = 32_000
     max_output_bytes: int = 1024 * 1024
     allow_outside_workspace: bool = False
 
@@ -123,6 +123,13 @@ class ToolBase(ABC, Generic[InputT]):
 
     # Whether this tool can change anything. Used by plan mode and by checkpointing.
     mutates: ClassVar[bool] = True
+
+    # A mutating tool that is still offered in plan mode because it can tell, per call,
+    # whether *this* invocation writes. Only `terminal` sets it: refusing every shell
+    # command while planning also refuses `git log`, and a plan written without the
+    # project's history is a worse plan. A tool that opts in MUST refuse the writing
+    # calls itself -- the registry stops checking on its behalf.
+    gates_itself_in_plan_mode: ClassVar[bool] = False
 
     # Service gate: a zero-argument callable, or None for "always available".
     #
@@ -181,6 +188,17 @@ class ToolBase(ABC, Generic[InputT]):
                 "parameters": model_to_json_schema(self.input_model),
             },
         }
+
+    def permission_action_for(self, args: InputT, context: ToolContext) -> str | None:
+        """The permission this specific call needs, or None if it needs none.
+
+        Almost always the class attribute. `terminal` overrides it: plan mode implies
+        the `safe` preset, where `bash` is "ask", so a planning agent running `git log`
+        would raise a modal -- for a command the read-only gate has already proven has
+        no effects. The permission system exists to gate effects; there are none to
+        gate here.
+        """
+        return self.permission_action
 
     def resource_for(self, args: InputT) -> str | None:
         """The resource a permission check should be scoped to, if any.

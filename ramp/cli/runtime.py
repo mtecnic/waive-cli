@@ -216,6 +216,28 @@ class Runtime:
             log.info("archive: %s", result.describe())
         return result
 
+    def set_plan_mode(self, value: bool, loop: AgentLoop | None = None) -> None:
+        """Turn plan mode on or off, on a session that is already running.
+
+        Setting the flag alone does nothing, which is what it did until now. `build_loop`
+        takes two snapshots of it -- one into a fresh `ContextBuilder`, one baked into
+        `read_only` on a single `ToolContext` -- and runs once per session, so toggling
+        the flag at turn five left `write_file`, `patch` and `terminal` both offered in
+        the schema and executable. Only the badge changed.
+
+        The context is the load-bearing half: `registry.available` skips a mutating tool
+        when `read_only` is set, and `registry.execute` refuses it again. The prompt only
+        *tells* the model. Rebuilding the prompt costs one prefill, which is the right
+        price for a mode the user asked for explicitly -- and it is the boundary
+        `invalidate()` was written for.
+        """
+        self.plan_mode = value
+        if loop is None:
+            return
+        loop.tool_context.read_only = value
+        loop.context_builder.plan_mode = value
+        loop.context_builder.invalidate()
+
     def browser(self) -> BrowserSession:
         if self._browser is None:
             self._browser = BrowserSession(
