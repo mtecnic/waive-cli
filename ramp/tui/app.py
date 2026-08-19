@@ -640,7 +640,7 @@ class RampApp(App[None]):
     async def set_mode(self, mode: modes.Mode, *, announce: bool = True) -> None:
         spec = modes.spec_for(mode)
         self.runtime.permission.mode = spec.permission  # type: ignore[assignment]
-        self.runtime.plan_mode = spec.plan
+        self.runtime.set_plan_mode(spec.plan, self.loop)
 
         if announce:
             await self.write(f"{spec.badge}  {spec.summary}")

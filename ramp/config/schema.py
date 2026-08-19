@@ -84,7 +84,12 @@ class HookConfig(BaseModel):
 
 
 class ToolConfig(BaseModel):
-    max_result_chars: int = 8192
+    # Sized against the measured window, not a guess. 8192 was 0.78% of the 262k
+    # context this runs on, so every source file over ~200 lines was spilled and the
+    # model saw a fixed 2,742 characters of it -- 5% of a 1,200-line file. `read_file`
+    # already caps at 500 lines, which is ~20k chars of typical source; this needs to
+    # clear that with room, not sit a quarter of the way below it.
+    max_result_chars: int = 32_000
     check_ttl_seconds: float = 30.0
     check_grace_seconds: float = 60.0
     disabled: list[str] = Field(default_factory=list)

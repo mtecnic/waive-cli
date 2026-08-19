@@ -21,10 +21,12 @@ from ramp.util.log import get_logger
 log = get_logger(__name__)
 
 # Results larger than this are spilled to disk instead of truncated.
-SPILL_THRESHOLD = 8192
-# How much of the content still goes inline alongside the path.
-INLINE_HEAD = 1500
-INLINE_TAIL = 1000
+SPILL_THRESHOLD = 32_000
+# How much of the content still goes inline alongside the path. Head-and-tail is the
+# right sample for a log and the wrong one for source, where the middle is the code --
+# so these are generous enough that spilling stays rare rather than routine.
+INLINE_HEAD = 6000
+INLINE_TAIL = 2000
 MAX_AGE_SECONDS = 7 * 86400
 
 

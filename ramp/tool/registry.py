@@ -187,7 +187,12 @@ class ToolRegistry:
             probe = type(tool).service_probe()
             if probe is not None and not self._gate.check(tool.name, probe):
                 continue
-            if context is not None and context.read_only and tool.mutates:
+            if (
+                context is not None
+                and context.read_only
+                and tool.mutates
+                and not tool.gates_itself_in_plan_mode
+            ):
                 continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
@@ -218,7 +223,12 @@ class ToolRegistry:
         structured tool errors.
         """
         tool = self._tools.get(name)
-        if tool is not None and context.read_only and tool.mutates:
+        if (
+            tool is not None
+            and context.read_only
+            and tool.mutates
+            and not tool.gates_itself_in_plan_mode
+        ):
             return ToolResult.error(
                 ToolError(
                     ToolErrorKind.PERMISSION_DENIED,
@@ -241,10 +251,11 @@ class ToolRegistry:
         except ToolError as exc:
             return ToolResult.error(exc)
 
-        if tool.permission_action is not None:
+        action = tool.permission_action_for(args, context)
+        if action is not None:
             resource = tool.resource_for(args)
             decision = await context.permission.check(
-                tool.permission_action, resource, tool_name=tool.name
+                action, resource, tool_name=tool.name
             )
             if not decision.allowed:
                 return ToolResult.error(

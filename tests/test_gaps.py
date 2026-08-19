@@ -232,7 +232,10 @@ class TestPlanMode:
         assert "search_files" in names
         assert "write_file" not in names, "plan mode must not offer a way to change things"
         assert "patch" not in names
-        assert "terminal" not in names
+        # `terminal` is the one exception, and it earns it by gating itself per command:
+        # withholding it outright also withheld `git log`, and a plan written without a
+        # project's history is a worse plan. See tests/test_readonly_shell.py.
+        assert "terminal" in names
 
     async def test_a_mutating_call_is_refused_even_if_attempted(self, workspace: Path) -> None:
         registry = ToolRegistry()
