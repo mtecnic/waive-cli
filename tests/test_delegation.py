@@ -633,3 +633,96 @@ class TestUndo:
 
         await checkpointer.restore(before)
         assert (repo / "alpha.py").read_text() == "alpha original\n"
+
+
+class TestCancellingMidDelegation:
+    """ctrl-c during a delegation used to do nothing at all.
+
+    The parent actor is parked in `await task` for the whole delegation, so the queued
+    `Cancel` is never dequeued and `_cancel_turn` never runs. A user pressing ctrl-c
+    waited for every subagent to finish -- or, in the worst case, for the 600-second
+    delegate timeout. A second press did not escalate. The token is watched here now.
+    """
+
+    async def test_a_cancelled_turn_abandons_its_subagents_promptly(self) -> None:
+        started = asyncio.Event()
+
+        async def slow(task: DelegationTask) -> SubagentOutcome:
+            started.set()
+            await asyncio.sleep(30)
+            raise AssertionError("the subagent should have been abandoned")
+
+        cancel = asyncio.Event()
+        delegator = Delegator(runner=slow, timeout=30.0)
+
+        async def cancel_once_running() -> None:
+            await started.wait()
+            cancel.set()
+
+        watcher = asyncio.create_task(cancel_once_running())
+        results = await asyncio.wait_for(
+            delegator.delegate_all([DelegationTask(goal="find it")], cancel=cancel),
+            timeout=5,
+        )
+        await watcher
+
+        assert len(results) == 1
+        assert not results[0].ok
+        assert "cancelled" in (results[0].error or "")
+
+    async def test_a_writing_subagent_says_its_work_went(self) -> None:
+        """Losing an edit silently would be worse than the wait."""
+        started = asyncio.Event()
+
+        async def slow(task: DelegationTask) -> SubagentOutcome:
+            started.set()
+            await asyncio.sleep(30)
+            raise AssertionError("unreachable")
+
+        cancel = asyncio.Event()
+        delegator = Delegator(runner=slow, timeout=30.0)
+        watcher = asyncio.create_task(_set_when(started, cancel))
+
+        results = await asyncio.wait_for(
+            delegator.delegate_all(
+                [DelegationTask(goal="fix it", write=True)], cancel=cancel
+            ),
+            timeout=5,
+        )
+        await watcher
+
+        assert "discarded" in (results[0].error or "")
+
+    async def test_without_a_token_it_behaves_exactly_as_before(self) -> None:
+        """Every other caller passes nothing, and must be unaffected."""
+
+        async def quick(task: DelegationTask) -> SubagentOutcome:
+            return SubagentOutcome(summary="done", files_changed=[], diff="", workdir="")
+
+        results = await Delegator(runner=quick).delegate_all([DelegationTask(goal="x")])
+
+        assert results[0].ok
+        assert results[0].summary == "done"
+
+    async def test_an_already_cancelled_turn_starts_nothing_long(self) -> None:
+        """The token may already be set by the time the tool call runs."""
+        cancel = asyncio.Event()
+        cancel.set()
+
+        async def slow(task: DelegationTask) -> SubagentOutcome:
+            await asyncio.sleep(30)
+            raise AssertionError("unreachable")
+
+        results = await asyncio.wait_for(
+            Delegator(runner=slow, timeout=30.0).delegate_all(
+                [DelegationTask(goal="x")], cancel=cancel
+            ),
+            timeout=5,
+        )
+
+        assert not results[0].ok
+
+
+async def _set_when(trigger: asyncio.Event, target: asyncio.Event) -> None:
+    await trigger.wait()
+    target.set()

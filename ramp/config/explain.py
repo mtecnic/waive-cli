@@ -21,6 +21,8 @@ DESCRIPTIONS: dict[str, str] = {
     "model.default": "Model to use, as provider/name. `ramp models` lists them.",
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
     "model.reasoning": "How often the model thinks: off | low | hybrid | high.",
+    "model.subagent": "Where subagents run. Empty keeps them on the main model.",
+    "model.mechanical": "Model for summaries and suggestions. Empty uses the default.",
     "model.compaction_model": "Smaller model for summarising history. Empty uses the default.",
     # providers
     "providers": "Endpoints to talk to. Each needs a name and url; api_key is optional.",
@@ -43,6 +45,7 @@ DESCRIPTIONS: dict[str, str] = {
     "agent.compaction_reserve_tokens": "Headroom kept so a summary itself cannot overflow.",
     "agent.max_parallel_tools": "Independent tool calls run at once in a single turn.",
     "agent.subagent_max_iterations": "Tool-call rounds a subagent gets before it reports back.",
+    "agent.delegate_timeout": "Seconds one subagent may run before it is abandoned.",
     "agent.max_subagents": "Subagents that may investigate at once.",
     "agent.checkpoint_enabled": "Take a git checkpoint before the first edit of a turn (`ramp undo`).",
     # tool

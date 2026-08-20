@@ -210,6 +210,17 @@ class Runtime:
             non_interactive=non_interactive,
         )
 
+    def _role_model(self, *candidates: str | None) -> str | None:
+        """The first configured ref, falling back to the default.
+
+        `compaction_model` is still honoured behind `mechanical`: a config key that
+        silently stops being read is worse than one that is renamed loudly.
+        """
+        for ref in candidates:
+            if ref:
+                return ref
+        return self.config.model.default
+
     def archiver(self) -> Archiver | None:
         """The conversation archive, or None when it is switched off."""
         if not self.config.archive.enabled:
@@ -336,7 +347,7 @@ class Runtime:
             skills=self.skills,
             subagent=True,
             subagent_write=write,
-            model_ref=self.config.model.default,
+            model_ref=self._role_model(self.config.model.subagent),
         )
 
     def subagent_runner(self) -> SubagentRunner:
@@ -406,7 +417,7 @@ class Runtime:
             # returns what it has; it must not raise a prompt the user did not
             # ask for, and two subagents must not race to ask at once.
             escalator=Escalator(),
-            model_ref=self.config.model.default,
+            model_ref=self._role_model(self.config.model.subagent),
             # Deliberately no checkpointer, even for a writing subagent. Its checkpoints
             # would be rows in the shared store whose `workdir` is a worktree that is
             # deleted the moment it finishes -- so `ramp undo` with no arguments would
@@ -451,10 +462,22 @@ class Runtime:
         finally:
             drainer.cancel()
             await actor.stop()
+            # Its terminal goes with it. `tool_context` creates one per session id and
+            # `_terminals` was never pruned, so every delegation left a `TerminalSession`
+            # -- and its background processes -- alive until the whole runtime closed.
+            await self._release_terminal(session.id)
 
         return SubagentOutcome(
             summary=collected[0] if collected else "[the subagent returned nothing]"
         )
+
+    async def _release_terminal(self, session_id: str) -> None:
+        """Shut down and forget one session's terminal. Never raises."""
+        terminal = self._terminals.pop(session_id, None)
+        if terminal is None:
+            return
+        with contextlib.suppress(Exception):
+            await terminal.shutdown()
 
     def _forward(self, origin: str, event: object) -> None:
         """Republish a subagent's event on the parent's stream, tagged with its origin.
@@ -518,6 +541,7 @@ class Runtime:
                 Delegator(
                     self.subagent_runner(),
                     max_concurrent=self.config.agent.max_subagents,
+                    timeout=self.config.agent.delegate_timeout,
                 )
                 if delegate
                 else None
@@ -549,6 +573,7 @@ class Runtime:
             model_ref=model_ref or self.config.model.default,
             max_iterations=self.config.agent.max_iterations,
             max_extensions=self.config.agent.max_extensions,
+            reasoning=Reasoning(self.config.model.reasoning),
             # With nobody watching, only extend if the config says so. Interactively the
             # user sees each grant in the status line and can interrupt.
             auto_extend=not self.non_interactive or self.config.agent.auto_extend,
@@ -563,7 +588,9 @@ class Runtime:
         Runs on the compaction model when one is set -- this is a throwaway sentence,
         not reasoning, and there is no reason to spend the main model on it.
         """
-        model_ref = self.config.model.compaction_model or self.config.model.default
+        model_ref = self._role_model(
+            self.config.model.mechanical, self.config.model.compaction_model
+        )
 
         async def run(task: str, answer: str, files_changed: list[str]) -> str:
             async def complete(messages: list[dict[str, str]]) -> str:

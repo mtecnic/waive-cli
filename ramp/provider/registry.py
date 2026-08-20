@@ -198,17 +198,27 @@ class ProviderRegistry:
     # --- chat ----------------------------------------------------------------------
 
     def chain_for(self, primary: ResolvedModel) -> FallbackChain:
-        """Build the fallback chain: the resolved endpoint first, then configured others."""
+        """Build the fallback chain: the resolved endpoint first, then configured others.
+
+        Each endpoint is paired with the model *it* serves. Keeping only the provider
+        half of a configured ref -- which is what this did -- meant a failover asked the
+        second box for the first box's model id, so `fallback_chain: [lan2/qwen3.6-27b]`
+        requested a model lan2 does not have. The old test asserted endpoint order only,
+        which is why it stayed quiet.
+        """
         ordered = [primary.endpoint]
+        models = {primary.endpoint.name: primary.model_id}
         for ref in self.config.model.fallback_chain:
             try:
-                provider_name, _ = self.config.resolve_model_ref(ref)
+                provider_name, model_id = self.config.resolve_model_ref(ref)
             except ValueError:
                 continue
             endpoint = self._endpoints.get(provider_name)
             if endpoint is not None and endpoint.name != primary.endpoint.name:
                 ordered.append(endpoint)
-        return FallbackChain(ordered)
+                if model_id:
+                    models[endpoint.name] = model_id
+        return FallbackChain(ordered, models)
 
     async def stream(
         self, request: ChatRequest, resolved: ResolvedModel | None = None

@@ -200,6 +200,9 @@ class AgentLoop:
         # The first sample of a turn has to understand the request; after that it is
         # executing a plan, until something fails.
         step = Step.OPENING
+        # So a long-running tool can watch it. `delegate` blocks the actor for as long as
+        # its subagents run, which used to make ctrl-c a no-op for that whole window.
+        self.tool_context.cancel = cancel
 
         while True:
             if stats.iterations >= budget:

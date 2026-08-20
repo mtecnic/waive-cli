@@ -61,11 +61,28 @@ class EndpointHealth:
 class FallbackChain:
     """Tries endpoints in order, skipping those in cooldown."""
 
-    def __init__(self, endpoints: list[Endpoint]) -> None:
+    def __init__(
+        self, endpoints: list[Endpoint], models: dict[str, str] | None = None
+    ) -> None:
+        """``models`` maps endpoint name to the model id that endpoint actually serves.
+
+        Without it every endpoint in the chain was sent the *primary's* model id, because
+        `chain_for` kept only the provider half of each configured ref. A machine
+        configured `fallback_chain: [lan2/qwen3.6-27b]` asked lan2 for the 27B that only
+        lan serves. Endpoints absent from the map keep the request's own model, which is
+        the old behaviour and what every test that predates this expects.
+        """
         if not endpoints:
             raise ValueError("a fallback chain needs at least one endpoint")
         self._endpoints = list(endpoints)
+        self._models = dict(models or {})
         self._health: dict[str, EndpointHealth] = {e.name: EndpointHealth() for e in endpoints}
+
+    def _aim(self, request: ChatRequest, endpoint: Endpoint) -> None:
+        """Point the request at whatever model this endpoint serves."""
+        model = self._models.get(endpoint.name)
+        if model is not None:
+            request.model = model
 
     @property
     def endpoints(self) -> list[Endpoint]:
@@ -97,6 +114,7 @@ class FallbackChain:
         for endpoint in self._candidates():
             health = self.health_for(endpoint.name)
             committed = False
+            self._aim(request, endpoint)
 
             try:
                 async for event in endpoint.stream_chat(request):
