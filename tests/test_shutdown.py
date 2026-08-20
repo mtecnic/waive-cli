@@ -32,6 +32,9 @@ from pathlib import Path
 
 import pytest
 
+from ramp.browser.session import BrowserSession
+from ramp.session import events as ev
+from ramp.session.actor import SessionActor
 from ramp.util.proc import release
 
 RAMP = Path(__file__).resolve().parent.parent / "ramp"
@@ -231,3 +234,180 @@ class TestTheInterpreterUnderTest:
         on 3.11, so a green suite means less than it looks like unless you know which
         one produced it."""
         assert sys.version_info >= (3, 11)
+
+
+# --- shutdown must finish, even when a subsystem will not --------------------------------
+#
+# Reported live, with the process still alive after Textual had restored the screen:
+#
+#     Task was destroyed but it is pending!
+#     task: <Task cancelling name='session-5d1c5a3d…'
+#           coro=<SessionActor._run() running at ramp/session/actor.py:166>
+#     RuntimeError: Event loop is closed
+#
+# The shell prompt was back and nothing accepted input, because the process still held
+# the terminal in raw mode.
+
+class TestTheActorSaysGoodbyeWithoutBlocking:
+    """`_run`'s finally used to `await self._events.put(None)` on a *bounded* queue whose
+    consumer is the first thing to go at shutdown. Worse, that finally is reached because
+    the task was cancelled -- so the await started there never gets a second
+    cancellation to rescue it, and the task hangs forever."""
+
+    async def test_stop_returns_with_a_full_queue_and_no_consumer(self) -> None:
+        async def runner(actor: SessionActor, text: str) -> None:
+            return None
+
+        actor = SessionActor("s1", runner, queue_size=4)
+        actor.start()
+        for _ in range(8):
+            actor.publish_nowait(ev.StatusEvent("filling the queue", "warning"))
+
+        await asyncio.wait_for(actor.stop(), timeout=8)
+
+    async def test_a_turn_in_flight_does_not_wedge_it_either(self) -> None:
+        """The same trap one frame earlier: `Shutdown` cancels the running turn, and the
+        CancelledError handler published `TurnCancelled` with a blocking put. Reached
+        from inside a cancel handler, so no second cancellation rescues it."""
+
+        async def runner(actor: SessionActor, text: str) -> None:
+            await asyncio.Event().wait()
+
+        actor = SessionActor("s3", runner, queue_size=2)
+        actor.start()
+        await actor.prompt("go")
+        await asyncio.sleep(0.05)
+        for _ in range(6):
+            actor.publish_nowait(ev.StatusEvent("filling the queue", "warning"))
+
+        # Generous on purpose: `stop()` gives the turn 10s to unwind before it
+        # cancels, and `wait_for` then awaits that unwind. The claim under test is that
+        # it returns at all -- unbounded, this sat there forever.
+        await asyncio.wait_for(actor.stop(), timeout=25)
+
+    async def test_the_sentinel_still_arrives_when_someone_is_listening(self) -> None:
+        """Dropping the goodbye entirely would leave `events()` hanging instead."""
+
+        async def runner(actor: SessionActor, text: str) -> None:
+            return None
+
+        actor = SessionActor("s2", runner, queue_size=4)
+        actor.start()
+
+        seen = []
+
+        async def drain() -> None:
+            async for event in actor.events():
+                seen.append(event)
+
+        task = asyncio.create_task(drain())
+        await actor.publish(ev.StatusEvent("one", "warning"))
+        await actor.stop()
+
+        # events() must end rather than hang: the sentinel is what ends it.
+        await asyncio.wait_for(task, timeout=5)
+
+        assert len(seen) == 1
+
+
+
+class _NeverCloses:
+    """A handle whose close() hangs, like playwright talking to a dead browser."""
+
+    def __init__(self) -> None:
+        self.attempted = False
+
+    async def close(self) -> None:
+        self.attempted = True
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        self.attempted = True
+        await asyncio.Event().wait()
+
+
+class TestTheBrowserCannotStrandShutdown:
+    async def test_a_wedged_browser_gives_up(self, tmp_path: Path) -> None:
+        session = BrowserSession(screenshot_dir=tmp_path)
+        session._browser = _NeverCloses()
+        session._playwright = _NeverCloses()
+
+        await asyncio.wait_for(session.shutdown(timeout=0.2), timeout=5)
+
+        assert session._browser is None
+        assert session._playwright is None
+
+    async def test_it_still_closes_a_healthy_one(self, tmp_path: Path) -> None:
+        closed: list[str] = []
+
+        class Fine:
+            async def close(self) -> None:
+                closed.append("close")
+
+            async def stop(self) -> None:
+                closed.append("stop")
+
+        session = BrowserSession(screenshot_dir=tmp_path)
+        session._context = Fine()
+        session._browser = Fine()
+        session._playwright = Fine()
+
+        await session.shutdown()
+
+        assert closed == ["close", "close", "stop"]
+
+    async def test_an_error_is_not_a_hang(self, tmp_path: Path) -> None:
+        """A browser that raises on close must not be retried or re-raised."""
+
+        class Angry:
+            async def close(self) -> None:
+                raise RuntimeError("target page, context or browser has been closed")
+
+        session = BrowserSession(screenshot_dir=tmp_path)
+        session._browser = Angry()
+
+        await session.shutdown()
+
+        assert session._browser is None
+
+
+class TestOneHungStepDoesNotStopTheRest:
+    async def test_shutdown_carries_on_past_a_timeout(self, tmp_path: Path) -> None:
+        """The failure that mattered: the MCP server below the browser never stopped."""
+        from ramp.cli.runtime import _shutting_down
+
+        done: list[str] = []
+
+        async def hangs() -> None:
+            await asyncio.Event().wait()
+
+        async def works() -> None:
+            done.append("mcp")
+
+        await _shutting_down("browser", hangs(), 0.2)
+        await _shutting_down("MCP servers", works(), 5)
+
+        assert done == ["mcp"], "the step after the hung one must still run"
+
+    async def test_a_step_that_raises_is_survivable_too(self) -> None:
+        from ramp.cli.runtime import _shutting_down
+
+        async def explodes() -> None:
+            raise RuntimeError("no")
+
+        await _shutting_down("providers", explodes(), 5)
+
+    async def test_it_says_which_step_hung(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A process killed by hand with nothing in the log is the thing to avoid."""
+        import logging
+
+        from ramp.cli.runtime import _shutting_down
+
+        async def hangs() -> None:
+            await asyncio.Event().wait()
+
+        with caplog.at_level(logging.WARNING):
+            await _shutting_down("browser", hangs(), 0.2)
+
+        assert "browser" in caplog.text
+        assert "did not finish" in caplog.text
