@@ -963,9 +963,13 @@ class RampApp(App[None]):
                 # UI looks frozen.
                 if self._thinking is None and self._assistant is None:
                     self._thinking = Thinking()
+                    # `show_reasoning` no longer gates the *text* -- the tracker always
+                    # needs it to work out the phase. It gates whether the phase is
+                    # named, which is the only thing the user ever saw of it.
+                    self._thinking.set_show_phase(self.runtime.config.tui.show_reasoning)
                     await self.mount_widget(self._thinking)
                 if self._thinking is not None:
-                    self._thinking.tick(1, text if self.runtime.config.tui.show_reasoning else "")
+                    self._thinking.tick(text)
 
             case ev.TextDeltaEvent(text=text):
                 await self._clear_thinking()

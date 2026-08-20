@@ -66,7 +66,7 @@ DESCRIPTIONS: dict[str, str] = {
     # tui
     "tui.theme": "Colour theme name; ramp follows the terminal palette by default.",
     "tui.show_tokens": "Show token counts in the status bar.",
-    "tui.show_reasoning": "Show the model's live reasoning while it thinks.",
+    "tui.show_reasoning": "Name what the model is doing while it thinks.",
     "tui.suggest_next": "After each turn, suggest the next prompt as ghost text.",
     "tui.density": "Spacing: compact, normal, airy, or auto (follows terminal height).",
     # top level

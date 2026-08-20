@@ -269,16 +269,33 @@ class TestHookVisibility:
 
 
 class TestReasoningIsReadable:
-    async def test_live_reasoning_shows_when_enabled(self, runtime: Runtime) -> None:
+    async def test_live_reasoning_names_what_it_is_doing(self, runtime: Runtime) -> None:
+        """It used to show a sliding window over the raw tokens, which arrive far faster
+        than anyone reads. Now it names the phase."""
         runtime.config.tui.show_reasoning = True
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
-            await app._render(ev.ReasoningDeltaEvent("weighing the options"))
+            await app._render(ev.ReasoningDeltaEvent("Let me check the config file. "))
             await pilot.pause()
 
             thinking = next(w for w in app.transcript.children if isinstance(w, Thinking))
-            assert "weighing the options" in thinking._text
+            assert thinking.thinking_text == "verifying…"
+            assert "Let me check" not in thinking.thinking_text, "no raw tokens on screen"
+
+    async def test_naming_it_can_be_turned_off(self, runtime: Runtime) -> None:
+        """`show_reasoning` gates the label, not the tracker -- the phase is still
+        computed, it is simply not claimed."""
+        runtime.config.tui.show_reasoning = False
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.ReasoningDeltaEvent("Let me check the config file. "))
+            await pilot.pause()
+
+            thinking = next(w for w in app.transcript.children if isinstance(w, Thinking))
+            assert thinking.thinking_text == "analyzing…"
+            assert thinking._tracker.thoughts == 1, "it still tracked the thought"
 
     async def test_reasoning_command_shows_the_last_thinking(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
