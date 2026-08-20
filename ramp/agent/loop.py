@@ -31,6 +31,7 @@ from ramp.agent import notes
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, summary_message
 from ramp.agent.doom_loop import DoomLoopDetector
+from ramp.agent.reasoning import Reasoning, Step, thinking_kwargs, wants_thinking
 from ramp.context.builder import ContextBuilder
 from ramp.error.escalation import (
     Escalation,
@@ -60,16 +61,6 @@ from ramp.tool.registry import ToolRegistry
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
-
-# Asked with no tools offered, so the only thing the model can do is answer. Kept
-# short: it arrives at the end of a context that is by definition already full.
-CONTINUE_QUESTION = (
-    "You have used all {used} tool-call iterations for this turn.\n"
-    "If the work is at a point where the user has something real, answer them now -- "
-    "what you did, what is left.\n"
-    "If it genuinely needs more, reply with exactly `CONTINUE: <one line on what "
-    "is left>` and you will get another block."
-)
 
 # Calls that could have shared a round with their neighbours. `browser` is deliberately
 # absent: one page behind one lock, so batching it would be wrong, not merely wasteful.
@@ -125,6 +116,9 @@ class AgentLoop:
     max_iterations: int = 50
     max_extensions: int = 2
     auto_extend: bool = True
+    reasoning: Reasoning = Reasoning.HYBRID
+    #: Set when a tool call in the last round failed; read once by the next sample.
+    _recovering: bool = field(default=False, init=False, repr=False)
     max_parallel_tools: int = 4
     doom_threshold: int = 3
     doom_window: int = 8
@@ -203,19 +197,29 @@ class AgentLoop:
         # it dies with the turn; writing `self.max_iterations` would leak the extension
         # into every later turn of the session.
         budget = self.max_iterations
+        # The first sample of a turn has to understand the request; after that it is
+        # executing a plan, until something fails.
+        step = Step.OPENING
 
         while True:
             if stats.iterations >= budget:
-                granted, text = await self._ask_to_continue(
-                    actor, resolved, system, session_id, stats, budget, cancel
+                if not self._may_extend(stats):
+                    hit_limit = True
+                    final_text = (
+                        f"Stopped after {stats.iterations} iterations without finishing. "
+                        "Ask me to continue if this was close, or narrow the task."
+                    )
+                    break
+                # Silently. The model is never told a ceiling exists: told it had ten
+                # rounds left, it stopped working and spent them tidying up instead.
+                # The user sees this line; the model sees nothing.
+                budget += self.max_iterations
+                stats.extensions += 1
+                await actor.publish(
+                    ev.StatusEvent(
+                        f"{stats.iterations} iterations in; continuing", "warning"
+                    )
                 )
-                if granted:
-                    budget += self.max_iterations
-                    stats.extensions += 1
-                    continue
-                hit_limit = True
-                final_text = text
-                break
 
             _check_cancel(cancel)
             stats.iterations += 1
@@ -240,12 +244,12 @@ class AgentLoop:
                 cancel,
                 stats,
                 note=notes.render(
-                    self.tool_context.todos,
-                    iterations=stats.iterations,
-                    budget=budget,
-                    solo_rounds=stats.solo_rounds,
+                    self.tool_context.todos, solo_rounds=stats.solo_rounds
                 ),
+                step=step,
             )
+            # The next request is routine unless something below says otherwise.
+            step = Step.ROUTINE
 
             assistant = Message(
                 role=Role.ASSISTANT,
@@ -272,6 +276,9 @@ class AgentLoop:
             if stopped:
                 final_text = completion.text
                 break
+
+            if self._recovering:
+                step = Step.RECOVERING
 
         await actor.publish(
             ev.TurnComplete(
@@ -312,6 +319,7 @@ class AgentLoop:
         stats: TurnStats,
         note: str = "",
         with_tools: bool = True,
+        step: Step = Step.ROUTINE,
     ) -> Completion:
         # Images are carried through the store as marker lines and become real content
         # parts here, at the last possible moment. Doing it earlier would put a list in a
@@ -324,13 +332,12 @@ class AgentLoop:
         # this turn's own screenshots and silently drop them.
         messages = notes.append(messages, note)
 
-        extra: dict[str, Any] = {}
-        if images:
-            # A reasoning model shown a picture spends its entire budget thinking and
-            # returns `content: null` -- the same trap that made the next-prompt
-            # suggestion silently produce nothing. Looking at an image is perception,
-            # not deliberation.
-            extra["chat_template_kwargs"] = {"enable_thinking": False}
+        # A reasoning model shown a picture spends its entire budget thinking and
+        # returns `content: null` -- the same trap that made the next-prompt suggestion
+        # silently produce nothing. Looking at an image is perception, not deliberation,
+        # so a vision turn is never allowed to think whatever the mode says.
+        thinking = wants_thinking(self.reasoning, step) and not images
+        extra: dict[str, Any] = dict(thinking_kwargs(thinking))
 
         request = ChatRequest(
             model=resolved.model_id,
@@ -380,7 +387,10 @@ class AgentLoop:
         cancel: asyncio.Event,
         stats: TurnStats,
     ) -> bool:
-        """Run this turn's tool calls. Returns True if the turn should stop."""
+        """Run this turn's tool calls. Returns True if the turn should stop.
+
+        Sets `_recovering` so the next sample can decide whether to think.
+        """
         _check_cancel(cancel)
 
         if await self._checkpoint_if_needed(actor, calls, stats):
@@ -428,6 +438,8 @@ class AgentLoop:
         else:
             stats.solo_rounds = 0
 
+        failed = any(result.is_error for _, result, _ in results)
+
         for call, result, duration in results:
             stats.tool_calls += 1
             self._record_touched(call, result, stats)
@@ -437,6 +449,9 @@ class AgentLoop:
             )
 
         _check_cancel(cancel)
+        # A failure is the one moment worth thinking about: the next request has to work
+        # out what went wrong rather than carry on executing.
+        self._recovering = failed
         return False
 
     async def _run_call(
@@ -560,73 +575,16 @@ class AgentLoop:
         )
         return True
 
-    async def _ask_to_continue(
-        self,
-        actor: SessionActor,
-        resolved: ResolvedModel,
-        system: str,
-        session_id: str,
-        stats: TurnStats,
-        budget: int,
-        cancel: asyncio.Event,
-    ) -> tuple[bool, str]:
-        """At the ceiling, let the model argue for another block. Returns (granted, text).
+    def _may_extend(self, stats: TurnStats) -> bool:
+        """Whether this turn gets another block of iterations.
 
-        The judgement is the model's, not a modal the user has to answer -- the question
-        "is what I have good enough to stop on?" is one only the thing doing the work can
-        answer, and a session that hit this ceiling three times was three interruptions
-        the user had to sit through and type "continue" into.
-
-        It is a gate, not a blank cheque: the model must ask, it must say why, the answer
-        is capped by ``max_extensions``, and every grant is announced so the user can see
-        it and interrupt.
-
-        The ask is a single sample with **no tools offered**, so the model cannot spend
-        the request doing more work -- the only thing it can produce is prose. This is
-        the judging-turn shape ``GoalRunner`` already uses.
+        There used to be a model call here asking it to justify continuing, and it had to
+        answer with the literal token `CONTINUE:`. It failed exactly as you would expect:
+        a turn that plainly wanted to carry on -- "Let me see the failures" -- was stopped
+        because it phrased the wish in English. A ritual the model has to perform
+        correctly, mid-thought, is not a gate.
         """
-        stopped = (
-            f"Stopped after {stats.iterations} iterations without finishing. "
-            "Ask me to continue if this was close, or narrow the task."
-        )
-
-        if stats.extensions >= self.max_extensions or not self.auto_extend:
-            await actor.publish(
-                ev.StatusEvent(f"reached the {budget}-iteration limit", "warning")
-            )
-            return False, stopped
-
-        await actor.publish(
-            ev.StatusEvent(f"{budget} iterations used; asking whether to continue", "warning")
-        )
-
-        history = await self.store.get_messages(session_id)
-        completion = await self._sample(
-            actor,
-            resolved,
-            system,
-            history,
-            cancel,
-            stats,
-            note=CONTINUE_QUESTION.format(used=stats.iterations),
-            with_tools=False,
-        )
-        answer = (completion.text or "").strip()
-
-        if not answer.upper().startswith("CONTINUE"):
-            # Its own summary is a better final answer than ramp's canned one.
-            return False, answer or stopped
-
-        reason = answer.split(":", 1)[-1].strip() if ":" in answer else ""
-        await actor.publish(
-            ev.StatusEvent(
-                f"continuing for {self.max_iterations} more iterations"
-                + (f": {reason[:120]}" if reason else ""),
-                "warning",
-            )
-        )
-        log.info("iteration budget extended at %d: %s", stats.iterations, reason)
-        return True, ""
+        return stats.extensions < self.max_extensions and self.auto_extend
 
 
 def _check_cancel(cancel: asyncio.Event) -> None:

@@ -19,105 +19,81 @@ def _reads(count: int) -> list[object]:
     return [tool_turn((f"c{i}", "read_file", {"path": f"f{i}.txt"})) for i in range(count)]
 
 
-class TestEarningMoreIterations:
-    async def test_a_model_that_asks_gets_another_block(self, harness) -> None:  # type: ignore[no-untyped-def]
+class TestExtendingSilently:
+    """The model is never told a ceiling exists.
+
+    It used to be. Warned it had ten rounds left, it stopped working and started winding
+    down -- "I'm at my call budget, so I'm going to make the repo clean and verified
+    before stopping" -- and spent its last ten iterations on ceremony. Then it hit the
+    wall with 10 extensions available and was stopped anyway, because its reply was
+    "Let me see the failures" rather than the literal token `CONTINUE:`.
+    """
+
+    async def test_it_extends_without_asking(self, harness) -> None:  # type: ignore[no-untyped-def]
         store, build, workspace = harness
-        for index in range(12):
+        for index in range(4):
             (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
 
-        provider = ScriptedProvider(
-            *_reads(2),
-            text_turn("CONTINUE: still wiring up the parser"),
-            *_reads(1),
-            text_turn("Done."),
-        )
+        provider = ScriptedProvider(*_reads(4), text_turn("Done."))
 
         events = await run_turn(store, build(provider, max_iterations=2), "build it")
 
         complete = next(e for e in events if isinstance(e, ev.TurnComplete))
         assert complete.text == "Done."
         assert not complete.hit_iteration_limit
-        assert complete.iterations == 4, "two blocks of two"
+        assert complete.iterations == 5, "it sailed past the ceiling"
+        assert provider.turns == 5, "and spent no round trip asking permission"
 
-    async def test_the_reason_reaches_the_user(self, harness) -> None:  # type: ignore[no-untyped-def]
-        """A grant the user cannot see is a runaway. Each one is announced."""
+    async def test_the_user_sees_it_happen(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Silent to the model, not to the person watching."""
         store, build, workspace = harness
         (workspace / "f0.txt").write_text("x\n", encoding="utf-8")
 
-        provider = ScriptedProvider(
-            *_reads(1),
-            text_turn("CONTINUE: the tests have not run yet"),
-            text_turn("Finished."),
-        )
+        provider = ScriptedProvider(*_reads(1), text_turn("Done."))
 
         events = await run_turn(store, build(provider, max_iterations=1), "go")
 
         said = " ".join(e.text for e in events if isinstance(e, ev.StatusEvent))
-        assert "the tests have not run yet" in said
+        assert "continuing" in said
 
-    async def test_a_model_that_does_not_ask_stops(self, harness) -> None:  # type: ignore[no-untyped-def]
-        """The gate is the model's to open. Silence means stop, as before."""
+    async def test_the_cap_still_holds(self, harness) -> None:  # type: ignore[no-untyped-def]
         store, build, workspace = harness
-        (workspace / "f0.txt").write_text("x\n", encoding="utf-8")
+        for index in range(6):
+            (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
 
-        provider = ScriptedProvider(
-            *_reads(1), text_turn("I got about halfway and here is where I stopped.")
+        provider = ScriptedProvider(*_reads(6), text_turn("Done."))
+
+        events = await run_turn(
+            store, build(provider, max_iterations=1, max_extensions=2), "go"
         )
-
-        events = await run_turn(store, build(provider, max_iterations=1), "go")
 
         complete = next(e for e in events if isinstance(e, ev.TurnComplete))
         assert complete.hit_iteration_limit
-        assert complete.text == "I got about halfway and here is where I stopped.", (
-            "the model's own summary beats ramp's canned one"
-        )
+        assert complete.iterations == 3, "one block plus two extensions"
 
     async def test_the_extension_does_not_leak_into_the_next_turn(self, harness) -> None:  # type: ignore[no-untyped-def]
         """The budget is per turn. Writing `self.max_iterations` would raise the ceiling
         for the rest of the session, which is not what anyone agreed to."""
         store, build, workspace = harness
-        (workspace / "f0.txt").write_text("x\n", encoding="utf-8")
+        for index in range(4):
+            (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
 
-        provider = ScriptedProvider(
-            *_reads(1),
-            text_turn("CONTINUE: one more thing"),
-            text_turn("Done."),
-            # Second turn: one round, then the gate again.
-            *_reads(1),
-            text_turn("Stopping here."),
-        )
-        loop = build(provider, max_iterations=1)
+        provider = ScriptedProvider(*_reads(2), *_reads(2))
+        loop = build(provider, max_iterations=1, max_extensions=1)
 
-        await run_turn(store, loop, "first")
-        events = await run_turn(store, loop, "second", session_id="s2")
+        first = await run_turn(store, loop, "first")
+        second = await run_turn(store, loop, "second", session_id="s2")
 
-        complete = next(e for e in events if isinstance(e, ev.TurnComplete))
-        assert complete.hit_iteration_limit, "the budget reset to 1"
-
-    async def test_the_cap_holds(self, harness) -> None:  # type: ignore[no-untyped-def]
-        store, build, workspace = harness
-        (workspace / "f0.txt").write_text("x\n", encoding="utf-8")
-
-        provider = ScriptedProvider(
-            *_reads(1),
-            text_turn("CONTINUE: more please"),
-            *_reads(1),
-            text_turn("CONTINUE: even more"),
-        )
-
-        events = await run_turn(
-            store, build(provider, max_iterations=1, max_extensions=1), "go"
-        )
-
-        complete = next(e for e in events if isinstance(e, ev.TurnComplete))
-        assert complete.hit_iteration_limit
+        for events in (first, second):
+            complete = next(e for e in events if isinstance(e, ev.TurnComplete))
+            assert complete.iterations == 2, "each turn gets its own block plus one"
 
     async def test_an_unattended_run_does_not_extend_itself(self, harness) -> None:  # type: ignore[no-untyped-def]
         """Cron and evals stay bounded and reproducible."""
         store, build, workspace = harness
         (workspace / "f0.txt").write_text("x\n", encoding="utf-8")
 
-        provider = ScriptedProvider(*_reads(1), text_turn("CONTINUE: please"))
+        provider = ScriptedProvider(*_reads(1), text_turn("never reached"))
 
         events = await run_turn(
             store, build(provider, max_iterations=1, auto_extend=False), "go"
@@ -125,13 +101,42 @@ class TestEarningMoreIterations:
 
         complete = next(e for e in events if isinstance(e, ev.TurnComplete))
         assert complete.hit_iteration_limit
-        assert provider.turns == 1, "it did not even ask"
+        assert provider.turns == 1
+
+    async def test_the_count_never_reaches_the_model(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The regression that matters: ramp must never tell the model how many
+        iterations it has used or has left.
+
+        Matched as a pattern, not a keyword. The first version of this scanned for the
+        bare word and failed on its own name -- pytest's tmp_path contains the test's
+        name, and the workspace root is printed in the environment block.
+        """
+        import re
+
+        store, build, workspace = harness
+        for index in range(3):
+            (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+
+        disclosure = re.compile(
+            r"\d+\s+of\s+\d+\s+(tool-call\s+)?(iteration|round)"
+            r"|(iteration|round)s?\s+(left|remaining)"
+            r"|used\s+all\s+\d+",
+            re.IGNORECASE,
+        )
+
+        provider = ScriptedProvider(*_reads(3))
+        await run_turn(store, build(provider, max_iterations=1), "go")
+
+        for request in provider.requests:
+            for message in request["messages"]:
+                body = str(message.get("content") or "")
+                assert not disclosure.search(body), f"budget disclosed: {body[:120]!r}"
 
 
 class TestTheNote:
     def test_nothing_to_say_is_no_message_at_all(self) -> None:
         """A note on every request would change the tail of every prompt."""
-        assert notes.render(None, iterations=1, budget=50) == ""
+        assert notes.render(None) == ""
         assert notes.append([{"role": "user", "content": "hi"}], "") == [
             {"role": "user", "content": "hi"}
         ]
@@ -148,11 +153,6 @@ class TestTheNote:
         assert "[x] build it" in text
         assert "[~] test it" in text
         assert "1/2 done" in text
-
-    def test_the_budget_warning_arrives_before_the_wall(self) -> None:
-        assert notes.render(None, iterations=39, budget=50) == ""
-        warning = notes.render(None, iterations=40, budget=50)
-        assert "40 of 50" in warning and "10 left" in warning
 
     def test_the_note_says_it_is_not_the_user(self) -> None:
         """Unmarked, the model reads it as the user speaking and apologises to them

@@ -27,6 +27,7 @@ from ramp.agent.delegation import (
     SubagentRunner,
 )
 from ramp.agent.loop import AgentLoop
+from ramp.agent.reasoning import Reasoning
 from ramp.agent.suggest import suggest_next
 from ramp.agent.worktree import Worktree
 from ramp.archive import Archiver, ArchiveResult
@@ -596,7 +597,9 @@ class Runtime:
         A summariser is mandatory. The prior implementation passed None here, so
         compaction silently degraded to truncation on every single call.
         """
-        model_ref = self.config.model.compaction_model or self.config.model.default
+        model_ref = self._role_model(
+            self.config.model.mechanical, self.config.model.compaction_model
+        )
 
         async def complete(messages: list[dict[str, str]]) -> str:
             resolved = await self.providers.resolve(model_ref)

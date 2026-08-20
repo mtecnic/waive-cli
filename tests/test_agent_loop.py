@@ -241,7 +241,10 @@ class TestDoomLoop:
 
 
 class TestIterationLimit:
-    async def test_stops_at_the_limit_with_an_explanation(self, harness) -> None:  # type: ignore[no-untyped-def]
+    """A turn extends itself silently now, so the ceiling that stops it is
+    `max_iterations x (max_extensions + 1)`. With extensions off, this is that wall."""
+
+    async def test_stops_at_the_hard_ceiling_with_an_explanation(self, harness) -> None:  # type: ignore[no-untyped-def]
         store, build, workspace = harness
         for index in range(12):
             (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
@@ -251,12 +254,31 @@ class TestIterationLimit:
             *[tool_turn((f"c{i}", "read_file", {"path": f"f{i}.txt"})) for i in range(12)]
         )
         events = await run_turn(
-            store, build(provider, max_iterations=4), "read everything"
+            store,
+            build(provider, max_iterations=4, max_extensions=0),
+            "read everything",
         )
 
         complete = next(e for e in events if isinstance(e, ev.TurnComplete))
         assert complete.iterations == 4
+        assert complete.hit_iteration_limit
         assert "Stopped after 4 iterations" in complete.text
+
+    async def test_by_default_it_extends_rather_than_stopping(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The ceiling is not the default experience any more -- that was the change."""
+        store, build, workspace = harness
+        for index in range(12):
+            (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            *[tool_turn((f"c{i}", "read_file", {"path": f"f{i}.txt"})) for i in range(12)]
+        )
+        events = await run_turn(
+            store, build(provider, max_iterations=4), "read everything"
+        )
+
+        complete = next(e for e in events if isinstance(e, ev.TurnComplete))
+        assert complete.iterations == 12, "4, then two silent extensions"
 
 
 class TestCheckpointing:
@@ -330,3 +352,4 @@ class TestTheDoomWindowIsReal:
             verdict = wide.record(name, {"path": "a.txt"})
 
         assert verdict.is_stuck
+
