@@ -50,6 +50,24 @@ class DoomLoopDetector:
     window: int = 8
     _recent: deque[tuple[str, str]] = field(default_factory=deque, init=False)
 
+    def progressed(self) -> None:
+        """Something changed on disk, so the history before it proves nothing.
+
+        The detector compares `(name, arguments)` and nothing else, which makes the
+        commonest correct workflow look exactly like a loop: edit, re-run the check,
+        edit, re-run the check. The command is identical *by necessity* -- that is what
+        "run the tests again" means -- but the world moved between the calls. Two real
+        false positives from one long session:
+
+            patch -> tsc --noEmit -> ... -> write_file -> tsc --noEmit -> patch -> tsc
+            patch -> vitest run   -> ... -> write_file -> vitest run   -> ...
+
+        Both were the agent working correctly, and both would have interrupted the user
+        to ask whether to carry on. A landed edit is the clearest evidence of progress
+        ramp has, so it clears the window rather than merely discounting it.
+        """
+        self._recent.clear()
+
     def record(self, name: str, arguments: dict[str, object]) -> DoomVerdict:
         """Record a call and report whether the agent appears stuck."""
         signature = call_signature(name, arguments)

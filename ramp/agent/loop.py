@@ -442,6 +442,18 @@ class AgentLoop:
             stats.solo_rounds = 0
 
         failed = any(result.is_error for _, result, _ in results)
+        # A file moved, so anything before it is no longer evidence of being stuck.
+        # Without this, "edit, re-run the check" trips the detector on the third check
+        # and interrupts a turn that is working perfectly.
+        #
+        # Filtered on the tool, not on the presence of paths, for the reason
+        # `_record_touched` already records: read_file reports paths too, and keying on
+        # them would clear the window on every read and disable detection outright.
+        if any(
+            call.name not in READ_ONLY_TOOLS and result.paths and not result.is_error
+            for call, result, _ in results
+        ):
+            doom.progressed()
 
         for call, result, duration in results:
             stats.tool_calls += 1
