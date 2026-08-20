@@ -353,3 +353,60 @@ class TestTheDoomWindowIsReal:
 
         assert verdict.is_stuck
 
+
+class TestEditingIsProgress:
+    """Re-running a check after an edit is not a loop, and interrupting to ask is worse
+    than useless during a long run.
+
+    Two real false positives from one session, both the agent working correctly:
+
+        patch -> tsc --noEmit -> ... -> write_file -> tsc --noEmit -> patch -> tsc
+        patch -> vitest run   -> ... -> write_file -> vitest run   -> ...
+
+    The command is identical by necessity -- that is what "run the tests again" means --
+    but a file moved between every call.
+    """
+
+    async def test_an_edit_between_repeats_is_not_a_loop(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, workspace = harness
+        (workspace / "a.txt").write_text("one\n", encoding="utf-8")
+
+        check = ("c", "read_file", {"path": "a.txt"})
+        edit = lambda n: (f"e{n}", "write_file", {"path": f"out{n}.txt", "content": "x"})  # noqa: E731
+        provider = ScriptedProvider(
+            tool_turn(check), tool_turn(edit(1)),
+            tool_turn(check), tool_turn(edit(2)),
+            tool_turn(check), tool_turn(edit(3)),
+            tool_turn(check), text_turn("done"),
+        )
+
+        events = await run_turn(store, build(provider, doom_threshold=3), "work")
+
+        assert not any(isinstance(e, ev.DoomLoopEvent) for e in events), (
+            "editing between the checks means it was making progress"
+        )
+
+    async def test_repeating_with_nothing_landing_still_trips(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The detector must still catch a genuine loop -- reading the same file over
+        and over changes nothing, so the window is never cleared."""
+        store, build, workspace = harness
+        (workspace / "a.txt").write_text("one\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            *[tool_turn(("c", "read_file", {"path": "a.txt"})) for _ in range(10)]
+        )
+
+        events = await run_turn(store, build(provider, doom_threshold=3), "loop please")
+
+        assert any(isinstance(e, ev.DoomLoopEvent) for e in events)
+
+    async def test_a_failed_edit_is_not_progress(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """An edit that did not land proves nothing, so it must not launder a loop."""
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        detector = DoomLoopDetector(threshold=3, window=8)
+        for _ in range(2):
+            detector.record("terminal", {"command": "pytest"})
+
+        # No `progressed()` call, because the write errored.
+        assert detector.record("terminal", {"command": "pytest"}).is_stuck
