@@ -15,8 +15,9 @@ MAX_TASKS = 4
 class DelegateInput(BaseModel):
     goals: list[str] = Field(
         description=(
-            "One self-contained question per subagent. Each is answered independently "
-            "with no knowledge of the others, so do not split one question across two."
+            "One self-contained question per subagent, phrased as what you want to "
+            "know rather than what to read. Each is answered independently with no "
+            "knowledge of the others, so do not split one question across two."
         )
     )
     context: str = Field(
@@ -37,12 +38,15 @@ class DelegateInput(BaseModel):
 class DelegateTool(ToolBase[DelegateInput]):
     name = "delegate"
     description = (
-        "Send work to subagents and get back their results. Use this when doing it "
-        "yourself would mean reading many files you do not otherwise need in context "
-        "-- 'where is auth handled?', 'which callers pass a None here?'. With "
-        "write=true they can also make changes, each in its own private copy of the "
-        "repository, applied to yours when they finish. Give several independent "
-        "pieces of work at once and they run in parallel."
+        "Answer a question by sending a subagent to find out, instead of reading the "
+        "files yourself. You get back the answer; the files it read never enter your "
+        "context. This is how you investigate anything you do not need to keep in "
+        "front of you -- 'where is auth handled?', 'which callers pass None here?', "
+        "'what does this module export?'. Reading it yourself costs you the whole file "
+        "for the rest of the turn; delegating costs you a paragraph. Ask several "
+        "independent questions at once and they run in parallel. With write=true they "
+        "make changes instead, each in its own private copy of the repository, applied "
+        "to yours when they finish."
     )
     toolset = "planning"
     permission_action = None

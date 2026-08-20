@@ -12,6 +12,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+# Config is a leaf: it cannot import from `ramp.agent` without a cycle, so the
+# levels live here as strings and `Runtime` converts to `agent.reasoning.Reasoning`.
+ReasoningMode = Literal["off", "low", "hybrid", "high"]
 PermissionPolicy = Literal["auto", "ask", "deny"]
 PermissionMode = Literal["safe", "dev", "auto"]
 
@@ -47,6 +50,13 @@ class ModelConfig(BaseModel):
     fallback_chain: list[str] = Field(default_factory=list)
     # Smaller/faster model used for compaction summaries; None -> use default.
     compaction_model: str | None = None
+    # How often the model is allowed to think: off | low | hybrid | high.
+    #
+    # Grades *frequency*, not depth, because depth is not available here: measured
+    # against the LAN endpoint, `reasoning_effort` low and high differ by 4% while the
+    # baseline alone spreads 26% -- vLLM accepts the parameter and ignores it.
+    # `enable_thinking` is absolute, so that is what these levels drive.
+    reasoning: ReasoningMode = "hybrid"
 
 
 class PermissionRuleConfig(BaseModel):

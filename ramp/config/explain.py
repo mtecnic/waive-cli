@@ -20,6 +20,7 @@ DESCRIPTIONS: dict[str, str] = {
     # model
     "model.default": "Model to use, as provider/name. `ramp models` lists them.",
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
+    "model.reasoning": "How often the model thinks: off | low | hybrid | high.",
     "model.compaction_model": "Smaller model for summarising history. Empty uses the default.",
     # providers
     "providers": "Endpoints to talk to. Each needs a name and url; api_key is optional.",

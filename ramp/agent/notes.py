@@ -16,9 +16,11 @@ view. The tool result scrolls away, compaction collapses it, and nothing puts it
 Being told once, thousands of tokens ago, to update a list you can no longer see is not
 an instruction anyone can follow.
 
-**The iteration budget.** Three turns in that session hit the 50-round ceiling with no
-warning, because nothing ever told the model a ceiling existed. A model that knows it has
-eight rounds left finishes; a model that does not spends them re-navigating a browser.
+**The iteration budget used to be here too, and telling the model about it was a
+mistake.** Warned that it had ten rounds left, the model stopped working and started
+winding down -- "I'm at my call budget, so I'm going to make the repo clean and verified
+before stopping" -- and spent its last ten iterations on ceremony. Budget is a fact about
+the harness. The harness keeps it.
 
 Appended *after* image attachment, deliberately: `images` treats the last user message as
 the start of the current turn, so a note added first would push the turn window past this
@@ -39,14 +41,7 @@ PREFIX = "[ramp, not the user]"
 SOLO_LIMIT = 5
 
 
-def render(
-    todos: Any = None,
-    *,
-    iterations: int = 0,
-    budget: int = 0,
-    warn_within: int = 10,
-    solo_rounds: int = 0,
-) -> str:
+def render(todos: Any = None, *, solo_rounds: int = 0) -> str:
     """The note for this request, or "" when there is nothing worth saying.
 
     Empty is the common case and matters: a note on every request would change the tail
@@ -61,15 +56,6 @@ def render(
             f"Your task list ({done}/{len(items)} done):\n"
             f"{todos.render()}\n"
             "Mark items with `todo` as you finish them -- this is what the user watches."
-        )
-
-    if budget and iterations >= budget - warn_within:
-        left = max(0, budget - iterations)
-        blocks.append(
-            f"You have used {iterations} of {budget} tool-call iterations on this turn; "
-            f"{left} left. Finish what you can and give the user a real answer. If the "
-            "work genuinely needs more, say so when asked rather than stopping "
-            "mid-edit."
         )
 
     if solo_rounds >= SOLO_LIMIT:

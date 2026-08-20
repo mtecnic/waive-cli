@@ -88,6 +88,20 @@ class ContextBuilder:
     non_interactive: bool = False
     skill_index_budget: int = 4000
 
+    @property
+    def _answering_one_question(self) -> bool:
+        """A read-only subagent, which gets a deliberately thin prompt.
+
+        It re-paid the full workspace snapshot, the project instructions, the whole
+        memory store and a 4KB skill index on every errand -- none of which it can act
+        on, because it exists to answer one question and stop. Delegation only pays for
+        itself if a subagent is cheap, and this was most of what made it not.
+
+        A *writing* subagent keeps all of it: it is doing real work in a real tree and
+        needs the project's instructions as much as the parent does.
+        """
+        return self.subagent and not self.subagent_write
+
     _frozen: str | None = field(default=None, init=False, repr=False)
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
 
@@ -135,10 +149,10 @@ class ContextBuilder:
         if not instructions.is_empty:
             parts.project_instructions = instructions.render()
 
-        if self.memory is not None:
+        if self.memory is not None and not self._answering_one_question:
             parts.memory = self.memory.render()
 
-        if self.skills is not None:
+        if self.skills is not None and not self._answering_one_question:
             # An index of what exists, not the bodies. The model pulls a body with the
             # `skill` tool when one matches, which is what lets a skill become relevant
             # at turn five instead of only at turn one.

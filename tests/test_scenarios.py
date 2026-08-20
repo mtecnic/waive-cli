@@ -585,7 +585,18 @@ class TestTheBrowserFeedingVision:
         assert not [p for m in tool_messages(final) for p in image_parts(m)], (
             "a file talked ramp into attaching an image"
         )
-        assert "chat_template_kwargs" not in final
+        # Stated directly rather than inferred. This used to assert that thinking had
+        # not been disabled, on the reasoning that only a vision turn disables it -- but
+        # thinking is switched off for ordinary follow-up steps now, so that proxy would
+        # pass or fail for reasons that have nothing to do with the planted marker.
+        assert not [
+            part
+            for message in final["messages"]
+            for part in (message.get("content") or [])
+            if isinstance(message.get("content"), list)
+            and isinstance(part, dict)
+            and part.get("type") == "image_url"
+        ], "no image reached the request by any route"
 
 
 # --- what the person watching sees ----------------------------------------------------
