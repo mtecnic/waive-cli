@@ -22,6 +22,7 @@ from rich.text import Text
 from textual.widgets import Collapsible, Markdown, Static
 
 from ramp.tui.markup import safe
+from ramp.tui.phases import NEUTRAL, PhaseTracker
 from ramp.tui.theme import styled
 
 # Tool output longer than this starts collapsed; short output is always visible,
@@ -280,35 +281,41 @@ class SessionCard(Static):
 class Thinking(Static):
     """Shown while the model reasons before producing anything visible.
 
-    Without it a reasoning model looks frozen: it can spend many seconds emitting
-    only `delta.reasoning`, which is deliberately not rendered as answer text.
+    It used to show a sliding window over the raw reasoning tokens, which nobody could
+    read: reasoning arrives at a median 76 chars/sec against a comfortable reading speed
+    of 4-5 words/sec, so the whole line was replaced every 1.4 seconds. It names the
+    phase instead -- see `ramp.tui.phases` for how that is derived, and why it declines
+    to guess.
     """
 
     FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
-    # How much of the live reasoning to show when tui.show_reasoning is on. A tail
-    # rather than the whole thing: this is a one-line status, not a transcript.
-    TAIL_CHARS = 110
-
-    # Seconds of thinking before the elapsed time is worth showing.
+    # Elapsed now shows throughout. The two branches used to be exclusive, so the clock
+    # vanished the moment any reasoning arrived -- exactly when a long think most needs
+    # to prove it is still running.
     SHOW_ELAPSED_AFTER = 3.0
 
     def __init__(self) -> None:
         super().__init__("", classes="thinking")
         self._frame = 0
-        self._text = ""
+        self._tracker = PhaseTracker()
         self._started = time.monotonic()
+        self._show_phase = True
+        # Textual 8.x Static does not hand its content back; tests read this.
+        self.thinking_text = ""
 
     def on_mount(self) -> None:
-        # On a timer, not on arriving reasoning. The spinner used to advance once per
-        # delta, so it froze during exactly the pauses it exists to cover -- and sped
-        # up when the model was already visibly producing.
+        # Driven by a timer rather than by arriving tokens. The old spinner advanced on
+        # token arrival, so it stalled during exactly the pauses it existed to cover.
         self.set_interval(1 / 8, self._advance)
 
-    def tick(self, added_tokens: int = 0, text: str = "") -> None:
+    def set_show_phase(self, enabled: bool) -> None:
+        """Whether to name the phase or only spin. Wired to `tui.show_reasoning`."""
+        self._show_phase = enabled
+
+    def tick(self, text: str = "") -> None:
         """Record newly arrived reasoning. Animation is the timer's job."""
-        del added_tokens  # counted deltas, not tokens; see _elapsed below
-        self._text += text
+        self._tracker.feed(text, time.monotonic())
         self._repaint()
 
     def _advance(self) -> None:
@@ -316,16 +323,16 @@ class Thinking(Static):
         self._repaint()
 
     def _repaint(self) -> None:
-        spinner = styled("accent", self.FRAMES[self._frame])
-        if self._text.strip():
-            tail = " ".join(self._text.split())[-self.TAIL_CHARS :]
-            self.update(f"{spinner} {styled('faint', safe(tail))}")
-            return
-
-        # This used to read "(N tokens)" while counting stream deltas, which is a
-        # different number entirely and one nobody could act on. Seconds are true.
-        waited = time.monotonic() - self._started
+        now = time.monotonic()
+        waited = now - self._started
+        label = self._tracker.label(now) if self._show_phase else NEUTRAL
+        # Every string here is ramp's own, never the model's, so `safe()` is not needed
+        # and no model text can reach the screen to be parsed as markup.
         suffix = (
-            styled("faint", f"  {waited:.0f}s") if waited >= self.SHOW_ELAPSED_AFTER else ""
+            styled("faint", f"  {waited:.0f}s")
+            if waited >= self.SHOW_ELAPSED_AFTER
+            else ""
         )
-        self.update(f"{spinner} {styled('muted', 'thinking…')}{suffix}")
+        spinner = styled("accent", self.FRAMES[self._frame])
+        self.thinking_text = label
+        self.update(f"{spinner} {styled('muted', label)}{suffix}")

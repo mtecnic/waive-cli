@@ -453,7 +453,7 @@ class TestHonestNumbers:
             thinking = Thinking()
             await app.mount_widget(thinking)
             for _ in range(5):
-                thinking.tick(1, "")
+                thinking.tick("")
             await pilot.pause()
             assert "tokens" not in str(thinking.render())
 
