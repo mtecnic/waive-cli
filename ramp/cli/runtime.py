@@ -71,6 +71,21 @@ DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
 log = get_logger(__name__)
 
 
+async def _shutting_down(what: str, step: Awaitable[object], timeout: float) -> None:
+    """Run one shutdown step, and say so plainly if it does not finish.
+
+    A hang is not an exception, so the `except Exception` these steps used to sit behind
+    never caught the case that mattered. The warning is the diagnostic that was missing
+    when a process had to be killed by hand.
+    """
+    try:
+        await asyncio.wait_for(step, timeout=timeout)
+    except TimeoutError:
+        log.warning("shutdown: %s did not finish within %.0fs; carrying on", what, timeout)
+    except Exception as exc:
+        log.warning("shutdown: %s failed: %s", what, exc)
+
+
 @dataclass
 class Runtime:
     """Everything one ramp process needs, wired together."""
@@ -257,16 +272,20 @@ class Runtime:
             await asyncio.gather(self._archive_task, return_exceptions=True)
             self._archive_task = None
         if self.config.archive.enabled and self.config.archive.auto:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self.archive_now(), timeout=30.0)
+            await _shutting_down("archive flush", self.archive_now(), 30.0)
 
+        # Every step is bounded and every step still runs if an earlier one hung. One
+        # unbounded await used to be enough to strand the whole process: a chromium that
+        # had already exited left `browser.shutdown()` waiting forever, so the MCP server
+        # below was never stopped and the terminal was never handed back. ctrl-c cancels
+        # rather than raises precisely so this code gets to run -- it has to finish.
         if self._browser is not None:
-            await self._browser.shutdown()
-        await self.mcp.disconnect_all()
+            await _shutting_down("browser", self._browser.shutdown(), 15.0)
+        await _shutting_down("MCP servers", self.mcp.disconnect_all(), 20.0)
         for terminal in self._terminals.values():
-            await terminal.shutdown()
-        await self.providers.aclose()
-        await self.store.close()
+            await _shutting_down("terminal", terminal.shutdown(), 10.0)
+        await _shutting_down("providers", self.providers.aclose(), 10.0)
+        await _shutting_down("session store", self.store.close(), 10.0)
 
     # --- wiring the interactive surfaces --------------------------------------------
 

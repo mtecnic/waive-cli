@@ -46,6 +46,10 @@ ACTION_TIMEOUT = 5_000
 # test suite, in two different tests, and it would show up for a user on a busy machine
 # in exactly the same way. Retried rather than surfaced, because there is nothing the
 # model could usefully do with it.
+# Per step, and there are three of them -- context, browser, playwright -- so the
+# worst case is 15s, which is what `Runtime.aclose` allows the browser in total.
+SHUTDOWN_TIMEOUT = 5.0
+
 SCREENSHOT_ATTEMPTS = 3
 SCREENSHOT_RETRY_DELAY = 0.25
 
@@ -145,22 +149,23 @@ class BrowserSession:
         self._page = await self._context.new_page()
         log.info("browser started (headless=%s)", self.headless)
 
-    async def shutdown(self) -> None:
-        """Close everything. Never raises -- this runs from Runtime.aclose()."""
+    async def shutdown(self, timeout: float = SHUTDOWN_TIMEOUT) -> None:
+        """Close everything. Never raises, and never hangs.
+
+        Bounded because the ordinary failure is a chromium that has *already died*:
+        playwright then waits on a pipe nobody will answer, and a hang is not an
+        exception, so `except Exception` slips straight past it. Seen live -- the TUI
+        tore down its screen, shutdown stalled here, and the process sat alive holding
+        the terminal in raw mode with the MCP server still running behind it.
+        """
         for name in ("_context", "_browser"):
             handle = getattr(self, name)
             if handle is not None:
-                try:
-                    await handle.close()
-                except Exception as exc:
-                    log.debug("closing %s: %s", name, exc)
+                await _bounded(handle.close(), f"browser {name.lstrip('_')}", timeout)
                 setattr(self, name, None)
 
         if self._playwright is not None:
-            try:
-                await self._playwright.stop()
-            except Exception as exc:
-                log.debug("stopping playwright: %s", exc)
+            await _bounded(self._playwright.stop(), "playwright", timeout)
             self._playwright = None
         self._page = None
 
@@ -298,3 +303,13 @@ def _slug(url: str) -> str:
     stripped = re.sub(r"^https?://", "", url)
     cleaned = re.sub(r"[^A-Za-z0-9]+", "-", stripped).strip("-").lower()
     return cleaned[:32] or "page"
+
+
+async def _bounded(awaitable: Any, what: str, timeout: float = SHUTDOWN_TIMEOUT) -> None:
+    """Await something during shutdown without letting it strand the process."""
+    try:
+        await asyncio.wait_for(awaitable, timeout=timeout)
+    except TimeoutError:
+        log.warning("%s did not close within %.0fs; abandoning it", what, timeout)
+    except Exception as exc:
+        log.debug("closing %s: %s", what, exc)

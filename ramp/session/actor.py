@@ -13,6 +13,7 @@ nothing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
@@ -136,6 +137,50 @@ class SessionActor:
         except asyncio.QueueFull:
             log.debug("event queue full; dropping %s", type(event).__name__)
 
+    async def _publish_bounded(self, event: SessionEvent, timeout: float = 2.0) -> None:
+        """Publish on a teardown path, where blocking forever is not an option.
+
+        `publish` blocks deliberately -- backpressure is what stops a fast turn
+        outrunning a slow renderer. This one is different: it is reached from inside a
+        `CancelledError` handler, on the same shutdown path that cancelled the turn, and
+        an await started there gets no second cancellation to rescue it. If the consumer
+        has gone the queue never drains and the actor never finishes.
+
+        Bounded rather than dropped outright, so the event still lands when the consumer
+        is merely behind instead of absent.
+        """
+        try:
+            await asyncio.wait_for(self._events.put(event), timeout=timeout)
+        except TimeoutError:
+            log.debug(
+                "dropped %s: nothing is draining the event queue", type(event).__name__
+            )
+
+    def _close_events(self) -> None:
+        """Tell the consumer no more events are coming, without ever blocking.
+
+        This runs in `_run`'s `finally`, which is reached *because* the task was
+        cancelled -- and an await started there gets no second cancellation to rescue it.
+        The queue is bounded and the consumer that drains it is the first thing to go at
+        shutdown, so a blocking `put` here is a deadlock with a full stack of reasons to
+        happen. Observed live: the actor sat in `put(None)` forever, its task was left
+        pending, and the process stayed alive holding the terminal after Textual had
+        already restored the screen -- shell prompt back, nothing accepting input.
+
+        If the queue is full the oldest event is dropped to make room. Nobody is reading
+        it, and the sentinel is the only one that still means anything.
+        """
+        try:
+            self._events.put_nowait(None)
+            return
+        except asyncio.QueueFull:
+            pass
+
+        with contextlib.suppress(asyncio.QueueEmpty):
+            self._events.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            self._events.put_nowait(None)
+
     async def events(self) -> AsyncIterator[SessionEvent]:
         """Consume events until the actor shuts down."""
         while True:
@@ -163,7 +208,7 @@ class SessionActor:
                     await self._run_turn(command.text)
         finally:
             self._running = False
-            await self._events.put(None)
+            self._close_events()
 
     async def _run_turn(self, text: str) -> None:
         # Fresh token per turn: a cancel from a previous turn must not pre-cancel
@@ -177,10 +222,10 @@ class SessionActor:
         try:
             await task
         except asyncio.CancelledError:
-            await self.publish(TurnCancelled(self.session_id))
+            await self._publish_bounded(TurnCancelled(self.session_id))
         except Exception as exc:
             log.exception("turn failed in session %s", self.session_id)
-            await self.publish(ErrorEvent(exc))
+            await self._publish_bounded(ErrorEvent(exc))
         finally:
             self._turn.task = None
 
@@ -202,4 +247,6 @@ class SessionActor:
         except (asyncio.CancelledError, Exception):
             pass
         finally:
-            await self.publish(TurnCancelled(self.session_id, reason))
+            # Third instance of the same trap: a `finally` on the shutdown path, so the
+            # consumer may already be gone and a blocking put would never return.
+            await self._publish_bounded(TurnCancelled(self.session_id, reason))
