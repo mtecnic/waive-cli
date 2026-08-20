@@ -23,6 +23,7 @@ from ramp.mcp.protocol import (
     extract_text,
     initialize_params,
 )
+from ramp.util import install
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -70,10 +71,13 @@ class MCPClient:
                 start_new_session=True,  # never share the agent's process group
             )
         except (OSError, FileNotFoundError) as exc:
+            detail = f"could not start MCP server {self.config.name!r}: {exc}"
+            if isinstance(exc, FileNotFoundError):
+                detail += "\n" + install.missing_program(
+                    self.config.command, f"the {self.config.name!r} MCP server"
+                )
             raise ToolError(
-                ToolErrorKind.SERVICE_UNAVAILABLE,
-                f"could not start MCP server {self.config.name!r}: {exc}",
-                source=exc,
+                ToolErrorKind.SERVICE_UNAVAILABLE, detail, source=exc
             ) from exc
 
         self._reader = asyncio.create_task(self._read_loop(), name=f"mcp-{self.config.name}")

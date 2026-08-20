@@ -37,7 +37,10 @@ class TodoList:
 
 class TodoInput(BaseModel):
     action: str = Field(
-        description="'set' to replace the list, 'clear' to remove it, or 'show' to display it"
+        description=(
+            "'complete' to tick items off the existing list, 'set' to replace the list, "
+            "'clear' to remove it, or 'show' to display it"
+        )
     )
     tasks: list[str] | None = Field(
         default=None,
@@ -50,16 +53,21 @@ class TodoInput(BaseModel):
         default=None, ge=1, description="1-based index of the task currently being worked on"
     )
     completed: list[int] | None = Field(
-        default=None, description="1-based indices of finished tasks"
+        default=None,
+        description=(
+            "1-based indices of finished tasks. With action='complete' these are the "
+            "only items that change; the task text is left alone."
+        ),
     )
 
 
 class TodoTool(ToolBase[TodoInput]):
     name = "todo"
     description = (
-        "Track a multi-step task. Call with action='set' and the full list, marking "
-        "which item is in progress and which are done. Update it as you go -- it is "
-        "how the user follows what you are doing. Skip it for single-step work. "
+        "Track a multi-step task. Call with action='set' and the full list to create "
+        "it. As you finish each item call action='complete' with its number -- that is "
+        "one cheap call and does not disturb the other tasks. Update it as you go: it "
+        "is how the user follows what you are doing. Skip it for single-step work. "
         "Call action='clear' once the work is finished and the list is no longer "
         "worth showing."
     )
@@ -90,10 +98,23 @@ class TodoTool(ToolBase[TodoInput]):
                 },
             )
 
+        if args.action == "complete":
+            # The reason this exists: `set` derives every state positionally from
+            # `tasks`, so ticking one item off meant re-emitting all seven task strings
+            # verbatim -- from a context where the original list had long since been
+            # compacted away. Faced with that price the model simply stopped updating,
+            # and when it finally did, it wrote a fresh list rather than the old one.
+            if not todos.items:
+                raise ToolError(
+                    ToolErrorKind.INVALID_ARGS,
+                    "there is no task list to complete items on; use action='set' first",
+                )
+            return _finish(todos, args.completed or [], args.in_progress)
+
         if args.action != "set":
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,
-                f"action must be 'set', 'clear' or 'show', got {args.action!r}",
+                f"action must be 'complete', 'set', 'clear' or 'show', got {args.action!r}",
             )
         if args.tasks is None:
             raise ToolError(
@@ -113,13 +134,59 @@ class TodoTool(ToolBase[TodoInput]):
                 state = TodoState.PENDING
             items.append((text, state))
 
+        # Named before the list is replaced. A `set` that quietly drops unfinished work
+        # is how a seven-item milestone list vanished mid-session with nothing in the
+        # transcript to show it had ever existed.
+        dropped = [
+            text
+            for text, state in todos.items
+            if state is not TodoState.COMPLETED and text not in set(args.tasks)
+        ]
+
         todos.items = items
-        done = sum(1 for _, s in items if s is TodoState.COMPLETED)
-        return ToolResult(
-            content=f"{todos.render()}\n\n({done}/{len(items)} complete)",
-            display=todos.render(),
-            metadata={"done": done, "total": len(items)},
+        return _report(todos, dropped)
+
+
+def _finish(
+    todos: TodoList, completed: list[int], in_progress: int | None
+) -> ToolResult:
+    """Mark items done on the list that is already there, leaving the text alone."""
+    done = set(completed)
+    unknown = sorted(n for n in done if not 1 <= n <= len(todos.items))
+    if unknown:
+        raise ToolError(
+            ToolErrorKind.INVALID_ARGS,
+            f"no task numbered {', '.join(str(n) for n in unknown)}; "
+            f"the list has {len(todos.items)} item(s)",
         )
+
+    items: list[tuple[str, TodoState]] = []
+    for index, (text, state) in enumerate(todos.items, start=1):
+        if index in done:
+            state = TodoState.COMPLETED
+        elif index == in_progress:
+            state = TodoState.IN_PROGRESS
+        elif state is TodoState.IN_PROGRESS and in_progress is not None:
+            # Only one thing is in progress at a time; naming a new one releases the old.
+            state = TodoState.PENDING
+        items.append((text, state))
+
+    todos.items = items
+    return _report(todos, [])
+
+
+def _report(todos: TodoList, dropped: list[str]) -> ToolResult:
+    done = sum(1 for _, state in todos.items if state is TodoState.COMPLETED)
+    total = len(todos.items)
+    content = f"{todos.render()}\n\n({done}/{total} complete)"
+    if dropped:
+        listed = "; ".join(dropped[:5]) + (" …" if len(dropped) > 5 else "")
+        content += f"\n\nDropped {len(dropped)} unfinished task(s): {listed}"
+    return ToolResult(
+        content=content,
+        display=todos.render(),
+        metadata={"done": done, "total": total, "dropped": len(dropped)},
+    )
 
 
 register(TodoTool())

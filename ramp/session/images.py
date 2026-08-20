@@ -50,6 +50,24 @@ SUFFIXES: dict[str, str] = {
 # what a screen recording frame dump would produce.
 MAX_BYTES = 8 * 1024 * 1024
 
+# How many images one request may carry.
+#
+# Two is **measured, not chosen**. Against 192.0.2.24:8000 (Qwen3.8-27B-NVFP4,
+# vLLM 0.27.1), three 1280x720 images in one request answer:
+#
+#     HTTP 400: Failed to apply Qwen3VLProcessor on data={'text':
+#     '<|vision_start|><|image_pad|><|vision_end|>' x3, images: [1280x720 x3]}
+#
+# while two answer normally. Three is not "a lot" -- it is over the line. That is
+# exactly how a real turn died: three screenshot markers were live at once, the primary
+# endpoint 400'd, the 64k fallback overflowed on the same history, and the user asked
+# "main is down?".
+#
+# Raising this needs a re-measurement against the endpoint, not an opinion. The model
+# does not want a gallery anyway: it wants what it just looked at, and the one before it
+# to compare against.
+MAX_ATTACHED = 2
+
 # Keyed by (path, mtime_ns, size) so an edited image re-encodes and an unchanged one is
 # encoded once per process rather than once per loop iteration.
 _cache: dict[tuple[str, int, int], str] = {}
@@ -99,9 +117,30 @@ def _data_url(path: Path) -> str | None:
     return url
 
 
+def _turn_start(rendered: list[dict[str, Any]]) -> int:
+    """Index of the last user message -- where the current turn begins.
+
+    Everything after it is this turn's work: the prompt, the tool calls it caused, and
+    the screenshots they produced. Markers before it belong to a turn that is already
+    answered, and re-sending them costs a full image on every request for the rest of
+    the session.
+    """
+    start = 0
+    for index, message in enumerate(rendered):
+        if message.get("role") == "user":
+            start = index
+    return start
+
+
+def _eligible(message: dict[str, Any], path: Path, roots: list[Path]) -> bool:
+    """Whether this marker is ours to attach at all -- before any budget is applied."""
+    return message.get("role") != "tool" or _within(path, roots)
+
+
 def attach(
     rendered: list[dict[str, Any]],
     trusted_roots: Sequence[Path] = (),
+    max_images: int = MAX_ATTACHED,
 ) -> tuple[list[dict[str, Any]], int]:
     """Turn marker lines into image parts, in place of the messages that carry them.
 
@@ -110,9 +149,14 @@ def attach(
     picture will spend its whole budget thinking and return no content unless thinking is
     turned off.
 
+    **Only this turn's images, and at most ``max_images`` of them.** Attaching every
+    marker in history is what this did first, and it is unbounded: each screenshot rides
+    along on every subsequent request until the context dies. A dropped marker is
+    replaced by a line saying it was dropped, so the model knows why it cannot see the
+    picture instead of describing one it never received.
+
     A message whose image cannot be read keeps its marker text and is sent as-is: the
-    model then sees that something was meant to be attached and can say so, which beats
-    silently answering about an image it never received.
+    model then sees that something was meant to be attached and can say so.
 
     **Tool output is trusted only inside ``trusted_roots``.** A user message may attach
     anything -- the user typed the `@`. A tool message is different: `read_file` returns
@@ -121,11 +165,41 @@ def attach(
     behalf. Only ramp's own output directories are listed, so `browser screenshot` works
     and a planted marker does not.
     """
+    roots = [root.resolve() for root in trusted_roots]
+    start = _turn_start(rendered)
+
+    # Which markers survive the budget. Walked newest-first so the most recent capture
+    # wins, and one path is only ever sent once -- a screenshot tool that overwrites in
+    # place would otherwise spend the whole budget on copies of one picture.
+    keep: set[tuple[int, int]] = set()
+    seen: set[str] = set()
+    candidates: list[tuple[int, int, Path]] = []
+    for index in range(start, len(rendered)):
+        message = rendered[index]
+        content = message.get("content")
+        if message.get("role") not in ("user", "tool") or not isinstance(content, str):
+            continue
+        for ordinal, match in enumerate(MARKER.finditer(content)):
+            path = Path(match.group("path"))
+            if _eligible(message, path, roots):
+                candidates.append((index, ordinal, path))
+
+    for index, ordinal, path in reversed(candidates):
+        if len(keep) >= max_images:
+            break
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        keep.add((index, ordinal))
+
     attached = 0
     out: list[dict[str, Any]] = []
-    roots = [root.resolve() for root in trusted_roots]
 
-    for message in rendered:
+    for index, message in enumerate(rendered):
         content = message.get("content")
         role = message.get("role")
         if role not in ("user", "tool") or not isinstance(content, str):
@@ -141,16 +215,24 @@ def attach(
         pieces: list[str] = []
         cursor = 0
 
-        for match in matches:
+        for ordinal, match in enumerate(matches):
             pieces.append(content[cursor : match.start()])
             cursor = match.end()
 
             path = Path(match.group("path"))
-            if role == "tool" and not _within(path, roots):
+            if not _eligible(message, path, roots):
                 # Not ours to read. Left as text so it is visible in the transcript.
                 log.warning("ignoring image marker from tool output: %s", path)
                 pieces.append(match.group(0))
                 continue
+
+            if (index, ordinal) not in keep:
+                reason = (
+                    "from an earlier turn" if index < start else "superseded by a newer one"
+                )
+                pieces.append(f"[image: {path} -- not attached, {reason}]")
+                continue
+
             url = _data_url(path)
             if url is None:
                 # Left as-is, so the model can see something was meant to be attached
@@ -171,7 +253,9 @@ def attach(
         attached += len(parts)
 
         if not parts:
-            out.append(message)
+            # The text may still have changed -- a dropped marker becomes a note -- so
+            # the message is rebuilt rather than passed through.
+            out.append({**message, "content": text} if text != content else message)
             continue
         out.append(
             {

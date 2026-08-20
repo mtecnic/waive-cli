@@ -20,6 +20,7 @@ from threading import Thread
 
 import pytest
 
+from ramp.browser import session as session_module
 from ramp.browser.session import (
     MAX_SNAPSHOT_CHARS,
     BrowserSession,
@@ -610,3 +611,54 @@ class TestTheTranscriptLine:
             assert shot.content.startswith("[image:")
         finally:
             await session.shutdown()
+
+
+class TestTheOneChromiumErrorWorthRetrying:
+    """`Protocol error (Page.captureScreenshot): Unable to capture screenshot` --
+    Chromium with no frame ready. Seen twice in one loaded suite run, in two different
+    tests, which is exactly how it would reach a user on a busy machine."""
+
+    async def test_a_frameless_moment_is_retried(self, tmp_path: Path) -> None:
+        attempts = []
+
+        class Page:
+            async def screenshot(self, path: str, full_page: bool) -> None:
+                attempts.append(path)
+                if len(attempts) < 2:
+                    raise RuntimeError(
+                        "Page.screenshot: Protocol error (Page.captureScreenshot): "
+                        "Unable to capture screenshot"
+                    )
+                Path(path).write_bytes(b"png")
+
+        await session_module._capture(Page(), tmp_path / "shot.png", False)
+
+        assert len(attempts) == 2
+        assert (tmp_path / "shot.png").read_bytes() == b"png"
+
+    async def test_any_other_failure_is_raised_at_once(self, tmp_path: Path) -> None:
+        """A closed target will not fix itself, and retrying costs a second."""
+        attempts = []
+
+        class Page:
+            async def screenshot(self, path: str, full_page: bool) -> None:
+                attempts.append(path)
+                raise RuntimeError("Page.screenshot: Target page has been closed")
+
+        with pytest.raises(RuntimeError, match="closed"):
+            await session_module._capture(Page(), tmp_path / "shot.png", False)
+
+        assert len(attempts) == 1
+
+    async def test_it_gives_up_rather_than_retrying_forever(self, tmp_path: Path) -> None:
+        attempts = []
+
+        class Page:
+            async def screenshot(self, path: str, full_page: bool) -> None:
+                attempts.append(path)
+                raise RuntimeError("Unable to capture screenshot")
+
+        with pytest.raises(RuntimeError):
+            await session_module._capture(Page(), tmp_path / "shot.png", False)
+
+        assert len(attempts) == session_module.SCREENSHOT_ATTEMPTS

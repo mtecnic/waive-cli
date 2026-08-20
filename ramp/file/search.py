@@ -18,6 +18,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.util import install
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -72,7 +73,7 @@ async def search_content(
     if not ripgrep_available():
         raise ToolError(
             ToolErrorKind.SERVICE_UNAVAILABLE,
-            "ripgrep (rg) is not installed; it is required for search",
+            install.missing_program(RG, "search_files"),
         )
 
     args = [RG, "--json", "--no-messages"]
@@ -106,7 +107,7 @@ async def search_files(
     if not ripgrep_available():
         raise ToolError(
             ToolErrorKind.SERVICE_UNAVAILABLE,
-            "ripgrep (rg) is not installed; it is required for search",
+            install.missing_program(RG, "search_files"),
         )
 
     args = [RG, "--files", "--no-messages"]

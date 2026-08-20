@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
-from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
+from ramp.terminal.foreground import DEFAULT_TIMEOUT, backgrounds_a_job, run_command
 from ramp.terminal.pty import run_in_pty
 from ramp.tool import readonly_shell
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
 
 MAX_TIMEOUT = 600.0
 
@@ -86,6 +91,17 @@ class TerminalTool(ToolBase[TerminalInput]):
                 ToolErrorKind.EXECUTION_ERROR, "no terminal is available in this context"
             )
 
+        if not args.background and backgrounds_a_job(args.command):
+            # Refused before spawning, because the alternative is a silent 30-second
+            # stall: the foreground reader waits for EOF on the pipe, and a backgrounded
+            # grandchild holds the write end open long after the shell exits.
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS,
+                "a shell '&' cannot background anything here -- the command would hang "
+                "until it timed out. Pass background=true instead, then poll it with "
+                "the `process` tool.",
+            )
+
         if args.background:
             process = await session.manager.spawn(args.command, context.workdir)
             return ToolResult(
@@ -113,13 +129,16 @@ class TerminalTool(ToolBase[TerminalInput]):
                 },
             )
 
+        timeout = await _effective_timeout(args, context, session)
         result = await run_command(
             args.command,
             context.workdir,
-            timeout=float(args.timeout),
+            timeout=timeout,
             state=session.shell,
             max_output=context.max_output_bytes,
+            derived_timeout=timeout > args.timeout,
         )
+        session.timings.observe(args.command, result.duration_ms)
         return ToolResult(
             content=result.render(context.max_result_chars),
             is_error=not result.ok,
@@ -127,8 +146,41 @@ class TerminalTool(ToolBase[TerminalInput]):
                 "exit_code": result.exit_code,
                 "timed_out": result.timed_out,
                 "command": args.command,
+                # Recorded so the next derivation can read the tool's own numbers, and
+                # so the TUI can show what a command actually cost.
+                "duration_ms": round(result.duration_ms),
+                "timeout": timeout,
             },
         )
 
 
 register(TerminalTool())
+
+
+async def _effective_timeout(
+    args: TerminalInput, context: ToolContext, session: Any
+) -> float:
+    """The timeout to actually use: the model's value, raised by what history shows.
+
+    The model has no way to know how long this project's typecheck takes -- in one
+    recorded session it chose ten different values across 169 calls and left the field
+    unset on 91 of them. ramp has watched every one of those commands run.
+
+    Never lowers the model's value, and never raises anything without at least three
+    past runs of the same kind of command. A failure to read history is not a failure to
+    run the command.
+    """
+    requested = float(args.timeout)
+    store = context.session_store
+    if store is None:
+        return requested
+
+    if session.timings.stale:
+        try:
+            rows = await store.command_timings(str(context.workdir))
+        except Exception as exc:  # advisory; never break a command over a stale cache
+            log.debug("could not read command timings: %s", exc)
+            return requested
+        session.timings.load(rows)
+
+    return session.timings.timeout_for(args.command, requested, ceiling=MAX_TIMEOUT)

@@ -5,13 +5,18 @@ systems work. Everything speaks the OpenAI-compatible API, so a local vLLM box a
 hosted provider travel the same code path, and adding a provider is a URL.
 
 ```bash
-uv venv && uv pip install -e ".[dev]"
+uv tool install --editable .              # puts `ramp` on your PATH
 uv run playwright install chromium        # for the browser tool (~150 MB, once)
 
 ramp discover 192.0.2.24:8000          # find a server and its models
 ramp run "add a --verbose flag and a test for it"
 ramp tui                                  # interactive
 ```
+
+`search_files` needs **ripgrep** on PATH; everything else is Python. When something is
+missing — a package, a program, a shell command that came back `command not found` —
+ramp says which install command fixes *this* environment, so the agent can act on it
+instead of guessing.
 
 ## What it does
 
@@ -101,6 +106,8 @@ guarantee. Keep the remote private.
 ## Development
 
 ```bash
+uv venv && uv pip install -e ".[dev]"     # the venv the tests run in
+
 uv run pytest tests/ -q       # ~1350 tests, hermetic
 uv run pytest -m live         # against a real endpoint
 uv run ruff check ramp/ tests/ scripts/ evals/
@@ -108,6 +115,19 @@ uv run mypy ramp/
 uv run python scripts/deadcode.py
 uv run python evals/run.py    # agent task corpus against a live model
 ```
+
+**If you installed `ramp` as a tool and then changed a dependency, reinstall it:**
+
+```bash
+uv tool install --force --editable .
+```
+
+An editable tool install picks up code changes immediately and dependency changes never
+— its dependency set is fixed when it is installed, and `uv sync` in the source tree
+populates the development venv, not the tool environment. That gap cost a real debugging
+session: `ramp browser` ran new code against an old dependency list and reported a
+missing playwright that was, by then, installed in two other interpreters. Tools now say
+which command fixes *their* environment, but the reinstall is still yours to run.
 
 Supports Python 3.11–3.13. Worth running the suite on 3.11 as well as your default —
 asyncio's subprocess behaviour differs, and a bug has hidden in that gap before.

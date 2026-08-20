@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ramp.util import install
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -36,6 +39,15 @@ NAVIGATE_TIMEOUT = 30_000
 # Deliberately much shorter. A missing element is the common case -- the model guessed a
 # name -- and the useful response is a fresh snapshot, fast, not a patient wait.
 ACTION_TIMEOUT = 5_000
+
+# Chromium answers Page.captureScreenshot with a protocol error when the compositor has
+# no frame ready for it -- "Unable to capture screenshot", no call log beyond "fonts
+# loaded". It is transient and the next frame works; it showed up here twice in a loaded
+# test suite, in two different tests, and it would show up for a user on a busy machine
+# in exactly the same way. Retried rather than surfaced, because there is nothing the
+# model could usefully do with it.
+SCREENSHOT_ATTEMPTS = 3
+SCREENSHOT_RETRY_DELAY = 0.25
 
 # What the model gets back. A whole page's accessibility tree can be enormous; past this
 # it is truncated with a note, because a snapshot that fills the context window has
@@ -74,6 +86,15 @@ class BrowserSession:
     def __init__(self, *, screenshot_dir: Path, headless: bool = True) -> None:
         self.screenshot_dir = screenshot_dir
         self.headless = headless
+        # A capture is named for the page and numbered in order, never derived from the
+        # URL alone. `hash(url)` gave one file per URL, so every re-capture overwrote the
+        # last -- and because history re-reads each marker at send time, *every* earlier
+        # screenshot of that page silently became the newest one. A model looking at
+        # three shots of a page it had just changed saw the same picture three times and
+        # went hunting for a stale dev server. The token keeps two processes sharing one
+        # cache directory apart; `hash()` could not, being salted per process.
+        self._token = uuid.uuid4().hex[:6]
+        self._captures = 0
         self._playwright: Any = None
         self._browser: Any = None
         self._context: Any = None
@@ -89,7 +110,19 @@ class BrowserSession:
         return self._page is not None
 
     async def _start(self) -> None:
-        from playwright.async_api import async_playwright
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            # This import used to sit outside the try below, so a missing package
+            # surfaced as a bare `ModuleNotFoundError: No module named 'playwright'`
+            # with no hint about which of several interpreters needed it.
+            raise BrowserUnavailable(
+                install.missing(
+                    "playwright",
+                    "the browser tool",
+                    "playwright install chromium   # ~150 MB, once",
+                )
+            ) from exc
 
         try:
             self._playwright = await async_playwright().start()
@@ -180,9 +213,14 @@ class BrowserSession:
         """Write a PNG and report where it went, alongside the usual page state."""
         async with self._ready() as page:
             self.screenshot_dir.mkdir(parents=True, exist_ok=True)
-            path = self.screenshot_dir / f"page-{abs(hash(page.url)) % 10**8:08d}.png"
-            await page.screenshot(path=str(path), full_page=full_page)
+            path = self.next_shot_path(page.url)
+            await _capture(page, path, full_page)
             return path, await self._state(page)
+
+    def next_shot_path(self, url: str) -> Path:
+        """Where the next capture goes. One file per capture, never one per URL."""
+        self._captures += 1
+        return self.screenshot_dir / f"{_slug(url)}-{self._token}-{self._captures:03d}.png"
 
     # --- internals -------------------------------------------------------------------
 
@@ -230,3 +268,33 @@ class BrowserSession:
             snapshot=snapshot[:MAX_SNAPSHOT_CHARS] if truncated else snapshot,
             truncated=truncated,
         )
+
+
+async def _capture(page: Any, path: Path, full_page: bool) -> None:
+    """Take the PNG, retrying the one Chromium failure that is worth retrying.
+
+    Every other error is raised on the first attempt -- a page that navigated away or a
+    closed target will not fix itself, and retrying it just costs a second.
+    """
+    for attempt in range(1, SCREENSHOT_ATTEMPTS + 1):
+        try:
+            await page.screenshot(path=str(path), full_page=full_page)
+            return
+        except Exception as exc:
+            if "Unable to capture screenshot" not in str(exc):
+                raise
+            if attempt == SCREENSHOT_ATTEMPTS:
+                raise
+            log.warning("screenshot attempt %d had no frame ready; retrying", attempt)
+            await asyncio.sleep(SCREENSHOT_RETRY_DELAY * attempt)
+
+
+def _slug(url: str) -> str:
+    """A short, readable, filesystem-safe stem for a URL.
+
+    Only for recognising the file in a directory listing -- uniqueness comes from the
+    session token and the counter, so a collision here costs nothing.
+    """
+    stripped = re.sub(r"^https?://", "", url)
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", stripped).strip("-").lower()
+    return cleaned[:32] or "page"

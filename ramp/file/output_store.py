@@ -85,15 +85,27 @@ class OutputStore:
 
     def prune(self, max_age: float = MAX_AGE_SECONDS) -> int:
         """Delete stored output older than ``max_age``. Returns how many went."""
-        if not self.directory.is_dir():
-            return 0
-        cutoff = time.time() - max_age
-        removed = 0
-        for path in self.directory.glob("*.txt"):
-            try:
-                if path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    removed += 1
-            except OSError:
-                continue
-        return removed
+        return prune_directory(self.directory, "*.txt", max_age)
+
+
+def prune_directory(
+    directory: Path, pattern: str = "*", max_age: float = MAX_AGE_SECONDS
+) -> int:
+    """Delete files under ``directory`` older than ``max_age``. Returns how many went.
+
+    Shared with the browser's screenshot directory, which had no pruning at all -- the
+    only thing bounding its growth was a filename collision that made every capture of
+    one URL overwrite the last, and that collision was a bug worth removing.
+    """
+    if not directory.is_dir():
+        return 0
+    cutoff = time.time() - max_age
+    removed = 0
+    for path in directory.glob(pattern):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed

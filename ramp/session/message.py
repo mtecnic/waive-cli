@@ -68,6 +68,11 @@ class Message:
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Messages hidden from the model but kept for the transcript, and vice versa.
     hidden: bool = False
+    # Written by ramp in the user's voice rather than typed by the user. The compaction
+    # summary is the only one: it must be role='user' because a second system message
+    # mid-conversation confuses local models, which left a row in every transcript,
+    # search index and archive that nobody had said.
+    synthetic: bool = False
 
     def to_openai(self) -> dict[str, Any]:
         """Render for the chat-completions API.
@@ -132,6 +137,7 @@ class Message:
                 "model": self.model,
                 "tokens": self.tokens,
                 "hidden": self.hidden,
+                "synthetic": self.synthetic,
             }
         )
         return payload
@@ -154,6 +160,7 @@ class Message:
             tokens=payload.get("tokens"),
             created_at=datetime.fromisoformat(payload["created_at"]),
             hidden=bool(payload.get("hidden", False)),
+            synthetic=bool(payload.get("synthetic", False)),
         )
 
     def encode_tool_calls(self) -> str | None:

@@ -220,6 +220,9 @@ def summary_message(summary: str) -> Message:
     """
     return Message(
         role=Role.USER,
+        # role='user' on the wire, but flagged so nothing downstream mistakes it for
+        # something the user typed.
+        synthetic=True,
         content=(
             "[Earlier in this session, summarised to save context:]\n\n"
             f"{summary}\n\n"

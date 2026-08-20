@@ -41,7 +41,7 @@ from ramp.error.escalation import Escalator
 from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
-from ramp.file.output_store import OutputStore
+from ramp.file.output_store import OutputStore, prune_directory
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
@@ -167,6 +167,9 @@ class Runtime:
         ignore = ignore_rules.load(workdir)
         output_store = OutputStore(paths.cache_dir / "output")
         output_store.prune()
+        # Screenshots are named uniquely per capture now, so nothing overwrites anything
+        # and the directory would grow without bound. Same age policy as spilled output.
+        prune_directory(paths.cache_dir / "screenshots", "*.png")
 
         mcp = MCPManager(registry)
         connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
@@ -399,8 +402,13 @@ class Runtime:
                 self.config.agent.max_iterations,
                 self.config.agent.subagent_max_iterations,
             ),
+            # A subagent's cap is the point: it reports back so the parent can decide
+            # what happens next. Letting it grant itself more would turn one focused
+            # errand into an unbounded one nobody is watching.
+            auto_extend=False,
             max_parallel_tools=self.config.agent.max_parallel_tools,
             doom_threshold=self.config.agent.doom_threshold,
+            doom_window=self.config.agent.doom_window,
         )
 
         collected: list[str] = []
@@ -441,6 +449,19 @@ class Runtime:
         with contextlib.suppress(Exception):
             sink(origin, event)
 
+    def _read_roots(self) -> tuple[Path, ...]:
+        """Directories ramp writes and then invites the model to read back.
+
+        Spilled output is the reason this exists: `OutputStore.spill` hands the model
+        `read_file(path='<cache>/output/tool-xxxx.txt', offset=200, limit=100)` and the
+        workspace guard refused that exact call, so the module's promise -- "a summary
+        plus a path means nothing is lost" -- was false. Screenshots are here for the
+        same reason, since their path reaches the model in tool metadata.
+
+        Deliberately narrow: two directories ramp owns, and read access only.
+        """
+        return (self.output_store.directory, self.paths.cache_dir / "screenshots")
+
     def tool_context(
         self,
         session_id: str,
@@ -465,6 +486,7 @@ class Runtime:
             memory=self.memory,
             session_store=self.store,
             output_store=self.output_store,
+            read_roots=self._read_roots(),
             skills=self.skills,
             skills_dir=self.paths.skills_dir,
             web=self.config.web,
@@ -506,8 +528,13 @@ class Runtime:
             escalator=self.escalator,
             model_ref=model_ref or self.config.model.default,
             max_iterations=self.config.agent.max_iterations,
+            max_extensions=self.config.agent.max_extensions,
+            # With nobody watching, only extend if the config says so. Interactively the
+            # user sees each grant in the status line and can interrupt.
+            auto_extend=not self.non_interactive or self.config.agent.auto_extend,
             max_parallel_tools=self.config.agent.max_parallel_tools,
             doom_threshold=self.config.agent.doom_threshold,
+            doom_window=self.config.agent.doom_window,
         )
 
     def suggester(self) -> Callable[[str, str, list[str]], Awaitable[str]]:
@@ -608,8 +635,27 @@ class Runtime:
         return session, actor, loop
 
     async def _archive_in_background(self) -> None:
+        """Flush now, then keep flushing while the session is open.
+
+        The first pass is what makes the archive self-healing -- it picks up whatever an
+        earlier crash left behind. The loop is what makes it true of the *current*
+        session: without it, a session that runs for hours is missing from the archive
+        until it closes cleanly, and missing permanently if it never does.
+        """
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await self.archive_now()
+
+        interval = self.config.archive.interval_seconds
+        if interval <= 0:
+            return
+        while True:
+            try:
+                await asyncio.sleep(interval)
+                await self.archive_now()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # never let the archive take the session down
+                log.warning("periodic archive failed: %s", exc)
 
     def describe_session(
         self,

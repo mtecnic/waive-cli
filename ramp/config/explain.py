@@ -34,6 +34,8 @@ DESCRIPTIONS: dict[str, str] = {
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     # agent
     "agent.max_iterations": "Tool-call rounds before the agent stops and asks.",
+    "agent.max_extensions": "Extra rounds the agent may earn by asking, in blocks.",
+    "agent.auto_extend": "Let unattended runs extend themselves too.",
     "agent.doom_threshold": "Identical repeated calls before ramp decides it is stuck.",
     "agent.doom_window": "How many recent calls are examined for repetition.",
     "agent.compaction_threshold": "Context fraction at which history is summarised (0.85 = 85%).",

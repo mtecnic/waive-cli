@@ -22,6 +22,7 @@ import contextlib
 import os
 from pathlib import Path
 
+from ramp.util import install
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -64,7 +65,7 @@ async def run_git(
             env={**os.environ, **NO_PROMPT, **(env or {})},
         )
     except (OSError, FileNotFoundError) as exc:
-        raise GitError(f"git is not available: {exc}") from exc
+        raise GitError(install.missing_program("git", "this operation")) from exc
 
     try:
         stdout, stderr = await asyncio.wait_for(

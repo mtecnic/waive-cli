@@ -27,6 +27,8 @@ import io
 from collections.abc import Callable
 from pathlib import Path
 
+from ramp.util import install
+
 # Bounded so one enormous spreadsheet cannot produce an unbounded string. read_file
 # paginates within whatever comes back, so these only cap the extreme case.
 MAX_ROWS = 1000
@@ -43,10 +45,7 @@ class MissingDependency(Exception):
         self.extension = extension
 
     def __str__(self) -> str:
-        return (
-            f"reading .{self.extension} needs the {self.package} package: "
-            f"`uv pip install {self.package}` (or pip install {self.package})"
-        )
+        return install.missing(self.package, f"reading .{self.extension} files")
 
 
 def _docx_to_text(raw: bytes) -> str:

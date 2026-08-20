@@ -50,9 +50,6 @@ class DoomLoopDetector:
     window: int = 8
     _recent: deque[tuple[str, str]] = field(default_factory=deque, init=False)
 
-    def reset(self) -> None:
-        self._recent.clear()
-
     def record(self, name: str, arguments: dict[str, object]) -> DoomVerdict:
         """Record a call and report whether the agent appears stuck."""
         signature = call_signature(name, arguments)

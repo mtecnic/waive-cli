@@ -15,12 +15,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import signal
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.terminal.env import ShellState, build_script
+from ramp.util import install
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -32,6 +34,9 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 # How much we will read and throw away to let a chatty command finish. Draining is what
 # stops the child deadlocking on a full pipe, but an endless producer (`yes` with no
 # `head`) would drain forever -- so past this we take what we have and kill it.
+# `cmd & wait` is the one backgrounding form that works: wait blocks until the child
+# is reaped, so the pipe closes and EOF arrives.
+_WAITS = re.compile(r"(?:^|[;&|]|\s)wait(?:\s|;|$)")
 DRAIN_CEILING = 64 * 1024 * 1024
 # Grace between SIGTERM and SIGKILL so a process can flush and clean up.
 KILL_GRACE = 3.0
@@ -47,6 +52,10 @@ class CommandResult:
     timed_out: bool = False
     truncated: bool = False
     cwd: str | None = None
+    # The timeout was raised above what the caller asked for, from past runs of this
+    # kind of command. Said out loud when it fires, because "timed out after 240s"
+    # against a requested 30s otherwise reads as ramp ignoring the request.
+    derived_timeout: bool = False
 
     @property
     def ok(self) -> bool:
@@ -57,9 +66,22 @@ class CommandResult:
         parts: list[str] = []
 
         if self.timed_out:
-            parts.append(f"Command timed out after {self.duration_ms / 1000:.0f}s and was killed.")
+            note = (
+                " (that limit came from how long this command has taken here before, "
+                "not from the timeout you passed)"
+                if self.derived_timeout
+                else ""
+            )
+            parts.append(
+                f"Command timed out after {self.duration_ms / 1000:.0f}s and was "
+                f"killed{note}. Anything it printed before the kill follows."
+            )
         elif self.exit_code != 0:
             parts.append(f"Exit code: {self.exit_code}")
+            # A shell that could not find the program is the commonest way an agent
+            # meets a missing tool, and "exit 127" on its own leaves it guessing.
+            if (hint := install.shell_hint(self.exit_code, self.stderr)) is not None:
+                parts.append(hint)
 
         # stderr is always labelled, even when it is the only output: a command can
         # succeed while warning, and the model should know which stream it read.
@@ -91,6 +113,7 @@ async def run_command(
     env: dict[str, str] | None = None,
     max_output: int = MAX_OUTPUT_BYTES,
     shell: str = "/bin/bash",
+    derived_timeout: bool = False,
 ) -> CommandResult:
     """Run ``command`` and return its result, never raising for a non-zero exit."""
     state = state if state is not None else ShellState()
@@ -116,18 +139,28 @@ async def run_command(
             start_new_session=True,
         )
 
+        # Owned here, not inside the reader, so a timeout keeps what was already
+        # read. They used to live in a list local to the coroutine `wait_for` cancels,
+        # so the bytes were unwound with the stack and a command that did its useful
+        # work in three seconds and then hung reported `[no output]`.
+        out_chunks: list[bytes] = []
+        err_chunks: list[bytes] = []
+
         timed_out = False
         try:
-            stdout_raw, stderr_raw = await asyncio.wait_for(
-                _read_bounded(process, max_output), timeout=timeout
+            await asyncio.wait_for(
+                _read_bounded(process, max_output, out_chunks, err_chunks),
+                timeout=timeout,
             )
         except TimeoutError:
             timed_out = True
             await _terminate(process)
-            stdout_raw, stderr_raw = b"", b""
         except asyncio.CancelledError:
             await _terminate(process)
             raise
+
+        stdout_raw = b"".join(out_chunks)[:max_output]
+        stderr_raw = b"".join(err_chunks)[:max_output]
 
         duration = (loop.time() - started) * 1000
 
@@ -151,18 +184,25 @@ async def run_command(
         timed_out=timed_out,
         truncated=len(stdout_raw) >= max_output or len(stderr_raw) >= max_output,
         cwd=state.cwd,
+        derived_timeout=derived_timeout,
     )
 
 
 async def _read_bounded(
-    process: asyncio.subprocess.Process, limit: int
-) -> tuple[bytes, bytes]:
-    """Read both pipes concurrently, stopping each at ``limit`` bytes."""
+    process: asyncio.subprocess.Process,
+    limit: int,
+    out_chunks: list[bytes],
+    err_chunks: list[bytes],
+) -> None:
+    """Read both pipes concurrently into the caller's buffers, each bounded by ``limit``.
 
-    async def drain(stream: asyncio.StreamReader | None) -> bytes:
+    The buffers belong to the caller so that cancelling this coroutine -- which is what
+    a timeout does -- leaves the bytes read so far intact.
+    """
+
+    async def drain(stream: asyncio.StreamReader | None, chunks: list[bytes]) -> None:
         if stream is None:
-            return b""
-        chunks: list[bytes] = []
+            return
         kept = 0
         seen = 0
         while True:
@@ -181,16 +221,16 @@ async def _read_bounded(
             # exists to bound.
             if seen >= DRAIN_CEILING:
                 break
-        return b"".join(chunks)[:limit]
 
-    stdout, stderr = await asyncio.gather(drain(process.stdout), drain(process.stderr))
+    await asyncio.gather(
+        drain(process.stdout, out_chunks), drain(process.stderr, err_chunks)
+    )
     if not process.stdout or process.stdout.at_eof():
         await process.wait()
     else:
         # We stopped at the ceiling rather than at EOF, so the child is still producing
         # and would block forever. We have what we were asked for.
         await _terminate(process)
-    return stdout, stderr
 
 
 async def _terminate(process: asyncio.subprocess.Process) -> None:
@@ -231,3 +271,46 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=KILL_GRACE)
 
 
+def backgrounds_a_job(command: str) -> bool:
+    """Whether ``command`` sends something into the background with a shell ``&``.
+
+    It cannot work here and the failure is silent and slow. `_read_bounded` waits for
+    **EOF on the pipe**, not for the process to exit; a backgrounded grandchild inherits
+    the write end, so EOF never arrives and the call burns its entire timeout before
+    returning what little it has. Observed live: `nohup npx vite … & sleep 3; tail -5`
+    finished its real work in three seconds and reported a 30-second timeout.
+
+    `&&`, `2>&1` and `>&2` are not job control and must not trip this, and neither
+    does `cmd & wait` -- `wait` blocks until the child is gone, so the pipe does close
+    and the command behaves. Refusing that one would be a false alarm.
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote is not None:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if char == "&":
+            if command[index + 1 : index + 2] == "&":
+                index += 2  # logical AND
+                continue
+            previous = command[:index].rstrip()
+            if previous.endswith(">"):
+                index += 1  # a redirection such as 2>&1
+                continue
+            return not _WAITS.search(command[index:])
+        index += 1
+    return False
