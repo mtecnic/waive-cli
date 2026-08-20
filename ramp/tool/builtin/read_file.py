@@ -43,7 +43,10 @@ class ReadFileTool(ToolBase[ReadFileInput]):
     async def run(self, args: ReadFileInput, context: ToolContext) -> ToolResult:
         try:
             path = resolve_in_workspace(
-                args.path, context.workdir, allow_outside=context.allow_outside_workspace
+                args.path,
+                context.workdir,
+                allow_outside=context.allow_outside_workspace,
+                extra_roots=context.read_roots,
             )
         except PathEscapeError as exc:
             raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc

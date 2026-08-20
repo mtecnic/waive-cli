@@ -62,8 +62,18 @@ class PermissionConfig(BaseModel):
 
 class AgentConfig(BaseModel):
     max_iterations: int = 50
+    # How many extra blocks of `max_iterations` a turn may earn by asking. Three turns of
+    # one real session hit the ceiling and had to be restarted by hand with "continue".
+    max_extensions: int = 2
+    # Whether a run with nobody watching may extend itself. Off, so cron jobs and evals
+    # stay bounded and reproducible; the interactive surfaces turn it on.
+    auto_extend: bool = False
     doom_threshold: int = 3
-    doom_window: int = 5
+    # 8, not 5, because 8 is what has actually been running: the value was declared
+    # here, documented in `ramp config`, and passed to nothing, so the detector always
+    # used its own default. Wiring it at 5 would silently narrow the window and make
+    # detection less sensitive than it has been all along.
+    doom_window: int = 8
     compaction_threshold: float = 0.85
     # Reserve headroom so a compaction summary itself cannot overflow the window.
     compaction_reserve_tokens: int = 4096
@@ -142,7 +152,9 @@ class ArchiveConfig(BaseModel):
     # Export when a session opens and again when it closes, rather than only on demand.
     auto: bool = True
     # Flush again this often in a long-lived TUI; 0 disables. Open-and-close alone loses
-    # a day's work if the terminal is killed rather than quit.
+    # a day's work if the terminal is killed rather than quit. Declared, documented in
+    # `ramp config`, and read by nothing at all until the flush loop was written: a
+    # ten-hour session was simply absent from the archive for its whole life.
     interval_seconds: int = 900
     # Look for credential-shaped strings and report them. It never blocks a commit --
     # it is a sieve, not a boundary.

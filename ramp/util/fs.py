@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,11 +21,23 @@ class PathEscapeError(Exception):
     """A path resolved outside the workspace root."""
 
 
-def resolve_in_workspace(path: str | Path, workdir: str | Path, *, allow_outside: bool) -> Path:
+def resolve_in_workspace(
+    path: str | Path,
+    workdir: str | Path,
+    *,
+    allow_outside: bool,
+    extra_roots: Sequence[Path] = (),
+) -> Path:
     """Resolve ``path`` relative to ``workdir``, optionally refusing to escape it.
 
     Symlinks are resolved before the containment check, so a symlink inside the
     workspace pointing outside it is caught rather than trusted.
+
+    ``extra_roots`` widens the check to directories ramp itself writes -- spilled tool
+    output and screenshots. It is passed only by the tools that *read*, never by the ones
+    that write: ramp telling the model "the full output is at <path>, read it with
+    read_file" and then refusing that exact read is a dead end the model cannot reason
+    its way out of, but nothing needs to write there.
     """
     root = Path(workdir).expanduser().resolve()
     candidate = Path(path).expanduser()
@@ -33,9 +46,12 @@ def resolve_in_workspace(path: str | Path, workdir: str | Path, *, allow_outside
 
     resolved = _resolve_lenient(candidate)
 
-    if not allow_outside and root != resolved and root not in resolved.parents:
-        raise PathEscapeError(f"{resolved} is outside the workspace root {root}")
-    return resolved
+    if allow_outside:
+        return resolved
+    for allowed in (root, *(Path(extra).expanduser().resolve() for extra in extra_roots)):
+        if allowed == resolved or allowed in resolved.parents:
+            return resolved
+    raise PathEscapeError(f"{resolved} is outside the workspace root {root}")
 
 
 def _resolve_lenient(path: Path) -> Path:

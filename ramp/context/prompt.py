@@ -96,8 +96,10 @@ conversation on this machine. Prefer it over asking the user to remind you.
 - `list_dir` to see what is in a directory you have not looked at; `search_files` is \
 better once you know what you are looking for.
 - `process` to check on, read or stop something `terminal` started in the background.
-- Call independent tools together in one turn instead of one at a time. Reading three \
-files takes one turn, not three.
+- Call independent tools together in one turn instead of one at a time. Up to 4 run at \
+once, and every round costs a full model call. Three reads, three greps, or a search \
+plus a `diagnostics` run are one round, not three -- this applies to `terminal` checks \
+as much as to reading files. Only `browser` and edits need to go one at a time.
 """
 
 
@@ -208,9 +210,10 @@ it is not filtered: anything you read into the conversation goes with it.
 PLANNING_SECTION = """\
 # Task list
 
-For work with several distinct steps, keep a task list with the `todo` tool. Mark \
-each item in progress when you start it and completed the moment it is done -- not in \
-a batch at the end. It is how the user follows what you are doing.
+For work with several distinct steps, keep a task list with the `todo` tool. Create \
+it with `action='set'`, then mark each item completed with `action='complete'` the \
+moment it is done -- not in a batch at the end, and without resending the whole list. \
+It is how the user follows what you are doing.
 
 Clear the list with `action='clear'` once the work is finished, so a completed plan \
 does not sit on screen.
@@ -231,6 +234,10 @@ available to you in this mode, and that is deliberate.
 End with a short, concrete plan: which files you would change, what the change is in \
 each, and anything you found that the user should decide before you start. Be specific \
 enough that the plan is worth approving; do not pad it.
+
+For an investigation with several strands, keep a task list with the `todo` tool -- it \
+still works here, and it is how the user sees where you have got to. Mark each item \
+completed with `action='complete'` the moment it is done.
 """
 
 

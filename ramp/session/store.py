@@ -131,6 +131,17 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_session
 -- there is no ALTER TABLE path anywhere and SCHEMA_VERSION is written but never read,
 -- so a column addition works on a fresh database and silently does nothing on a real
 -- one. See tests/test_archive.py::test_a_new_table_appears_in_an_existing_database.
+-- Facts about a message that are not the message. `synthetic` marks a row ramp wrote
+-- in the user's voice -- today only the compaction summary, which has to be role='user'
+-- because a second system message mid-conversation confuses local models. Stored here
+-- rather than as a column for the reason above: a new column lands on a fresh database
+-- and silently does nothing on an existing one.
+CREATE TABLE IF NOT EXISTS message_flags (
+    message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    flag            TEXT NOT NULL,
+    PRIMARY KEY (message_id, flag)
+);
+
 CREATE TABLE IF NOT EXISTS archive_state (
     session_id      TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     last_message_id INTEGER NOT NULL DEFAULT 0,
@@ -146,6 +157,12 @@ class InboxStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     ABANDONED = "abandoned"
+
+
+# The opening words of `terminal.CommandResult.render` for a killed command. Matched as
+# text because the inbox stores the rendered result, not the metadata -- and pinned by a
+# test so the two cannot drift apart silently.
+TIMEOUT_MARKER = "Command timed out after"
 
 
 class InboxKind(StrEnum):
@@ -196,6 +213,15 @@ class InboxEntry:
     status: InboxStatus
     result: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # Written since the table existed, read by nobody until command timings needed it.
+    completed_at: datetime | None = None
+
+    @property
+    def duration_ms(self) -> float | None:
+        """How long the call took, or None if it never settled."""
+        if self.completed_at is None:
+            return None
+        return (self.completed_at - self.created_at).total_seconds() * 1000
 
 
 @dataclass(slots=True)
@@ -374,6 +400,11 @@ class SessionStore:
             ),
         )
         message.id = cursor.lastrowid
+        if message.synthetic:
+            await self.db.execute(
+                "INSERT OR IGNORE INTO message_flags(message_id, flag) VALUES (?, 'synthetic')",
+                (message.id,),
+            )
         await self.db.execute(
             "UPDATE sessions SET updated_at = ? WHERE id = ?",
             (datetime.now(UTC).isoformat(), session_id),
@@ -385,7 +416,10 @@ class SessionStore:
         self, session_id: str, offset: int = 0, limit: int = 1000
     ) -> list[Message]:
         async with self.db.execute(
-            "SELECT * FROM messages WHERE session_id = ? ORDER BY id LIMIT ? OFFSET ?",
+            "SELECT m.*, f.flag IS NOT NULL AS synthetic FROM messages m"
+            " LEFT JOIN message_flags f"
+            " ON f.message_id = m.id AND f.flag = 'synthetic'"
+            " WHERE m.session_id = ? ORDER BY m.id LIMIT ? OFFSET ?",
             (session_id, limit, offset),
         ) as cursor:
             rows = await cursor.fetchall()
@@ -430,8 +464,10 @@ class SessionStore:
         arithmetic goes wrong the moment anything filters rows out of the middle.
         """
         async with self.db.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND id > ?"
-            " ORDER BY id LIMIT ?",
+            "SELECT m.*, f.flag IS NOT NULL AS synthetic FROM messages m"
+            " LEFT JOIN message_flags f"
+            " ON f.message_id = m.id AND f.flag = 'synthetic'"
+            " WHERE m.session_id = ? AND m.id > ? ORDER BY m.id LIMIT ?",
             (session_id, after_id, limit),
         ) as cursor:
             rows = await cursor.fetchall()
@@ -508,7 +544,12 @@ class SessionStore:
             " FROM messages_fts f"
             " JOIN messages m ON m.id = f.rowid"
             " JOIN sessions s ON s.id = m.session_id"
-            " WHERE messages_fts MATCH ?"
+            " LEFT JOIN message_flags mf"
+            " ON mf.message_id = m.id AND mf.flag = 'synthetic'"
+            # A compaction summary would otherwise surface as a second hit for content
+            # the original messages already match -- they are hidden from the model, not
+            # deleted, so they are still indexed.
+            " WHERE messages_fts MATCH ? AND mf.message_id IS NULL"
         )
         params: list[Any] = [_escape_fts(query)]
         if session_id is not None:
@@ -679,6 +720,58 @@ class SessionStore:
         )
         await self.db.commit()
 
+    async def command_timings(
+        self, workdir: str, limit: int = 500
+    ) -> list[tuple[str, float]]:
+        """How long each past `terminal` call in ``workdir`` took, newest first.
+
+        This data was already here. `record_tool_call` stamps `created_at` before the
+        call runs and `complete_entry` stamps `completed_at` after, for every tool call
+        ramp has ever made -- so a second history file recording the same thing would be
+        a second thing to keep correct. `prune_inbox` trims settled rows past seven days,
+        which is exactly the rolling window this wants anyway.
+
+        Only settled rows count: a `pending` or `executing` row is a call that was
+        interrupted, and the wall time to a crash is not how long the command takes.
+
+        A run that was *killed* by its own timeout is excluded too, and this one matters:
+        its elapsed time is the timeout, not the work, so keeping it would teach the
+        derivation to wait ever longer for a command that hung. The history holds exactly
+        this -- a `nohup npx vite … &` that burned 30s before the backgrounding guard
+        existed.
+        """
+        rows: list[tuple[str, float]] = []
+        async with self.db.execute(
+            "SELECT i.payload, i.created_at, i.completed_at FROM durable_inbox i"
+            " JOIN sessions s ON s.id = i.session_id"
+            " WHERE i.kind = ? AND s.workdir = ? AND i.completed_at IS NOT NULL"
+            " AND i.status = ? AND COALESCE(i.result, '') NOT LIKE ?"
+            " ORDER BY i.id DESC LIMIT ?",
+            (
+                InboxKind.TOOL_CALL.value,
+                workdir,
+                InboxStatus.COMPLETED.value,
+                f"%{TIMEOUT_MARKER}%",
+                limit,
+            ),
+        ) as cursor:
+            for row in await cursor.fetchall():
+                try:
+                    payload = json.loads(row["payload"])
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(payload, dict) or payload.get("name") != "terminal":
+                    continue
+                command = (payload.get("arguments") or {}).get("command")
+                if not isinstance(command, str):
+                    continue
+                elapsed = (
+                    _parse_dt(row["completed_at"]) - _parse_dt(row["created_at"])
+                ).total_seconds() * 1000
+                if elapsed >= 0:
+                    rows.append((command, elapsed))
+        return rows
+
     async def prune_inbox(self, session_id: str, keep_days: int = 7) -> int:
         """Delete settled entries older than ``keep_days``.
 
@@ -740,8 +833,17 @@ def _row_to_message(row: aiosqlite.Row) -> Message:
         model=row["model"],
         tokens=row["tokens"],
         hidden=bool(row["hidden"]),
+        synthetic=_flag(row, "synthetic"),
         created_at=_parse_dt(row["created_at"]),
     )
+
+
+def _flag(row: aiosqlite.Row, name: str) -> bool:
+    """Read an optional column. Not every query joins the flags table."""
+    try:
+        return bool(row[name])
+    except (IndexError, KeyError):
+        return False
 
 
 def _row_to_checkpoint(row: aiosqlite.Row) -> CheckpointRecord:
@@ -771,6 +873,7 @@ def _row_to_entry(row: aiosqlite.Row) -> InboxEntry:
         status=InboxStatus(row["status"]),
         result=row["result"],
         created_at=_parse_dt(row["created_at"]),
+        completed_at=_parse_dt(row["completed_at"]) if row["completed_at"] else None,
     )
 
 

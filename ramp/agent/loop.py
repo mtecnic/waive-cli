@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ramp.agent import notes
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, summary_message
 from ramp.agent.doom_loop import DoomLoopDetector
@@ -60,6 +61,23 @@ from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
+# Asked with no tools offered, so the only thing the model can do is answer. Kept
+# short: it arrives at the end of a context that is by definition already full.
+CONTINUE_QUESTION = (
+    "You have used all {used} tool-call iterations for this turn.\n"
+    "If the work is at a point where the user has something real, answer them now -- "
+    "what you did, what is left.\n"
+    "If it genuinely needs more, reply with exactly `CONTINUE: <one line on what "
+    "is left>` and you will get another block."
+)
+
+# Calls that could have shared a round with their neighbours. `browser` is deliberately
+# absent: one page behind one lock, so batching it would be wrong, not merely wasteful.
+# Edits are absent for the same reason -- sequencing them is the point.
+BATCHABLE = frozenset(
+    {"read_file", "list_dir", "search_files", "diagnostics", "session_search", "terminal"}
+)
+
 # Tools that never change anything, so they need no checkpoint.
 READ_ONLY_TOOLS = frozenset(
     {"read_file", "list_dir", "search_files", "todo", "process", "diagnostics"}
@@ -76,6 +94,11 @@ class TurnStats:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     tool_calls: int = 0
+    extensions: int = 0
+    # Consecutive rounds that issued exactly one batchable call. Across every archived
+    # session 67% of tool-issuing rounds carried a single call; in the one that hit the
+    # iteration ceiling six times it was 83%, with `max_parallel_tools` sitting at 4.
+    solo_rounds: int = 0
     checkpoint: Checkpoint | None = None
     prompt: str = ""
     files_changed: list[str] = field(default_factory=list)
@@ -100,8 +123,11 @@ class AgentLoop:
     escalator: Escalator = field(default_factory=Escalator)
     model_ref: str | None = None
     max_iterations: int = 50
+    max_extensions: int = 2
+    auto_extend: bool = True
     max_parallel_tools: int = 4
     doom_threshold: int = 3
+    doom_window: int = 8
 
     async def recover(self, session_id: str) -> list[str]:
         """Report tool calls interrupted by a crash, and settle them.
@@ -132,7 +158,7 @@ class AgentLoop:
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
-        doom = DoomLoopDetector(threshold=self.doom_threshold)
+        doom = DoomLoopDetector(threshold=self.doom_threshold, window=self.doom_window)
 
         entry_id = await self.store.admit_prompt(session_id, prompt)
         await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
@@ -163,13 +189,34 @@ class AgentLoop:
     ) -> None:
         session_id = actor.session_id
         resolved = await self.providers.resolve(self.model_ref)
+        # Before the build, which freezes on its first call. What the ref resolved to is
+        # only known here, and it is the same for every later turn of the session.
+        self.context_builder.served_model = resolved.ref
+        self.context_builder.served_endpoint = resolved.endpoint.url
         system = await self.context_builder.build(prompt)
 
         final_text = ""
         usage: TokenUsage | None = None
         hit_limit = False
 
-        while stats.iterations < self.max_iterations:
+        # A per-turn budget, not the configured ceiling. Extensions raise this one and
+        # it dies with the turn; writing `self.max_iterations` would leak the extension
+        # into every later turn of the session.
+        budget = self.max_iterations
+
+        while True:
+            if stats.iterations >= budget:
+                granted, text = await self._ask_to_continue(
+                    actor, resolved, system, session_id, stats, budget, cancel
+                )
+                if granted:
+                    budget += self.max_iterations
+                    stats.extensions += 1
+                    continue
+                hit_limit = True
+                final_text = text
+                break
+
             _check_cancel(cancel)
             stats.iterations += 1
 
@@ -186,7 +233,18 @@ class AgentLoop:
             )
 
             completion = await self._sample(
-                actor, resolved, system, history, cancel, stats
+                actor,
+                resolved,
+                system,
+                history,
+                cancel,
+                stats,
+                note=notes.render(
+                    self.tool_context.todos,
+                    iterations=stats.iterations,
+                    budget=budget,
+                    solo_rounds=stats.solo_rounds,
+                ),
             )
 
             assistant = Message(
@@ -214,9 +272,6 @@ class AgentLoop:
             if stopped:
                 final_text = completion.text
                 break
-        else:
-            hit_limit = True
-            final_text = await self._handle_max_iterations(actor, stats)
 
         await actor.publish(
             ev.TurnComplete(
@@ -255,6 +310,8 @@ class AgentLoop:
         history: list[Message],
         cancel: asyncio.Event,
         stats: TurnStats,
+        note: str = "",
+        with_tools: bool = True,
     ) -> Completion:
         # Images are carried through the store as marker lines and become real content
         # parts here, at the last possible moment. Doing it earlier would put a list in a
@@ -262,6 +319,10 @@ class AgentLoop:
         messages, images = attach_images(
             to_openai_messages(history, system), trusted_roots=self._image_roots()
         )
+        # After attachment, never before: `attach` treats the last user message as the
+        # start of the current turn, so a note added first would move that boundary past
+        # this turn's own screenshots and silently drop them.
+        messages = notes.append(messages, note)
 
         extra: dict[str, Any] = {}
         if images:
@@ -274,7 +335,7 @@ class AgentLoop:
         request = ChatRequest(
             model=resolved.model_id,
             messages=messages,
-            tools=self.registry.schemas(self.tool_context) or None,
+            tools=(self.registry.schemas(self.tool_context) or None) if with_tools else None,
             extra=extra,
         )
 
@@ -361,6 +422,11 @@ class AgentLoop:
         # gather preserves input order, which matters: providers require each
         # tool-result message to correspond to its call.
         results = await asyncio.gather(*(run_one(call) for call in calls))
+
+        if len(calls) == 1 and calls[0].name in BATCHABLE:
+            stats.solo_rounds += 1
+        else:
+            stats.solo_rounds = 0
 
         for call, result, duration in results:
             stats.tool_calls += 1
@@ -494,20 +560,73 @@ class AgentLoop:
         )
         return True
 
-    async def _handle_max_iterations(self, actor: SessionActor, stats: TurnStats) -> str:
-        await actor.publish(
-            ev.StatusEvent(f"reached the {self.max_iterations}-iteration limit", "warning")
-        )
-        await self.escalator.ask(
-            Escalation(
-                EscalationKind.MAX_ITERATIONS,
-                f"stopped after {stats.iterations} iterations without a final answer",
-            )
-        )
-        return (
-            f"Stopped after {self.max_iterations} iterations without finishing. "
+    async def _ask_to_continue(
+        self,
+        actor: SessionActor,
+        resolved: ResolvedModel,
+        system: str,
+        session_id: str,
+        stats: TurnStats,
+        budget: int,
+        cancel: asyncio.Event,
+    ) -> tuple[bool, str]:
+        """At the ceiling, let the model argue for another block. Returns (granted, text).
+
+        The judgement is the model's, not a modal the user has to answer -- the question
+        "is what I have good enough to stop on?" is one only the thing doing the work can
+        answer, and a session that hit this ceiling three times was three interruptions
+        the user had to sit through and type "continue" into.
+
+        It is a gate, not a blank cheque: the model must ask, it must say why, the answer
+        is capped by ``max_extensions``, and every grant is announced so the user can see
+        it and interrupt.
+
+        The ask is a single sample with **no tools offered**, so the model cannot spend
+        the request doing more work -- the only thing it can produce is prose. This is
+        the judging-turn shape ``GoalRunner`` already uses.
+        """
+        stopped = (
+            f"Stopped after {stats.iterations} iterations without finishing. "
             "Ask me to continue if this was close, or narrow the task."
         )
+
+        if stats.extensions >= self.max_extensions or not self.auto_extend:
+            await actor.publish(
+                ev.StatusEvent(f"reached the {budget}-iteration limit", "warning")
+            )
+            return False, stopped
+
+        await actor.publish(
+            ev.StatusEvent(f"{budget} iterations used; asking whether to continue", "warning")
+        )
+
+        history = await self.store.get_messages(session_id)
+        completion = await self._sample(
+            actor,
+            resolved,
+            system,
+            history,
+            cancel,
+            stats,
+            note=CONTINUE_QUESTION.format(used=stats.iterations),
+            with_tools=False,
+        )
+        answer = (completion.text or "").strip()
+
+        if not answer.upper().startswith("CONTINUE"):
+            # Its own summary is a better final answer than ramp's canned one.
+            return False, answer or stopped
+
+        reason = answer.split(":", 1)[-1].strip() if ":" in answer else ""
+        await actor.publish(
+            ev.StatusEvent(
+                f"continuing for {self.max_iterations} more iterations"
+                + (f": {reason[:120]}" if reason else ""),
+                "warning",
+            )
+        )
+        log.info("iteration budget extended at %d: %s", stats.iterations, reason)
+        return True, ""
 
 
 def _check_cancel(cancel: asyncio.Event) -> None:

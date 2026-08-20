@@ -8,6 +8,7 @@ from pathlib import Path
 from ramp.terminal.background import BackgroundProcess, ProcessManager, ProcessState
 from ramp.terminal.env import ShellState, build_script, is_secret
 from ramp.terminal.foreground import CommandResult, run_command
+from ramp.terminal.timing import TimingCache, command_kind, derive_timeout
 
 
 @dataclass(slots=True)
@@ -16,6 +17,7 @@ class TerminalSession:
 
     manager: ProcessManager
     shell: ShellState = field(default_factory=ShellState)
+    timings: TimingCache = field(default_factory=TimingCache)
 
     @classmethod
     def create(cls, log_dir: Path) -> TerminalSession:
@@ -32,7 +34,10 @@ __all__ = [
     "ProcessState",
     "ShellState",
     "TerminalSession",
+    "TimingCache",
     "build_script",
+    "command_kind",
+    "derive_timeout",
     "is_secret",
     "run_command",
 ]

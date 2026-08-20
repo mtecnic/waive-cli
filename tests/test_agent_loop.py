@@ -300,3 +300,33 @@ class TestCheckpointing:
         events = await run_turn(store, loop, "read a.txt")
 
         assert not any(isinstance(e, ev.CheckpointEvent) for e in events)
+
+
+class TestTheDoomWindowIsReal:
+    """`agent.doom_window` was declared in the config schema, documented in `ramp
+    config`, and passed to nothing -- so the detector always used its own default and
+    the knob did nothing. This is the test whose absence let that sit."""
+
+    async def test_the_configured_window_reaches_the_detector(self, harness) -> None:  # type: ignore[no-untyped-def]
+        _store, build, _workspace = harness
+
+        loop = build(ScriptedProvider(text_turn("hi")), doom_window=3)
+
+        assert loop.doom_window == 3
+
+    async def test_a_narrow_window_forgets_sooner(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Three identical calls spread across a wider span than the window must not
+        register as a repeat -- that is what the window is for."""
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        spread = DoomLoopDetector(threshold=3, window=3)
+        for name in ("read_file", "list_dir", "read_file", "list_dir", "read_file"):
+            verdict = spread.record(name, {"path": "a.txt"})
+
+        assert not verdict.is_stuck, "a window of 3 cannot hold 3 of these"
+
+        wide = DoomLoopDetector(threshold=3, window=8)
+        for name in ("read_file", "list_dir", "read_file", "list_dir", "read_file"):
+            verdict = wide.record(name, {"path": "a.txt"})
+
+        assert verdict.is_stuck

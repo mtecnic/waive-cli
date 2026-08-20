@@ -71,6 +71,11 @@ class ContextBuilder:
     include_planning: bool = True
     plan_mode: bool = False
     model_ref: str | None = None
+    # What the model ref actually resolved to, and where. Set by the agent loop just
+    # before the first build -- it resolves the model on the line above, and the answer
+    # is fixed for the session, so it belongs in the frozen prompt rather than in a note.
+    served_model: str | None = None
+    served_endpoint: str | None = None
     # A delegated worker gets a different prompt entirely, not the main one with
     # sections switched off -- see prompt.build_subagent_prompt.
     subagent: bool = False
@@ -119,7 +124,9 @@ class ContextBuilder:
                 )
             )
         )
-        parts.environment = _environment_block(self.workdir)
+        parts.environment = _environment_block(
+            self.workdir, self.served_model, self.served_endpoint
+        )
 
         snapshot = await workspace.snapshot(self.workdir)
         parts.workspace_snapshot = snapshot.render()
@@ -155,21 +162,32 @@ class ContextBuilder:
         self._parts = None
 
 
-def _environment_block(workdir: Path) -> str:
+def _environment_block(
+    workdir: Path, model: str | None = None, endpoint: str | None = None
+) -> str:
     """Static facts about where the agent is running.
 
     Deliberately excludes anything time-varying (no timestamp): including one would
     change the prompt on every conversation and, worse, invites the model to reason
     about elapsed time it cannot actually observe.
+
+    The model and endpoint are here because they were nowhere. Asked "which vLLM are we
+    hitting?" the agent answered "no vLLM at all -- I run locally; there is no LLM
+    endpoint involved in this session", which is confident, wrong, and the sort of thing
+    that makes a user distrust everything else it says. Both are fixed for the session,
+    so they cost nothing in the frozen prompt.
     """
     import platform
     import sys
 
-    return "\n".join(
-        [
-            f"Platform: {platform.system()} {platform.release()}",
-            f"Python: {sys.version.split()[0]}",
-            "Shell: /bin/bash",
-            f"Workspace root: {workdir}",
-        ]
-    )
+    lines = [
+        f"Platform: {platform.system()} {platform.release()}",
+        f"Python: {sys.version.split()[0]}",
+        "Shell: /bin/bash",
+        f"Workspace root: {workdir}",
+    ]
+    if model:
+        lines.append(f"You are being served as: {model}")
+    if endpoint:
+        lines.append(f"Endpoint: {endpoint}")
+    return "\n".join(lines)

@@ -110,6 +110,10 @@ class ToolContext:
     max_result_chars: int = 32_000
     max_output_bytes: int = 1024 * 1024
     allow_outside_workspace: bool = False
+    # Directories ramp writes and then tells the model to read back: spilled tool output
+    # and screenshots. Widens `read_file` only -- writing, patching and listing stay
+    # inside the workspace.
+    read_roots: tuple[Path, ...] = ()
 
 
 class ToolBase(ABC, Generic[InputT]):
