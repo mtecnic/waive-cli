@@ -17,6 +17,7 @@ Constraints that keep it from becoming a liability:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -90,6 +91,10 @@ class SubagentOutcome:
 SubagentRunner = Callable[[DelegationTask], Awaitable[SubagentOutcome]]
 
 
+class _Abandoned(Exception):
+    """The parent turn was cancelled while this subagent was still running."""
+
+
 @dataclass
 class Delegator:
     """Runs subagents for the parent loop."""
@@ -102,14 +107,34 @@ class Delegator:
     def __post_init__(self) -> None:
         self._semaphore = asyncio.Semaphore(self.max_concurrent)
 
-    async def delegate(self, task: DelegationTask) -> DelegationResult:
+    async def delegate(
+        self, task: DelegationTask, cancel: asyncio.Event | None = None
+    ) -> DelegationResult:
+        """Run one subagent, giving up promptly if the parent turn is cancelled.
+
+        `cancel` is the parent's turn token, and racing it matters more than it looks.
+        The parent actor is parked in `await task` for the whole delegation, so a queued
+        `Cancel` command is never dequeued and `_cancel_turn` never runs -- ctrl-c during
+        a delegation used to do nothing at all until every subagent finished, or until
+        this timeout expired ten minutes later. Watching the token here is what makes the
+        app answer.
+        """
         assert self._semaphore is not None
         loop = asyncio.get_running_loop()
         started = loop.time()
 
         async with self._semaphore:
             try:
-                outcome = await asyncio.wait_for(self.runner(task), timeout=self.timeout)
+                outcome = await self._race(task, cancel)
+            except _Abandoned:
+                return DelegationResult(
+                    goal=task.goal,
+                    ok=False,
+                    write=task.write,
+                    error="cancelled"
+                    + (" and its work was discarded" if task.write else ""),
+                    seconds=loop.time() - started,
+                )
             except TimeoutError:
                 return DelegationResult(
                     goal=task.goal,
@@ -143,9 +168,41 @@ class Delegator:
             seconds=loop.time() - started,
         )
 
-    async def delegate_all(self, tasks: list[DelegationTask]) -> list[DelegationResult]:
+    async def _race(
+        self, task: DelegationTask, cancel: asyncio.Event | None
+    ) -> SubagentOutcome:
+        """The subagent against the parent's cancel token, whichever lands first."""
+        work: asyncio.Task[SubagentOutcome] = asyncio.ensure_future(
+            asyncio.wait_for(self.runner(task), timeout=self.timeout)
+        )
+        if cancel is None:
+            return await work
+
+        watch: asyncio.Task[bool] = asyncio.ensure_future(cancel.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {work, watch}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            watch.cancel()
+
+        if work in done:
+            return await work
+
+        # The token fired first. Cancel the subagent and let its own `finally` remove the
+        # worktree -- that path exists and is tested, it was simply never reached.
+        work.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await work
+        raise _Abandoned
+
+    async def delegate_all(
+        self, tasks: list[DelegationTask], cancel: asyncio.Event | None = None
+    ) -> list[DelegationResult]:
         """Run several subagents concurrently, preserving input order."""
-        return list(await asyncio.gather(*(self.delegate(t) for t in tasks)))
+        return list(
+            await asyncio.gather(*(self.delegate(t, cancel) for t in tasks))
+        )
 
 
 def render(results: list[DelegationResult]) -> str:

@@ -9,7 +9,9 @@ from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
-MAX_TASKS = 4
+# Matched to `agent.max_subagents`. At 4 against a concurrency of 3, the fourth
+# queued behind the others and read as a stall.
+MAX_TASKS = 3
 
 
 class DelegateInput(BaseModel):
@@ -82,7 +84,8 @@ class DelegateTool(ToolBase[DelegateInput]):
             )
 
         results = await delegator.delegate_all(
-            [DelegationTask(goal=g, context=args.context, write=args.write) for g in goals]
+            [DelegationTask(goal=g, context=args.context, write=args.write) for g in goals],
+            cancel=context.cancel,
         )
         failed = [r for r in results if not r.ok]
         changed = sorted({path for r in results for path in r.files_changed})

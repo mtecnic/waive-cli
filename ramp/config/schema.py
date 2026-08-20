@@ -49,7 +49,15 @@ class ModelConfig(BaseModel):
     default: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
     # Smaller/faster model used for compaction summaries; None -> use default.
+    # Superseded by `mechanical`, and still read when that is unset.
     compaction_model: str | None = None
+    # Where investigation runs. On a single-GPU box, subagents queue behind the agent you
+    # are talking to; pointing them at a second endpoint gives real parallelism instead.
+    # Measured on this hardware: aggregate throughput roughly triples from one concurrent
+    # request to three and then flattens, while per-request latency doubles by eight.
+    subagent: str | None = None
+    # Compaction summaries, prompt suggestions -- throwaway text, not reasoning.
+    mechanical: str | None = None
     # How often the model is allowed to think: off | low | hybrid | high.
     #
     # Grades *frequency*, not depth, because depth is not available here: measured
@@ -91,7 +99,15 @@ class AgentConfig(BaseModel):
     # Subagents are bounded harder than the parent, but exploring a large codebase
     # legitimately takes steps -- too tight and every subagent ends on its cap.
     subagent_max_iterations: int = 30
+    # Subagents investigating at once. 3 is not arbitrary: measured on a single-GPU
+    # vLLM box, aggregate throughput roughly triples from one concurrent request to
+    # three and then flattens, while per-request latency doubles by eight. Past the knee
+    # you buy throughput by making every individual request slower, which is the wrong
+    # trade while someone is waiting.
     max_subagents: int = 3
+    # How long one subagent may run before it is abandoned. Was hardcoded at 600s and
+    # never passed, which meant a wedged subagent held the parent for ten minutes.
+    delegate_timeout: float = 300.0
     checkpoint_enabled: bool = True
 
 

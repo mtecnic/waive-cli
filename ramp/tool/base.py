@@ -114,6 +114,10 @@ class ToolContext:
     # and screenshots. Widens `read_file` only -- writing, patching and listing stay
     # inside the workspace.
     read_roots: tuple[Path, ...] = ()
+    # The running turn's cancel token, set by the loop each turn. Tools that block for a
+    # long time watch it so ctrl-c does not have to wait them out. Always the actor's
+    # token -- never an Event constructed at a call site.
+    cancel: Any = None
 
 
 class ToolBase(ABC, Generic[InputT]):
