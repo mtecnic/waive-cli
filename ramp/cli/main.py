@@ -23,7 +23,7 @@ from ramp.cli.runtime import Runtime
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
 from ramp.provider.discovery import AutoDiscovery, normalise_address
-from ramp.util.log import configure_logging
+from ramp.util.log import configure_logging, install_crash_logging
 
 app = typer.Typer(
     name="ramp",
@@ -86,6 +86,11 @@ async def _graceful(coro):  # type: ignore[no-untyped-def]
 
 
 def _run(coro):  # type: ignore[no-untyped-def]
+    # Every async command funnels through here, so this is the one place a crash hook
+    # covers the whole binary. It is not installed from `configure_logging` because
+    # `Runtime.create` calls that too, and patching `sys.excepthook` and the event-loop
+    # policy underneath pytest is not worth the surprise.
+    install_crash_logging()
     try:
         return asyncio.run(_graceful(coro))
     except (KeyboardInterrupt, _Interrupted):

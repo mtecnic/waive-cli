@@ -3,13 +3,24 @@
 Logs go to a file, never to stdout/stderr: the TUI owns the terminal, and a stray
 log line corrupts the display. ``ramp --debug`` raises the level; the file location
 is fixed so it can be tailed from another pane.
+
+**Crashes go to the file too.** They did not, and it cost two debugging sessions: ramp
+died mid-turn, the log simply stopped with no error in it, and the only copy of the
+traceback was on a terminal that had already been cleared. A TUI is the worst place to
+read a crash and the first place it lands, so both the interpreter hook and asyncio's
+handler are wired to the log as well.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import logging.handlers
+import sys
+import threading
 from pathlib import Path
+from types import TracebackType
+from typing import Any
 
 _CONFIGURED = False
 
@@ -68,3 +79,75 @@ def reset_logging_for_tests() -> None:
         root.removeHandler(handler)
         handler.close()
     _CONFIGURED = False
+
+
+def install_crash_logging() -> None:
+    """Make sure an unhandled exception reaches the log, wherever it is raised.
+
+    Three doors, because a crash can come through any of them and only the first is
+    obvious:
+
+    - `sys.excepthook` -- the main thread.
+    - `threading.excepthook` -- worker threads, which Textual uses.
+    - the asyncio exception handler -- a task that died with nobody awaiting it, which
+      is how a TUI usually goes: the exception never reaches the main thread at all.
+
+    Each still does what it did before as well, so a traceback the user could already
+    see is not swallowed by being logged.
+    """
+    log = logging.getLogger("ramp.crash")
+
+    previous_hook = sys.excepthook
+
+    def on_exception(
+        kind: type[BaseException], value: BaseException, tb: TracebackType | None
+    ) -> None:
+        if not issubclass(kind, KeyboardInterrupt):
+            log.critical("unhandled exception", exc_info=(kind, value, tb))
+        previous_hook(kind, value, tb)
+
+    sys.excepthook = on_exception
+
+    previous_thread_hook = threading.excepthook
+
+    def on_thread_exception(args: threading.ExceptHookArgs) -> None:
+        # `exc_value` is optional in the type stub, so narrow before logging.
+        if args.exc_value is not None and not issubclass(args.exc_type, SystemExit):
+            log.critical(
+                "unhandled exception in thread %s",
+                args.thread.name if args.thread else "?",
+                exc_info=args.exc_value,
+            )
+        previous_thread_hook(args)
+
+    threading.excepthook = on_thread_exception
+
+    def on_loop_exception(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        exc = context.get("exception")
+        log.critical(
+            "unhandled exception in the event loop: %s",
+            context.get("message", ""),
+            exc_info=exc if exc is not None else False,
+        )
+        loop.default_exception_handler(context)
+
+    _install_loop_handler(on_loop_exception)
+
+
+def _install_loop_handler(handler: Any) -> None:
+    """Attach to the running loop if there is one, else to the next one created."""
+    try:
+        asyncio.get_running_loop().set_exception_handler(handler)
+        return
+    except RuntimeError:
+        pass
+
+    policy = asyncio.get_event_loop_policy()
+    original = policy.new_event_loop
+
+    def new_event_loop() -> asyncio.AbstractEventLoop:
+        loop = original()
+        loop.set_exception_handler(handler)
+        return loop
+
+    policy.new_event_loop = new_event_loop  # type: ignore[method-assign]
