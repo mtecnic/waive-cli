@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from ramp.session.budget import Budget
 from ramp.session.context import TokenUsage
 from ramp.session.message import Message, Role
 from ramp.util.log import get_logger
@@ -139,7 +140,9 @@ class CompactionEngine:
 
     # --- decision ------------------------------------------------------------------
 
-    def should_compact(self, usage: TokenUsage, messages: list[Message]) -> bool:
+    def should_compact(self, usage: TokenUsage | Budget, messages: list[Message]) -> bool:
+        """``Budget`` and ``TokenUsage`` both answer `over`; the loop now passes the
+        former, which counts the tool schemas the latter never did."""
         if len([m for m in messages if not m.hidden]) < MIN_MESSAGES_TO_COMPACT:
             return False
         return usage.over(self.threshold)
