@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ramp.agent import worktree
 from ramp.agent.checkpoint import GitCheckpointer
-from ramp.agent.compaction import CompactionEngine, build_summarizer
+from ramp.agent.compaction import CompactionCall, CompactionEngine, build_summarizer
 from ramp.agent.delegation import (
     DelegationTask,
     Delegator,
@@ -687,9 +687,17 @@ class Runtime:
         compaction silently degraded to truncation on every single call.
         """
         model_ref = self._role_model("mechanical")
+        # The engine does not exist yet when `complete` is defined, and `complete` is the
+        # only place that knows what was actually asked. One-element list rather than a
+        # nonlocal so the closure reads the engine after construction.
+        holder: list[CompactionEngine] = []
 
         async def complete(messages: list[dict[str, str]]) -> str:
             resolved = await self.providers.resolve(model_ref, role="mechanical")
+            if holder:
+                holder[0].last_call = CompactionCall(
+                    model=resolved.ref, max_tokens=COMPACTION_TOKENS, thinking=False
+                )
             # The transcript being summarised can be larger than the summariser's own
             # window -- and it routinely is, because `mechanical` is deliberately a
             # cheaper, smaller model than `main`. A real session hit 61,537 prompt
@@ -715,10 +723,12 @@ class Runtime:
             )
             return completion.text
 
-        return CompactionEngine(
+        engine = CompactionEngine(
             summarizer=build_summarizer(complete),
             threshold=self.config.agent.compaction_threshold,
         )
+        holder.append(engine)
+        return engine
 
     async def start_session(
         self, session_id: str | None = None, model_ref: str | None = None
