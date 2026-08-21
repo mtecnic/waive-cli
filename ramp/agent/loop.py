@@ -113,6 +113,10 @@ class AgentLoop:
     checkpointer: GitCheckpointer | None = None
     escalator: Escalator = field(default_factory=Escalator)
     model_ref: str | None = None
+    #: Which role's fallback chain this loop fails over along. A subagent whose endpoint
+    #: dies should land on a box other than the orchestrator's, and that is decided here
+    #: -- `chain_for` reads the role back off the resolution.
+    role: str = "main"
     max_iterations: int = 50
     max_extensions: int = 2
     auto_extend: bool = True
@@ -182,7 +186,7 @@ class AgentLoop:
         cancel: asyncio.Event,
     ) -> None:
         session_id = actor.session_id
-        resolved = await self.providers.resolve(self.model_ref)
+        resolved = await self.providers.resolve(self.model_ref, role=self.role)
         # Before the build, which freezes on its first call. What the ref resolved to is
         # only known here, and it is the same for every later turn of the session.
         self.context_builder.served_model = resolved.ref

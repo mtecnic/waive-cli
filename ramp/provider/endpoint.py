@@ -134,7 +134,7 @@ class Endpoint:
             raise classify_exception(exc, self.name) from exc
 
         if response.status_code == 200:
-            models = _parse_openai_models(response.json())
+            models = _parse_openai_models(_json_or_empty(response))
             if models:
                 return models
 
@@ -144,7 +144,7 @@ class Endpoint:
             legacy = None
 
         if legacy is not None and legacy.status_code == 200:
-            models = _parse_ollama_tags(legacy.json())
+            models = _parse_ollama_tags(_json_or_empty(legacy))
             if models:
                 return models
 
@@ -340,6 +340,23 @@ def _first_int(payload: dict[str, Any], *keys: str) -> int | None:
         if isinstance(value, int) and value > 0:
             return value
     return None
+
+
+def _json_or_empty(response: httpx.Response) -> dict[str, Any]:
+    """Parse a model-list body, treating an unparseable one as an empty list.
+
+    A 200 is not a promise of JSON. Scanning a real network turned up a host answering
+    200 with HTML at `/v1/models`, and `response.json()` raises `JSONDecodeError` --
+    which is a `ValueError`, so it passed straight through every `httpx.HTTPError` and
+    `LLMError` handler between here and the top of the scan, and took the whole thing
+    down. An unreadable body means the same thing as no models: this is not a server we
+    can use.
+    """
+    try:
+        payload = response.json()
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def parse_models_payload(raw: str | dict[str, Any]) -> list[ModelInfo]:

@@ -97,14 +97,19 @@ class TestPrecedence:
 
 class TestEnvLayer:
     @pytest.mark.parametrize(
-        ("var", "raw", "attr", "expected"),
+        ("var", "raw", "path", "expected"),
         [
-            ("RAMP_DISCOVERY__AUTO_SCAN", "true", "auto_scan", True),
-            ("RAMP_DISCOVERY__AUTO_SCAN", "false", "auto_scan", False),
-            ("RAMP_DISCOVERY__AUTO_SCAN", "yes", "auto_scan", True),
-            ("RAMP_DISCOVERY__TTL_SECONDS", "42", "ttl_seconds", 42),
-            ("RAMP_DISCOVERY__PROBE_TIMEOUT", "1.5", "probe_timeout", 1.5),
-            ("RAMP_DISCOVERY__SCAN_PORTS", "[8000, 8001]", "scan_ports", [8000, 8001]),
+            ("RAMP_ARCHIVE__ENABLED", "true", "archive.enabled", True),
+            ("RAMP_ARCHIVE__ENABLED", "false", "archive.enabled", False),
+            ("RAMP_ARCHIVE__ENABLED", "yes", "archive.enabled", True),
+            ("RAMP_DISCOVERY__TTL_SECONDS", "42", "discovery.ttl_seconds", 42),
+            ("RAMP_DISCOVERY__PROBE_TIMEOUT", "1.5", "discovery.probe_timeout", 1.5),
+            (
+                "RAMP_DISCOVERY__SCAN_PORTS",
+                "[8000, 8001]",
+                "discovery.scan_ports",
+                [8000, 8001],
+            ),
         ],
     )
     def test_scalar_coercion(
@@ -113,12 +118,14 @@ class TestEnvLayer:
         monkeypatch: pytest.MonkeyPatch,
         var: str,
         raw: str,
-        attr: str,
+        path: str,
         expected: object,
     ) -> None:
         monkeypatch.setenv(var, raw)
-        cfg = load_config(workdir=workspace)
-        assert getattr(cfg.discovery, attr) == expected
+        cfg: object = load_config(workdir=workspace)
+        for part in path.split("."):
+            cfg = getattr(cfg, part)
+        assert cfg == expected
 
     def test_string_value_stays_a_string(
         self, workspace: Path, monkeypatch: pytest.MonkeyPatch

@@ -51,7 +51,7 @@ class TestCompactionCanActuallySummarise:
                 context_window_measured=False,
             )
 
-            async def one_endpoint(_ref=None):  # type: ignore[no-untyped-def]
+            async def one_endpoint(_ref=None, *, role="main"):  # type: ignore[no-untyped-def]
                 return resolved
 
             runtime.providers.resolve = one_endpoint  # type: ignore[method-assign]

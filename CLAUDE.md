@@ -39,7 +39,8 @@ Measured, not assumed — the build depends on these:
 | | |
 |---|---|
 | Primary endpoint | `192.168.86.24:8000` — Qwen3.8-27B-NVFP4, **262144 context** |
-| Secondary | `192.168.86.30:8000` — qwen3.6-27b / thinkingcap, 65536 |
+| Secondary | `192.168.86.30:8000` — Qwen3.8-27B-NVFP4, 65536 (*not* qwen3.6) |
+| Third | `192.168.86.39:8000` — Qwen3.8-27B-AWQ-INT4, 163840 |
 | Server | vLLM 0.27.1 |
 | Reasoning field | **`delta.reasoning`**, *not* `reasoning_content` |
 | Exact token counts | `POST /tokenize` → `{count, max_model_len}` |
@@ -61,6 +62,13 @@ Two traps: a parser reading only `delta.content` sees **nothing** during reasoni
 ## Architecture — what spans modules
 
 **Everything is OpenAI-compatible**, so Protocol and Framing are fixed and "adding a provider" is a URL plus an optional key. Local endpoints and hosted APIs use one code path.
+
+**Routing is per role, not per process.** `model.roles` maps `main` / `subagent` /
+`mechanical` each to an ordered list of refs — first is the primary, the rest are *that
+role's* fallbacks. `ModelConfig.role_chain` derives the same shape from the old
+`default`/`subagent`/`mechanical`/`fallback_chain` keys when `roles:` is absent, so an
+existing config routes exactly as it did. `ResolvedModel.role` carries the choice into
+`chain_for`; no call site grew an argument.
 
 **Sessions are actors.** Each is an asyncio task owning its state, receiving `SessionCommand` on one queue and publishing typed `SessionEvent`s on another. There are no locks anywhere — if you reach for a mutex around session state, the actor boundary has been violated. The TUI and the headless renderer consume the *same* event stream.
 
@@ -94,6 +102,55 @@ a clean refusal, never a merge. Depth stays 1.
 `role="button", name="Sign in"`, which is `get_by_role` verbatim. The snapshot *is* the
 address book. Opaque refs would go stale on every re-render; playwright 1.62 has no
 snapshot-with-refs in the Python bindings anyway, and `page.accessibility` is **removed**.
+
+## Discovery
+
+`ramp scan` is staged, and the staging is the point: probing every port on every address
+over HTTP is thousands of two-second requests answering a question a TCP handshake
+already answered for free. Measured across this /24 — 26 neighbours, 13 ports:
+
+```
+seeds   kernel neighbour table + cache + configured providers   (--deep sweeps the range)
+tcp     260 connect probes                                      0.37s
+http    12 /v1/models probes on the survivors only              0.20s
+bench   one 16-token completion per model, thinking off         ~1s each
+```
+
+- **The neighbour table is the pre-scan.** Every entry answered an ARP request, so unlike
+  a swept range there is no question of whether anything is there. `ramp/provider/hosts.py`
+  reads `ip -j`, so the **prefix length is read, not assumed** — the reference
+  implementation truncates at three octets, which finds a quarter of a /22. Docker bridges
+  are marked virtual and skipped; sweeping one finds docker. A prefix wider than /22
+  refuses without `--force`.
+- **Ranking is lexicographic and prints its reasons** (`provider/assign.py`). `main` takes
+  the largest window; `subagent` prefers an endpoint **main is not on**, because the
+  measured throughput knee belongs to one server and a subagent sharing the orchestrator's
+  box is a queue, not parallelism; `mechanical` takes what is left. Floors are preferences
+  — one endpoint gets all three roles and a note saying so.
+- **Every role's backup list covers every reachable model.** Narrowing the pool to pick a
+  primary must not narrow what the role may fall back to; the first version shipped
+  `mechanical` with a chain of one.
+- **A fallback ref is resolved against what its endpoint serves.** Config refs carry the
+  short name (`lan/unsloth--Qwen3.8-27B-NVFP4`); vLLM serves `/app/models/<short>` and
+  404s otherwise. Only the primary went through `find_model`, so failover asked the second
+  box for a model it was running. `_warm_chain` discovers chain members *before* the
+  failure, not during it.
+- **Endpoint health belongs to the registry, not the chain.** `chain_for` builds a fresh
+  `FallbackChain` per request, so a per-chain health map was discarded before the endpoint
+  it had just marked down could be skipped — cooldown, backoff and failure counts all
+  reset every request. Live proof: with a dead primary the first request costs 5.1s and
+  the second 0.1s. Before, every request paid the 5.1s.
+- **Two false positives are load-bearing to avoid.** `{"data": []}` is truthy, so a
+  server that lists no models is recorded unhealthy rather than shown in a picker with
+  nothing under it. And a 200 is not a promise of JSON — a real host on this network
+  answers `/v1/models` with HTML, and `response.json()` raises `JSONDecodeError`, a
+  `ValueError`, which passes through every `httpx.HTTPError` and `LLMError` handler and
+  killed the whole scan.
+- **A 401 is a server, not a miss.** Requiring a 200 turns a vLLM started with `--api-key`
+  into "nothing there".
+- `ramp/config/write.py` gained `set_block` and `merge_list` for the role tree and the
+  provider list. Same contract as `set_scalar`: everything outside the written region
+  survives byte-for-byte, comments included.
 
 ## Delegation
 
@@ -189,6 +246,12 @@ its first line.
 - `PromptInput` is a `TextArea`: multi-line, history on up/down, tab-completes slash
   commands. Its prompt history is `prompt_history` — `TextArea.history` is already the
   editor's own undo stack.
+- **`ModelPicker` is an `OptionList`, not a `ChoiceDialog`.** That one lays its answers in
+  a `Horizontal` row which does not wrap, so it is sized for about four short labels; a
+  model list is unbounded. When reading a screenshot back, **unescape the SVG** — Textual
+  writes every space inside a text row as `&#160;`, so a raw substring search matches
+  single words and silently fails on every phrase, which reads exactly like the widget
+  never rendered.
 - `ENABLE_COMMAND_PALETTE = False`; Textual binds ctrl+p to its palette, which
   collided with plan mode and duplicated the footer entry.
 - `tui/modes.py` is the one dial. Permission mode and plan mode are two switches

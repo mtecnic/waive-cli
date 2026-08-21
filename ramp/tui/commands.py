@@ -109,6 +109,69 @@ async def _model(app: RampApp, rest: str) -> None:
     app.refresh_status()
 
 
+async def _models(app: RampApp, rest: str) -> None:
+    """Walk the roles, letting the user pick a model for each, and persist the result.
+
+    Writes the file *and* mutates the loaded config, following `/archive`: a setting that
+    needs a restart to take effect is one people assume did not work.
+    """
+    from ramp.config.loader import global_config_path
+    from ramp.config.write import ConfigWriteError, set_block
+    from ramp.provider.assign import ROLES
+
+    del rest
+    results = await app.runtime.providers.discover_all()
+    refs = tuple(
+        f"{name}/{info.short_name}"
+        for name, result in results.items()
+        if result.healthy
+        for info in result.models
+    )
+    if not refs:
+        await app.write("[$ramp-warning]no reachable models.[/] Run `ramp scan --auto`.")
+        return
+
+    config = app.runtime.config
+    chosen: dict[str, list[str]] = {}
+    for role in ROLES:
+        chain = config.model.role_chain(role)
+        current = chain[0] if chain else ""
+        picked = await app._pick_model(
+            role,
+            refs,
+            current=current,
+            detail=_ROLE_DETAIL[role],
+        )
+        if not picked:
+            await app.write("[$ramp-faint]cancelled[/]")
+            return
+        # The rest of the chain is every other model, so a role always has somewhere to
+        # fail over to. Order follows the picker's, which follows discovery's.
+        chosen[role] = [picked, *(r for r in refs if r != picked)]
+
+    try:
+        set_block(global_config_path(), "model", "roles", chosen)
+    except ConfigWriteError as exc:
+        await app.write(f"[$ramp-error]could not write config:[/] {exc}")
+        return
+
+    config.model.roles = chosen
+    await app.write_block(
+        ["[$ramp-success]roles saved[/]"]
+        + [f"  {role:11} {chain[0]}" for role, chain in chosen.items()]
+    )
+    app.refresh_status()
+
+
+#: What each role is short of, shown under the question. The ranking in
+#: `provider/assign.py` uses the same reasoning; this is the human-facing half.
+_ROLE_DETAIL = {
+    "main": "the conversation -- wants the largest context window",
+    "subagent": "delegated work -- runs in parallel, so wants its own endpoint",
+    "mechanical": "compaction and suggestions -- short, bounded, wants speed",
+}
+
+
 async def _plan(app: RampApp, rest: str) -> None:
     wanted = rest.lower() not in ("off", "false", "no")
     app.runtime.plan_mode = wanted
@@ -668,6 +731,7 @@ COMMANDS = Registry()
 for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
     Command("model", "List models, or switch", _model, usage="/model [ref]"),
+    Command("models", "Assign a model to each role", _models, usage="/models"),
     Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off]"),
     Command(
         "mode",

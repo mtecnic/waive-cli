@@ -1,0 +1,272 @@
+"""Turning "here is what is on the network" into "here is what runs each role".
+
+A scan produces a list of endpoints and models. What an operator actually needs is an
+answer to three questions -- what runs the conversation, what runs subagents, what runs
+compaction -- and a fallback for each, so no role dies while a live endpoint sits idle.
+
+Doing that by hand is how config goes stale. The live config has named
+``lan2/qwen3.6-27b`` in its fallback chain for long enough that lan2 stopped serving that
+model, and nothing noticed, because a fallback is only exercised at the moment the
+primary is already broken.
+
+**Ranking is lexicographic, not a weighted score.** Every choice here is printed back to
+the operator with the reason it was made, and "0.71 beat 0.68" is not a reason anyone can
+argue with. A rule you can disagree with is worth more than a formula you cannot.
+
+The three roles differ in what they are short of:
+
+``main``
+    Runs long, accumulates the whole conversation, and compacts when it cannot. The
+    context window is the binding constraint; speed breaks ties.
+
+``subagent``
+    Runs *concurrently with the orchestrator*, several at a time. Measured on this
+    hardware, aggregate throughput roughly triples from one concurrent request to three
+    and then flattens while per-request latency doubles by eight -- and that knee belongs
+    to one server. So the endpoint mattering more than the model: a subagent on the box
+    the orchestrator is using is not parallelism, it is a queue.
+
+``mechanical``
+    Compaction summaries and prompt suggestions. Short, bounded, thinking off. Wants
+    speed and wants to be out of everybody else's way.
+
+Floors are preferences, never disqualifications. A single-endpoint network gets all three
+roles on the one endpoint and a note saying so, because refusing to assign a role is
+worse than assigning it to the only thing there is.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+from ramp.provider.cache import DiscoveryResult
+
+#: Below this a model cannot hold ramp's system prompt plus one real turn, so it is not a
+#: candidate for anything unless it is all there is.
+MIN_USABLE_CONTEXT = 16384
+
+#: A subagent investigates: it reads files, runs a build, reads the failure. Under this it
+#: spends its life compacting instead of working.
+SUBAGENT_CONTEXT_FLOOR = 65536
+
+ROLES = ("main", "subagent", "mechanical")
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """One model on one endpoint, with everything ranking needs to know about it."""
+
+    provider: str
+    model_id: str
+    address: str
+    context_window: int = 0
+    tokens_per_sec: float | None = None
+    server: str | None = None
+    #: What to write in config for this model. vLLM reports ids like
+    #: ``/app/models/unsloth--Qwen3.8-27B-NVFP4``, so the obvious ``provider/id`` gives
+    #: ``lan//app/models/...`` -- which resolves, since `resolve_model_ref` splits on the
+    #: first slash only, but is not what anyone would type or wants to read. The short
+    #: name is used whenever it is unambiguous on that endpoint; `find_model` already
+    #: matches on it.
+    label: str = ""
+
+    @property
+    def ref(self) -> str:
+        return f"{self.provider}/{self.label or self.model_id}"
+
+    @property
+    def short(self) -> str:
+        return self.model_id.rsplit("/", 1)[-1]
+
+    @property
+    def speed(self) -> float:
+        """Unbenchmarked models sort last rather than first."""
+        return self.tokens_per_sec if self.tokens_per_sec is not None else -1.0
+
+
+@dataclass(frozen=True, slots=True)
+class RoleChain:
+    """A role's primary and its ordered fallbacks, with why the primary won."""
+
+    role: str
+    refs: list[str] = field(default_factory=list)
+    reason: str = ""
+
+    @property
+    def primary(self) -> str | None:
+        return self.refs[0] if self.refs else None
+
+
+def name_for(address: str, configured: dict[str, str] | None = None) -> str:
+    """A short provider name for an address, preferring one the operator already chose.
+
+    Renaming an endpoint the config already names would invalidate every ref pointing at
+    it, so a configured name always wins. Generated names are ``lan<last octet>`` for
+    private addresses, which stays stable as long as the DHCP lease does and reads as a
+    machine rather than a URL.
+    """
+    for name, url in (configured or {}).items():
+        if _same_address(url, address):
+            return name
+
+    host = urlparse(address).hostname or address
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return "local"
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        # A hostname: its first label is a better name than anything we could invent.
+        return host.split(".")[0].replace("-", "") or "endpoint"
+    if isinstance(parsed, ipaddress.IPv4Address):
+        return f"lan{str(parsed).rsplit('.', 1)[-1]}"
+    return "endpoint"
+
+
+def _same_address(left: str, right: str) -> bool:
+    a, b = urlparse(left), urlparse(right)
+    return (a.hostname, a.port or 80) == (b.hostname, b.port or 80)
+
+
+def candidates(
+    results: Sequence[DiscoveryResult], configured: dict[str, str] | None = None
+) -> list[Candidate]:
+    """Flatten a scan into rankable candidates, healthy endpoints only."""
+    found: list[Candidate] = []
+    for result in results:
+        if not result.healthy:
+            continue
+        provider = name_for(result.address, configured)
+        shorts = [m.short_name for m in result.models]
+        for model in result.models:
+            unique = shorts.count(model.short_name) == 1
+            found.append(
+                Candidate(
+                    provider=provider,
+                    model_id=model.id,
+                    address=result.address,
+                    context_window=model.context_window or 0,
+                    tokens_per_sec=result.tokens_per_sec.get(model.id),
+                    server=result.server,
+                    label=model.short_name if unique else model.id,
+                )
+            )
+    return found
+
+
+def _usable(pool: list[Candidate]) -> list[Candidate]:
+    """Drop models too small to run anything, unless that would leave nothing."""
+    big_enough = [c for c in pool if c.context_window >= MIN_USABLE_CONTEXT]
+    return big_enough or pool
+
+
+def _prefer(pool: list[Candidate], addresses: set[str]) -> list[Candidate]:
+    """Candidates not on ``addresses``, or the whole pool if that empties it."""
+    elsewhere = [c for c in pool if c.address not in addresses]
+    return elsewhere or pool
+
+
+def _fmt(number: int) -> str:
+    return f"{number:,}"
+
+
+def _speed_note(candidate: Candidate) -> str:
+    return (
+        f"{candidate.tokens_per_sec:.0f} tok/s"
+        if candidate.tokens_per_sec is not None
+        else "not benchmarked"
+    )
+
+
+def suggest(
+    results: Sequence[DiscoveryResult], configured: dict[str, str] | None = None
+) -> dict[str, RoleChain]:
+    """Propose a full role tree -- a primary and ordered backups for every role.
+
+    Pure: the same scan always produces the same tree, which is what makes it testable
+    without a network and reviewable by someone who disagrees with it.
+    """
+    pool = _usable(candidates(results, configured))
+    if not pool:
+        return {role: RoleChain(role, [], "nothing reachable") for role in ROLES}
+
+    # Each role ranks *everything* reachable, so its backup list is complete. The
+    # narrowed pools below only decide which candidate wins; they never decide what a
+    # role is allowed to fall back to. Getting that wrong leaves a role with a single
+    # entry and no failover at all, which is the situation this module exists to end.
+    by_main = sorted(pool, key=lambda c: (c.context_window, c.speed), reverse=True)
+    by_sub = sorted(pool, key=lambda c: (c.speed, c.context_window), reverse=True)
+    # Speed first; on a tie the *smaller* window wins, leaving the big box for main.
+    by_mech = sorted(pool, key=lambda c: (c.speed, -c.context_window), reverse=True)
+
+    # --- main: the window is what runs out first --------------------------------------
+    main = by_main[0]
+    reason = f"largest context window ({_fmt(main.context_window)}) at {_speed_note(main)}"
+    if len(pool) > 1 and main.speed >= max(c.speed for c in pool):
+        reason += " -- also the fastest"
+
+    # --- subagent: off the orchestrator's box, then fastest ---------------------------
+    sub_pool = [c for c in by_sub if c.context_window >= SUBAGENT_CONTEXT_FLOOR] or by_sub
+    subagent = _prefer(sub_pool, {main.address})[0]
+    if subagent.address != main.address:
+        sub_reason = (
+            f"fastest endpoint the orchestrator is not on ({_speed_note(subagent)}, "
+            f"{_fmt(subagent.context_window)} ctx) -- subagents run in parallel with it"
+        )
+    else:
+        sub_reason = (
+            f"{_speed_note(subagent)}; only one endpoint is reachable, so subagents "
+            "will queue behind the orchestrator"
+        )
+
+    # --- mechanical: fast, and out of the way -----------------------------------------
+    mechanical = _prefer(by_mech, {main.address, subagent.address})[0]
+    if mechanical.address not in {main.address, subagent.address}:
+        mech_reason = f"the endpoint no other role is using ({_speed_note(mechanical)})"
+    else:
+        mech_reason = f"fastest available ({_speed_note(mechanical)})"
+
+    return {
+        "main": _chain("main", main, by_main, reason),
+        "subagent": _chain("subagent", subagent, by_sub, sub_reason),
+        "mechanical": _chain("mechanical", mechanical, by_mech, mech_reason),
+    }
+
+
+def _chain(role: str, primary: Candidate, ranked: list[Candidate], reason: str) -> RoleChain:
+    """Primary first, then every other candidate in this role's own preference order."""
+    refs = [primary.ref]
+    for candidate in ranked:
+        if candidate.ref not in refs:
+            refs.append(candidate.ref)
+    return RoleChain(role, refs, reason)
+
+
+def stale_refs(
+    configured_refs: Sequence[str], results: Sequence[DiscoveryResult],
+    providers: dict[str, str],
+) -> list[str]:
+    """Refs naming a model their endpoint does not serve, as printable complaints.
+
+    This is the check that was missing. A fallback ref is only ever exercised once the
+    primary has already failed, so a wrong one converts a recoverable outage into a hard
+    stop, at the worst possible moment, having looked correct for months.
+    """
+    by_address = {r.address: r for r in results if r.healthy}
+    complaints: list[str] = []
+    for ref in configured_refs:
+        provider, _, model = ref.partition("/")
+        if not model:
+            continue
+        url = providers.get(provider)
+        result = next(
+            (r for a, r in by_address.items() if url and _same_address(a, url)), None
+        )
+        if result is None:
+            continue
+        if result.find_model(model) is None:
+            serves = ", ".join(m.short_name for m in result.models) or "nothing"
+            complaints.append(f"{ref} -- {provider} serves {serves}")
+    return complaints

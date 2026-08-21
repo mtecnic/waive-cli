@@ -29,8 +29,8 @@ class TestRoleResolution:
         config = Config(model=ModelConfig(default="lan/big"))
         resolve = Runtime._role_model.__get__(_Fake(config))
 
-        assert resolve(config.model.subagent) == "lan/big"
-        assert resolve(config.model.mechanical, config.model.compaction_model) == "lan/big"
+        assert resolve("subagent") == "lan/big"
+        assert resolve("mechanical") == "lan/big"
 
     def test_a_configured_role_wins(self) -> None:
         from ramp.cli.runtime import Runtime
@@ -38,7 +38,7 @@ class TestRoleResolution:
         config = Config(model=ModelConfig(default="lan/big", subagent="lan2/small"))
         resolve = Runtime._role_model.__get__(_Fake(config))
 
-        assert resolve(config.model.subagent) == "lan2/small"
+        assert resolve("subagent") == "lan2/small"
 
     def test_compaction_model_is_still_honoured(self) -> None:
         """A config key that silently stops being read is worse than one renamed loudly."""
@@ -47,7 +47,7 @@ class TestRoleResolution:
         config = Config(model=ModelConfig(default="lan/big", compaction_model="lan2/tiny"))
         resolve = Runtime._role_model.__get__(_Fake(config))
 
-        assert resolve(config.model.mechanical, config.model.compaction_model) == "lan2/tiny"
+        assert resolve("mechanical") == "lan2/tiny"
 
     def test_mechanical_supersedes_it(self) -> None:
         from ramp.cli.runtime import Runtime
@@ -59,7 +59,7 @@ class TestRoleResolution:
         )
         resolve = Runtime._role_model.__get__(_Fake(config))
 
-        assert resolve(config.model.mechanical, config.model.compaction_model) == "lan2/new"
+        assert resolve("mechanical") == "lan2/new"
 
 
 class TestTheFallbackChainAimsAtTheRightModel:
@@ -123,7 +123,7 @@ class _Fake:
         self.config = config
 
 
-def _resolved(registry: object, provider: str, model: str) -> object:
+def _resolved(registry: object, provider: str, model: str, role: str = "main") -> object:
     from ramp.provider.registry import ResolvedModel
 
     return ResolvedModel(
@@ -132,4 +132,198 @@ def _resolved(registry: object, provider: str, model: str) -> object:
         endpoint=registry._endpoints[provider],  # type: ignore[attr-defined]
         context_window=1000,
         context_window_measured=False,
+        role=role,
     )
+
+
+def _three_box_registry(tmp_path, roles):  # type: ignore[no-untyped-def]
+    """Three endpoints and an explicit role tree, matching the live network's shape."""
+    from ramp.provider.registry import ProviderRegistry
+
+    config = Config(
+        providers=[
+            ProviderConfig(name="lan", url="http://one.invalid"),
+            ProviderConfig(name="lan2", url="http://two.invalid"),
+            ProviderConfig(name="lan39", url="http://three.invalid"),
+        ],
+        model=ModelConfig(default="lan/big", roles=roles),
+    )
+    return ProviderRegistry(config, tmp_path)
+
+
+ROLE_TREE = {
+    "main": ["lan/big", "lan39/mid", "lan2/small"],
+    "subagent": ["lan39/mid", "lan2/small", "lan/big"],
+    "mechanical": ["lan2/small", "lan39/mid"],
+}
+
+
+class TestEachRoleFailsOverItsOwnWay:
+    """A single global `fallback_chain` could not say "subagents fail over somewhere
+    other than the orchestrator's box", which is the only arrangement that keeps
+    delegation parallel when an endpoint dies."""
+
+    def test_the_chain_follows_the_role(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+
+        main = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+        subagent = registry.chain_for(_resolved(registry, "lan39", "mid", "subagent"))
+
+        assert [e.name for e in main.endpoints] == ["lan", "lan39", "lan2"]
+        assert [e.name for e in subagent.endpoints] == ["lan39", "lan2", "lan"]
+
+    def test_each_endpoint_still_gets_its_own_model(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        chain = registry.chain_for(_resolved(registry, "lan2", "small", "mechanical"))
+
+        assert chain._models == {"lan2": "small", "lan39": "mid"}
+
+    def test_a_config_with_no_role_tree_routes_exactly_as_before(
+        self, tmp_path
+    ) -> None:  # type: ignore[no-untyped-def]
+        """The migration promise: an existing config keeps working untouched."""
+        from ramp.provider.registry import ProviderRegistry
+
+        config = Config(
+            providers=[
+                ProviderConfig(name="lan", url="http://one.invalid"),
+                ProviderConfig(name="lan2", url="http://two.invalid"),
+            ],
+            model=ModelConfig(default="lan/big", fallback_chain=["lan2/small"]),
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        chain = registry.chain_for(_resolved(registry, "lan", "big"))
+
+        assert [e.name for e in chain.endpoints] == ["lan", "lan2"]
+        assert chain._models == {"lan": "big", "lan2": "small"}
+
+    def test_an_explicitly_chosen_model_keeps_its_role_chain(
+        self, tmp_path
+    ) -> None:  # type: ignore[no-untyped-def]
+        """`/model lan2/small` switches the model, not the failover policy."""
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        chain = registry.chain_for(_resolved(registry, "lan2", "small", "subagent"))
+
+        assert [e.name for e in chain.endpoints] == ["lan2", "lan39", "lan"]
+
+
+class TestAFallbackIsAskedForAModelItServes:
+    """The primary has always gone through `find_model`; the fallbacks had not.
+
+    Config refs carry the short name because that is what a person types and what a scan
+    writes, but vLLM serves `/app/models/<short>` and 404s on anything else. So a
+    failover asked the second box for a model it was running, got a 404, and reported
+    "all endpoints failed". Found by pointing a role at an unroutable address and
+    watching the real failover land.
+    """
+
+    def _registry_with_discovery(self, tmp_path):  # type: ignore[no-untyped-def]
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.endpoint import ModelInfo
+
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        registry._discovered["lan2"] = DiscoveryResult(
+            address="http://two.invalid",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/small", context_window=65536)],
+        )
+        return registry
+
+    def test_the_short_name_is_expanded_to_the_served_id(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        registry = self._registry_with_discovery(tmp_path)
+        chain = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+
+        assert chain._models["lan2"] == "/app/models/small"
+
+    def test_an_undiscovered_endpoint_keeps_the_literal_ref(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Better to send what was configured than to invent an id."""
+        registry = self._registry_with_discovery(tmp_path)
+        chain = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+
+        assert chain._models["lan39"] == "mid"
+
+    def test_the_primary_is_untouched(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        registry = self._registry_with_discovery(tmp_path)
+        chain = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+
+        assert chain._models["lan"] == "big"
+
+
+class TestHealthOutlivesTheChain:
+    """`chain_for` builds a fresh FallbackChain for every request, so a per-chain health
+    map was discarded before the endpoint it had just marked down could ever be skipped.
+    The cooldown, the backoff multiplier and the failure counts all reset between one
+    request and the next, which made the whole mechanism decoration."""
+
+    def test_a_failure_recorded_on_one_chain_is_honoured_by_the_next(
+        self, tmp_path
+    ) -> None:  # type: ignore[no-untyped-def]
+        from ramp.error.types import LLMError, LLMErrorKind
+
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        first = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+        first.health_for("lan").record_failure(
+            LLMError(LLMErrorKind.PROVIDER_ERROR, "boom")
+        )
+
+        second = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+
+        assert second.health_for("lan").in_cooldown()
+        assert "lan" not in [e.name for e in second.available()]
+
+    def test_health_is_shared_across_roles_because_the_box_is(
+        self, tmp_path
+    ) -> None:  # type: ignore[no-untyped-def]
+        """An endpoint that is down is down for everyone; it is one machine."""
+        from ramp.error.types import LLMError, LLMErrorKind
+
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        main = registry.chain_for(_resolved(registry, "lan", "big", "main"))
+        main.health_for("lan39").record_failure(
+            LLMError(LLMErrorKind.PROVIDER_ERROR, "boom")
+        )
+
+        subagent = registry.chain_for(_resolved(registry, "lan39", "mid", "subagent"))
+
+        assert subagent.health_for("lan39").in_cooldown()
+
+    def test_the_backoff_actually_accumulates(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Two failures must back off further than one. Rebuilt per request, the
+        consecutive count never got past one and the multiplier never applied."""
+        from ramp.error.types import LLMError, LLMErrorKind
+
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        error = LLMError(LLMErrorKind.PROVIDER_ERROR, "boom")
+
+        registry.chain_for(_resolved(registry, "lan", "big")).health_for(
+            "lan"
+        ).record_failure(error)
+        registry.chain_for(_resolved(registry, "lan", "big")).health_for(
+            "lan"
+        ).record_failure(error)
+
+        assert registry._health["lan"].consecutive_failures == 2
+
+    def test_a_success_clears_it_for_everyone(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        from ramp.error.types import LLMError, LLMErrorKind
+
+        registry = _three_box_registry(tmp_path, ROLE_TREE)
+        first = registry.chain_for(_resolved(registry, "lan", "big"))
+        first.health_for("lan").record_failure(LLMError(LLMErrorKind.PROVIDER_ERROR, "x"))
+        first.health_for("lan").record_success()
+
+        second = registry.chain_for(_resolved(registry, "lan", "big", "subagent"))
+
+        assert not second.health_for("lan").in_cooldown()
+
+    def test_a_standalone_chain_still_gets_its_own(self) -> None:
+        """Every caller that constructs a FallbackChain directly must be unaffected."""
+        first = Endpoint("lan", "http://one.invalid")
+        one = FallbackChain([first])
+        two = FallbackChain([first])
+
+        from ramp.error.types import LLMError, LLMErrorKind
+
+        one.health_for("lan").record_failure(LLMError(LLMErrorKind.PROVIDER_ERROR, "x"))
+
+        assert not two.health_for("lan").in_cooldown()

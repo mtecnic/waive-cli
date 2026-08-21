@@ -32,7 +32,8 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.events import Key
 from textual.screen import ModalScreen
-from textual.widgets import Button, Static
+from textual.widgets import Button, OptionList, Static
+from textual.widgets.option_list import Option
 
 from ramp.tui.markup import safe
 from ramp.tui.theme import styled
@@ -178,3 +179,95 @@ PERMISSION_CHOICES: tuple[Choice, ...] = (
     Choice("n", "Deny", "no", variant="error"),
     Choice("!", "Auto mode", "auto", variant="warning"),
 )
+
+
+class ModelPicker(ModalScreen[str]):
+    """Pick one model for one role, from a scrolling list.
+
+    Deliberately *not* a `ChoiceDialog`. That one lays its answers out in a `Horizontal`
+    row which does not wrap, so it is sized for about four short labels -- see its own
+    CSS comment. A model list is neither short nor bounded: three endpoints here already
+    make three entries, and an Ollama box with a dozen pulled models would make twelve.
+
+    `OptionList` scrolls, so the list length stops mattering, and it is verified present
+    in the installed Textual (8.2.8) rather than taken from a documentation snippet.
+
+    The current assignment is pre-highlighted, so the common answer -- "yes, that one" --
+    is a single keypress, and escape keeps what is already configured rather than
+    clearing it.
+    """
+
+    DEFAULT_CSS = """
+    ModelPicker {
+        align: center middle;
+    }
+    ModelPicker > #dialog {
+        width: 70%;
+        max-width: 90%;
+        height: auto;
+        max-height: 80%;
+        border: round $ramp-accent;
+        background: $surface;
+        padding: 1 2;
+    }
+    ModelPicker #question {
+        color: $ramp-text;
+        margin: 0 0 1 0;
+    }
+    ModelPicker #detail {
+        color: $ramp-muted;
+        margin: 0 0 1 0;
+    }
+    ModelPicker OptionList {
+        height: auto;
+        max-height: 12;
+        background: $surface;
+        border: none;
+    }
+    ModelPicker #escape-hint {
+        color: $ramp-faint;
+        margin: 1 0 0 0;
+    }
+    """
+
+    BINDINGS: ClassVar = [Binding("escape", "refuse", "Keep current", show=False)]
+
+    def __init__(
+        self,
+        role: str,
+        refs: tuple[str, ...],
+        *,
+        current: str = "",
+        detail: str = "",
+    ) -> None:
+        super().__init__()
+        self.role = role
+        self.refs = refs
+        self.current = current
+        self.detail = detail
+        #: Kept for tests: Textual 8.x `Static` does not expose its content back.
+        self.question_text = f"which model runs {role}?"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(safe(self.question_text), id="question")
+            if self.detail:
+                yield Static(safe(self.detail), id="detail")
+            yield OptionList(
+                *(Option(safe(ref), id=ref) for ref in self.refs), id="choices"
+            )
+            yield Static(styled("faint", "enter to choose · esc keeps current"), id="escape-hint")
+
+    def on_mount(self) -> None:
+        options = self.query_one("#choices", OptionList)
+        if self.current in self.refs:
+            options.highlighted = self.refs.index(self.current)
+        options.focus()
+
+    @on(OptionList.OptionSelected)
+    def _selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(str(event.option.id or ""))
+
+    def action_refuse(self) -> None:
+        self.dismiss(self.current)

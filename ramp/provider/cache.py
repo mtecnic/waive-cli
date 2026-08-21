@@ -19,7 +19,9 @@ from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
-CACHE_VERSION = 1
+# 2: added connect_ms, auth_required and tokens_per_sec. A version bump discards
+# old entries rather than migrating them -- re-probing an endpoint costs 20ms.
+CACHE_VERSION = 2
 
 
 @dataclass(slots=True)
@@ -33,6 +35,18 @@ class DiscoveryResult:
     discovered_at: float = 0.0
     latency_ms: float | None = None
     error: str | None = None
+    #: TCP connect time. The only latency figure that means anything before a model is
+    #: loaded -- `latency_ms` times a /v1/models round-trip, which is dominated by how
+    #: long the model list is.
+    connect_ms: float | None = None
+    #: The endpoint answered, but demanded credentials. It is a server, and reporting it
+    #: as absent -- which is what requiring a 200 does -- sends the operator looking for
+    #: a machine that is running fine and just needs an api_key.
+    auth_required: bool = False
+    #: Measured decode speed, by model id. Advertised context is in /v1/models; how fast
+    #: the thing actually generates is not, and two 27B quantisations are not comparable
+    #: from their names.
+    tokens_per_sec: dict[str, float] = field(default_factory=dict)
 
     def age_seconds(self, now: float | None = None) -> float:
         return (now if now is not None else time.time()) - self.discovered_at
@@ -80,6 +94,9 @@ class DiscoveryResult:
                 discovered_at=float(payload.get("discovered_at") or 0.0),
                 latency_ms=payload.get("latency_ms"),
                 error=payload.get("error"),
+                connect_ms=payload.get("connect_ms"),
+                auth_required=bool(payload.get("auth_required")),
+                tokens_per_sec=dict(payload.get("tokens_per_sec") or {}),
             )
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("discarding malformed discovery cache entry: %s", exc)

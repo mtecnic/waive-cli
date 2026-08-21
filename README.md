@@ -8,7 +8,7 @@ hosted provider travel the same code path, and adding a provider is a URL.
 uv tool install --editable .              # puts `ramp` on your PATH
 uv run playwright install chromium        # for the browser tool (~150 MB, once)
 
-ramp discover 192.168.86.24:8000          # find a server and its models
+ramp scan --auto                          # find every server here, assign the roles
 ramp run "add a --verbose flag and a test for it"
 ramp tui                                  # interactive
 ```
@@ -27,6 +27,14 @@ instead of guessing.
 
 **Sees.** Reference an image with `@screenshot.png` and it goes to the model as an
 image, not a filename — so "why does this look wrong" is answerable.
+
+**Finds your models and places them.** `ramp scan` reads the kernel's neighbour table
+for hosts that are known to exist, eliminates dead ports with a TCP handshake, and asks
+only the survivors for `/v1/models` — a whole /24 in well under a second. `--auto` then
+times a short completion on each model and proposes a role for every one: the largest
+context window runs the conversation, a *different* box runs subagents so delegation is
+actually parallel, and the rest handles compaction. It shows you why, and writes nothing
+until you accept. Every role keeps its own ordered fallbacks.
 
 **Drives a browser.** `browser` holds a real headless Chromium open across tool calls,
 so logins and multi-step flows work. Pages come back as an accessibility tree, and the
@@ -62,7 +70,8 @@ ramp tui                # interactive
 ramp goal "..."         # keep going until a condition holds
 ramp continue           # resume the last session
 
-ramp discover HOST:PORT # probe an endpoint      ramp scan       # sweep the LAN
+ramp scan [--deep] [--auto]  # find servers, rank them, assign roles
+ramp discover HOST:PORT      # probe one endpoint
 ramp models | tools | skills | sessions | config | profiles
 
 ramp undo               # revert the last turn   ramp checkpoints
@@ -79,8 +88,10 @@ environment variables (`RAMP_AGENT__MAX_ITERATIONS=10` sets `agent.max_iteration
 
 ```yaml
 model:
-  default: lan/unsloth--Qwen3.8-27B-NVFP4
-  fallback_chain: [lan2/qwen3.6-27b]
+  roles:               # first is the primary, the rest are that role's fallbacks
+    main:       [lan/Qwen3.8-27B-NVFP4, lan39/Qwen3.8-27B-AWQ-INT4]
+    subagent:   [lan39/Qwen3.8-27B-AWQ-INT4, lan2/Qwen3.8-27B-NVFP4]
+    mechanical: [lan2/Qwen3.8-27B-NVFP4]
 providers:
   - name: lan
     url: http://192.168.86.24:8000

@@ -27,8 +27,7 @@ DESCRIPTIONS: dict[str, str] = {
     # providers
     "providers": "Endpoints to talk to. Each needs a name and url; api_key is optional.",
     # discovery
-    "discovery.auto_scan": "Probe common local LLM ports on startup.",
-    "discovery.scan_hosts": "Hosts `ramp scan` probes.",
+    "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
     "discovery.scan_ports": "Ports `ramp scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
