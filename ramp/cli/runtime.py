@@ -68,6 +68,52 @@ PACKAGED_SKILLS = Path(__file__).resolve().parent.parent / "skills"
 # measured -- with headroom. At 2000 a big one came back clipped.
 COMPACTION_TOKENS = 4000
 
+# Conservative characters-per-token for a transcript. Real English prose is nearer 4,
+# but a transcript is full of paths, JSON and identifiers, which tokenise far worse.
+# Under-estimating costs a slightly shorter summary; over-estimating costs the whole
+# request, so this errs low deliberately.
+CHARS_PER_TOKEN = 3.0
+# Room for the summariser's system prompt and the chat template's own scaffolding. The
+# failure this guards against overshot by exactly one token, so "close enough" is not.
+SUMMARY_OVERHEAD_TOKENS = 512
+
+
+def _summary_budget(window: int) -> int:
+    """Characters of transcript the summariser can be given, given its own window."""
+    usable = max(0, window - COMPACTION_TOKENS - SUMMARY_OVERHEAD_TOKENS)
+    return int(usable * CHARS_PER_TOKEN)
+
+
+def _fit(messages: list[dict[str, str]], budget: int) -> list[dict[str, str]]:
+    """Trim the longest message so the whole request fits ``budget`` characters.
+
+    Keeps the head and the tail and elides the middle, because the start of a session
+    establishes what the end resolves -- cutting either end loses the thread that a
+    summary exists to preserve.
+    """
+    total = sum(len(m.get("content") or "") for m in messages)
+    if total <= budget or budget <= 0:
+        return messages
+
+    victim = max(range(len(messages)), key=lambda i: len(messages[i].get("content") or ""))
+    others = total - len(messages[victim].get("content") or "")
+    allowed = budget - others
+    marker = "\n\n[... middle of the transcript elided to fit the summariser ...]\n\n"
+    if allowed <= len(marker):
+        return messages
+
+    body = messages[victim]["content"]
+    room = allowed - len(marker)
+    head = int(room * 0.6)
+    trimmed = body[:head] + marker + body[len(body) - (room - head):]
+    out = list(messages)
+    out[victim] = {**messages[victim], "content": trimmed}
+    log.warning(
+        "transcript trimmed from %d to %d chars to fit the summariser", total, budget
+    )
+    return out
+
+
 DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
     Path.home() / ".claude" / "skills",
     Path.home() / ".agents" / "skills",
@@ -638,10 +684,17 @@ class Runtime:
 
         async def complete(messages: list[dict[str, str]]) -> str:
             resolved = await self.providers.resolve(model_ref, role="mechanical")
+            # The transcript being summarised can be larger than the summariser's own
+            # window -- and it routinely is, because `mechanical` is deliberately a
+            # cheaper, smaller model than `main`. A real session hit 61,537 prompt
+            # tokens plus 4,000 requested output against a 65,536 window: over by one
+            # token, failing forever. Trim to fit before asking, and keep the head and
+            # the tail, since the beginning of a session sets up what the end resolves.
+            budget = _summary_budget(resolved.context_window)
             completion = await resolved.endpoint.complete_nonstreaming(
                 ChatRequest(
                     model=resolved.model_id,
-                    messages=list(messages),
+                    messages=_fit(list(messages), budget),
                     temperature=0.0,
                     max_tokens=COMPACTION_TOKENS,
                     # Without this, compaction silently never worked on a long session:

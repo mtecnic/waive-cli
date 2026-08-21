@@ -27,8 +27,12 @@ The three roles differ in what they are short of:
     the orchestrator is using is not parallelism, it is a queue.
 
 ``mechanical``
-    Compaction summaries and prompt suggestions. Short, bounded, thinking off. Wants
-    speed and wants to be out of everybody else's way.
+    Compaction summaries and prompt suggestions. Wants speed and wants to be out of
+    everybody else's way -- *but its input is whatever ``main`` produced*, so it must be
+    able to hold a transcript from main's window. Ranking it onto the smallest endpoint
+    because the work is "small" is exactly backwards, and shipped: a 65,536 box was
+    handed the summarising job for a 262,144 orchestrator and failed on every attempt
+    once the session grew past 65k.
 
 Floors are preferences, never disqualifications. A single-endpoint network gets all three
 roles on the one endpoint and a note saying so, because refusing to assign a role is
@@ -219,8 +223,6 @@ def suggest(
     fastest = max((c.speed for c in pool), default=0.0)
     by_main = sorted(pool, key=lambda c: (c.context_window, c.band(fastest)), reverse=True)
     by_sub = sorted(pool, key=lambda c: (c.band(fastest), c.context_window), reverse=True)
-    # Speed first; within a band the *smaller* window wins, leaving the big box for main.
-    by_mech = sorted(pool, key=lambda c: (c.band(fastest), -c.context_window), reverse=True)
 
     # --- main: the window is what runs out first --------------------------------------
     main = by_main[0]
@@ -242,12 +244,35 @@ def suggest(
             "will queue behind the orchestrator"
         )
 
-    # --- mechanical: fast, and out of the way -----------------------------------------
-    mechanical = _prefer(by_mech, {main.address, subagent.address})[0]
-    if mechanical.address not in {main.address, subagent.address}:
-        mech_reason = f"the endpoint no other role is using ({_speed_note(mechanical)})"
+    # --- mechanical: must fit main's transcript first, then be fast --------------------
+    # The gate comes before speed: a summariser that does not fit fails every single
+    # time, while a slow one merely takes longer. Ordered after `main` is chosen because
+    # main's window is what defines "fits".
+    by_mech = sorted(
+        pool,
+        key=lambda c: (c.context_window >= main.context_window, c.band(fastest),
+                       c.context_window),
+        reverse=True,
+    )
+    # Only spread across endpoints among those that can actually hold the transcript.
+    fits = [c for c in by_mech if c.context_window >= main.context_window] or by_mech
+    mechanical = _prefer(fits, {main.address, subagent.address})[0]
+    if mechanical.context_window < main.context_window:
+        mech_reason = (
+            f"{_speed_note(mechanical)}; nothing reachable matches main's "
+            f"{_fmt(main.context_window)} window, so long transcripts will be trimmed "
+            "before summarising"
+        )
+    elif mechanical.address not in {main.address, subagent.address}:
+        mech_reason = (
+            f"the endpoint no other role is using, and it can hold main's "
+            f"{_fmt(main.context_window)} window ({_speed_note(mechanical)})"
+        )
     else:
-        mech_reason = f"fastest available ({_speed_note(mechanical)})"
+        mech_reason = (
+            f"fastest that can hold main's {_fmt(main.context_window)} window "
+            f"({_speed_note(mechanical)})"
+        )
 
     return {
         "main": _chain("main", main, by_main, reason),

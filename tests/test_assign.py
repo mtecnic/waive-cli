@@ -102,9 +102,25 @@ class TestSuggestion:
         assert tree["subagent"].primary != tree["main"].primary
         assert not tree["subagent"].primary.startswith("lan/")
 
-    def test_every_role_lands_somewhere_different_when_it_can(self) -> None:
+    def test_main_and_subagent_never_share_an_endpoint_when_they_need_not(self) -> None:
+        """Spreading is worth real throughput -- but only where it is free.
+
+        This used to assert all three roles land on different endpoints. That was wrong:
+        `mechanical` summarises main's transcript, so it must sit on an endpoint whose
+        window can hold it. On this network only one box can, so mechanical correctly
+        shares with main. Parallelism for subagents is the spread that actually pays.
+        """
         tree = suggest(the_network(), CONFIGURED)
-        assert len({chain.primary for chain in tree.values()}) == 3
+        assert tree["main"].primary != tree["subagent"].primary
+
+    def test_mechanical_spreads_when_a_second_box_also_fits(self) -> None:
+        net = [
+            endpoint(BIG, "a", 262144, 70.0),
+            endpoint(MID, "b", 262144, 88.0),
+            endpoint(SMALL, "c", 262144, 60.0),
+        ]
+        tree = suggest(net, CONFIGURED)
+        assert len({c.primary for c in tree.values()}) == 3
 
     def test_every_role_can_fail_over_to_every_other_model(self) -> None:
         """A backup list that stops short leaves a role dead with a live endpoint idle.
@@ -190,6 +206,32 @@ class TestSuggestion:
 
         tree = suggest([big, fast_small, slow_big], CONFIGURED)
         assert tree["subagent"].primary == "lan2/small"
+
+    def test_mechanical_must_hold_what_main_produces(self) -> None:
+        """Shipped broken: `mechanical` was ranked onto the *smallest* window because
+        the work is "small". Its input is main's transcript, so a 65,536 box summarising
+        for a 262,144 orchestrator fails on every attempt once the session passes 65k --
+        which a real session did, 273 times in 52 minutes.
+        """
+        tree = suggest(the_network(), CONFIGURED)
+        main_ctx = 262144
+        mech = tree["mechanical"].primary
+
+        by_ref = {c.ref: c for c in candidates(the_network(), CONFIGURED)}
+        assert by_ref[mech].context_window >= main_ctx, tree["mechanical"].reason
+
+    def test_mechanical_prefers_speed_among_those_that_fit(self) -> None:
+        big_slow = endpoint(BIG, "slow", 262144, 40.0)
+        big_fast = endpoint(MID, "fast", 262144, 90.0)
+        tree = suggest([big_slow, big_fast], CONFIGURED)
+        assert tree["mechanical"].primary == "lan39/fast"
+
+    def test_when_nothing_fits_it_says_so_rather_than_failing(self) -> None:
+        """A small network still gets a mechanical model -- with a warning, not silence."""
+        net = [endpoint(BIG, "huge", 262144, 70.0), endpoint(SMALL, "small", 65536, 90.0)]
+        tree = suggest(net, CONFIGURED)
+        if tree["mechanical"].primary == "lan2/small":
+            assert "trimmed" in tree["mechanical"].reason
 
     def test_the_suggestion_is_deterministic(self) -> None:
         """It is written to a config file; the same scan must produce the same tree."""

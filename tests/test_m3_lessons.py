@@ -229,3 +229,123 @@ class TestTheFanOutIsAccepted:
 
         assert len(results) == 9, "every question is answered"
         assert peak <= 3, "but never more than three at once"
+
+
+class TestTheSummariserSurvivesATranscriptBiggerThanItself:
+    """A real session logged 273 identical failures in 52 minutes, one every six seconds:
+
+        [context_overflow] (lan2) maximum context length is 65536 tokens. However, you
+        requested 4000 output tokens and your prompt contains at least 61537 input
+        tokens, for a total of at least 65537 tokens.
+
+    Over by exactly one token, forever. Three separate defects lined up: the summariser
+    was never budgeted against its own window, `mechanical` had been ranked onto the
+    smallest endpoint on purpose, and a failure re-queued byte-identical work every turn.
+    """
+
+    def test_the_budget_reserves_room_for_the_output(self) -> None:
+        from ramp.cli.runtime import COMPACTION_TOKENS, _summary_budget
+
+        budget = _summary_budget(65536)
+        assert budget > 0
+        # Whatever the char estimate, the token cost must leave room for the answer.
+        assert budget / 3.0 + COMPACTION_TOKENS < 65536
+
+    def test_a_tiny_window_yields_no_budget_rather_than_a_negative_one(self) -> None:
+        from ramp.cli.runtime import _summary_budget
+
+        assert _summary_budget(1000) == 0
+
+    def test_an_oversized_transcript_is_trimmed_to_fit(self) -> None:
+        from ramp.cli.runtime import _fit
+
+        messages = [{"role": "system", "content": "summarise this"},
+                    {"role": "user", "content": "x" * 500_000}]
+        out = _fit(messages, 10_000)
+
+        assert sum(len(m["content"]) for m in out) <= 10_000
+        assert out[0]["content"] == "summarise this", "only the biggest is trimmed"
+
+    def test_trimming_keeps_both_ends(self) -> None:
+        """The start of a session sets up what the end resolves; cutting either loses
+        the thread a summary exists to preserve."""
+        from ramp.cli.runtime import _fit
+
+        body = "HEAD" + ("m" * 100_000) + "TAIL"
+        out = _fit([{"role": "user", "content": body}], 5_000)
+
+        assert out[0]["content"].startswith("HEAD")
+        assert out[0]["content"].endswith("TAIL")
+        assert "elided" in out[0]["content"]
+
+    def test_a_transcript_that_fits_is_untouched(self) -> None:
+        from ramp.cli.runtime import _fit
+
+        messages = [{"role": "user", "content": "short"}]
+        assert _fit(messages, 10_000) == messages
+
+    async def test_a_failed_prefix_is_not_retried_with_the_same_messages(self) -> None:
+        """The retry storm. `_prefix_covers` is only set on success, so nothing stopped
+        the next turn re-queueing identical work that could not possibly succeed."""
+        from ramp.agent.compaction import CompactionEngine
+        from ramp.session.message import Message, Role
+
+        attempts = 0
+
+        async def always_fails(_text: str) -> str:
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("context_overflow")
+
+        engine = CompactionEngine(summarizer=always_fails, threshold=0.85)
+        messages = [
+            Message(id=i, role=Role.USER if i % 2 == 0 else Role.ASSISTANT, content=f"m{i}")
+            for i in range(40)
+        ]
+
+        await _settle(engine, messages)
+        first = attempts
+
+        await _settle(engine, messages)
+
+        assert first == 1, "it should have tried once"
+        assert attempts == 1, f"identical work was re-queued ({attempts} attempts)"
+
+    async def test_new_messages_do_make_it_try_again(self) -> None:
+        """Refusing to retry must not mean refusing forever -- a grown transcript is a
+        different input and deserves a fresh attempt."""
+        from ramp.agent.compaction import CompactionEngine
+        from ramp.session.message import Message, Role
+
+        attempts = 0
+
+        async def always_fails(_text: str) -> str:
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("boom")
+
+        engine = CompactionEngine(summarizer=always_fails, threshold=0.85)
+        base = [
+            Message(id=i, role=Role.USER if i % 2 == 0 else Role.ASSISTANT, content=f"m{i}")
+            for i in range(40)
+        ]
+
+        await _settle(engine, base)
+        grown = [*base, Message(id=99, role=Role.USER, content="new")]
+        await _settle(engine, grown)
+
+        assert attempts == 2
+
+
+async def _settle(engine: object, messages: list) -> None:
+    """Schedule a prefix summary and wait for it, rather than cancelling it.
+
+    `cancel_background` kills the task before the event loop has ever run it, so a test
+    built on it observes zero attempts and proves nothing.
+    """
+    import asyncio
+
+    engine.schedule_prefix_summary(messages)  # type: ignore[attr-defined]
+    task = engine._background  # type: ignore[attr-defined]
+    if task is not None:
+        await asyncio.gather(task, return_exceptions=True)

@@ -77,6 +77,12 @@ class CompactionEngine:
         self.keep_recent = keep_recent
         self._prefix_summary: str = ""
         self._prefix_covers: set[int] = set()
+        #: Message ids of the last prefix that failed. Without this, a failure leaves
+        #: `_prefix_covers` untouched, so the very next turn re-queues byte-identical
+        #: work and fails identically -- 273 attempts in 52 minutes, one every six
+        #: seconds, against a real endpoint. A context overflow in particular can never
+        #: succeed on retry: the input is the thing that does not fit.
+        self._prefix_failed: set[int] = set()
         self._background: asyncio.Task[None] | None = None
 
     # --- pass 1: background prefix summarisation -----------------------------------
@@ -93,7 +99,10 @@ class CompactionEngine:
         candidates = self._prefix_candidates(messages)
         if len(candidates) < MIN_MESSAGES_TO_COMPACT:
             return
-        if all(m.id in self._prefix_covers for m in candidates if m.id is not None):
+        ids = {m.id for m in candidates if m.id is not None}
+        if ids and ids <= self._prefix_covers:
+            return
+        if ids and ids == self._prefix_failed:
             return
 
         self._background = asyncio.create_task(
@@ -106,9 +115,14 @@ class CompactionEngine:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("background prefix summarisation failed: %s", exc)
+            self._prefix_failed = {m.id for m in messages if m.id is not None}
+            log.warning(
+                "background prefix summarisation failed over %d messages: %s",
+                len(messages), exc,
+            )
             return
 
+        self._prefix_failed = set()
         if summary.strip():
             self._prefix_summary = summary.strip()
             self._prefix_covers = {m.id for m in messages if m.id is not None}
