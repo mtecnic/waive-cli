@@ -358,6 +358,8 @@ class AgentLoop:
             elif isinstance(event, ReasoningDelta):
                 actor.publish_nowait(ev.ReasoningDeltaEvent(event.text))
             elif isinstance(event, ToolCallStarted):
+                # Name only: at stream time the arguments have not finished arriving.
+                # A second, detailed one follows from `_run_call` once they have.
                 actor.publish_nowait(ev.ToolCallStartEvent(event.id, event.name))
             elif isinstance(event, CompletionDone):
                 completion = event.completion
@@ -477,6 +479,13 @@ class AgentLoop:
         cancel: asyncio.Event,
     ) -> tuple[ToolCall, ToolResult, float]:
         started = time.monotonic()
+        # Now the arguments exist. The early event above carries none -- it fires when
+        # the *name* first becomes known, before the argument JSON has streamed -- so
+        # anything that wants to say which file is being read has to wait for this one.
+        # Without it a subagent's relay line read "Reading" with nothing after it.
+        actor.publish_nowait(
+            ev.ToolCallStartEvent(call.id, call.name, dict(call.arguments))
+        )
 
         # A call whose arguments never parsed is reported to the model, not executed.
         if not call.ok:
@@ -573,7 +582,13 @@ class AgentLoop:
 
         outcome = await self.compaction.compact(history)
         if not outcome.performed:
+            # Said out loud, not just logged. This failed silently for an entire
+            # 810-message session -- the context simply stopped being trimmed, and the
+            # only trace was a warning in a file nobody reads during a run.
             log.warning("compaction needed but not performed: %s", outcome.reason)
+            await actor.publish(
+                ev.StatusEvent(f"could not compact history: {outcome.reason}", "warning")
+            )
             return False
 
         await self.store.add_message(session_id, summary_message(outcome.summary))

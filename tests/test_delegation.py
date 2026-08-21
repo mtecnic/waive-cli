@@ -539,10 +539,13 @@ class TestWatchingSubagentsWork:
         async with app.run_test() as pilot:
             await pilot.pause()
             app.lane.start(kind_of("delegate"))
-            runtime._forward("abcd1234ef", ev.ToolCallStartEvent("c1", "read_file", {"path": "parser.py"}))
+            runtime._forward(
+                "read parser.py",
+                ev.ToolCallStartEvent("c1", "read_file", {"path": "parser.py"}),
+            )
             await pilot.pause()
 
-            assert "abcd1234" in app.lane.relay_text
+            assert "read parser.py" in app.lane.relay_text
             assert "parser.py" in app.lane.relay_text
 
     async def test_the_relay_clears_when_the_subagent_finishes(
@@ -726,3 +729,120 @@ class TestCancellingMidDelegation:
 async def _set_when(trigger: asyncio.Event, target: asyncio.Event) -> None:
     await trigger.wait()
     target.set()
+
+
+class TestTheRelayShowsRealWork:
+    """The relay line has never worked in production.
+
+    `ToolCallStartEvent` was published from the stream, where only the *name* is known --
+    the argument JSON has not finished arriving -- so `_running_detail` returned "" and
+    the line read `a3f19c2b · Reading` with no file after it. The test that appeared to
+    cover this hand-built an event carrying arguments the real path never set, so it
+    passed against broken code for as long as the feature existed.
+
+    These drive the loop instead.
+    """
+
+    async def test_the_detail_arrives_through_the_real_path(self, harness) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session import events as ev
+        from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
+
+        store, build, workspace = harness
+        (workspace / "parser.py").write_text("x = 1\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(("c1", "read_file", {"path": "parser.py"})), text_turn("done")
+        )
+        events = await run_turn(store, build(provider), "read it")
+
+        starts = [e for e in events if isinstance(e, ev.ToolCallStartEvent)]
+        assert len(starts) == 2, "one when the name is known, one when the args are"
+        assert starts[0].arguments == {}, "the stream cannot know them yet"
+        assert starts[1].arguments["path"] == "parser.py"
+
+    async def test_three_subagents_each_keep_their_own_line(self, runtime) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session import events as ev
+        from ramp.tui.app import RampApp
+        from ramp.tui.presentation import Kind
+        """One string meant last-writer-wins: the line flickered between three unrelated
+        activities and told you nothing about any of them."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.lane.start(Kind.DELEGATE)
+            for label, path in (
+                ("read goods.ts", "src/data/goods.ts"),
+                ("read ocean.ts", "src/render/ocean.ts"),
+                ("read mapview.ts", "src/render/mapview.ts"),
+            ):
+                runtime._forward(
+                    label, ev.ToolCallStartEvent("c", "read_file", {"path": path})
+                )
+            await pilot.pause()
+
+            assert len(app.lane.relay_lines) == 3
+            assert "goods.ts" in app.lane.relay_text
+            assert "mapview.ts" in app.lane.relay_text
+
+    async def test_a_finished_subagent_retires_its_own_line_only(self, runtime) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session import events as ev
+        from ramp.tui.app import RampApp
+        from ramp.tui.presentation import Kind
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.lane.start(Kind.DELEGATE)
+            for label in ("read goods.ts", "read ocean.ts"):
+                runtime._forward(
+                    label, ev.ToolCallStartEvent("c", "read_file", {"path": "x.ts"})
+                )
+            runtime._forward("read goods.ts", ev.TurnCancelled(session_id="s"))
+            await pilot.pause()
+
+            assert set(app.lane.relay_lines) == {"read ocean.ts"}
+
+    async def test_the_argument_less_event_is_not_relayed(self, runtime) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session import events as ev
+        from ramp.tui.app import RampApp
+        from ramp.tui.presentation import Kind
+        """Relaying it is what produced a line reading "Reading" and nothing else."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.lane.start(Kind.DELEGATE)
+            runtime._forward("read goods.ts", ev.ToolCallStartEvent("c", "read_file"))
+            await pilot.pause()
+
+            assert app.lane.relay_lines == {}
+
+
+class TestTheLabel:
+    @pytest.mark.parametrize(
+        "goal,label",
+        [
+            # The model orients the subagent first, so every goal in a fan-out starts
+            # with the same workspace path. Splitting on the colon without stripping it
+            # gives every subagent an identical label.
+            (
+                "In /home/user/development/meridian: read src/data/goods.ts and report"
+                " the exact exports",
+                "read src/data/goods.ts",
+            ),
+            ("where is auth handled?", "where is auth handled?"),
+            ("which callers pass None here?", "which callers pass None here?"),
+        ],
+    )
+    def test_it_names_the_errand(self, goal: str, label: str) -> None:
+        from ramp.cli.runtime import _subagent_label
+
+        assert _subagent_label(goal) == label
+
+    def test_a_fan_out_gets_distinct_labels(self) -> None:
+        from ramp.cli.runtime import _subagent_label
+
+        goals = [
+            f"In /home/user/development/meridian: read {path} and report its API"
+            for path in ("src/data/goods.ts", "src/render/ocean.ts", "src/render/map.ts")
+        ]
+
+        assert len({_subagent_label(g) for g in goals}) == 3

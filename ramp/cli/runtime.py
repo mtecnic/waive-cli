@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +64,10 @@ PACKAGED_SKILLS = Path(__file__).resolve().parent.parent / "skills"
 
 # Corpora other agents install to. Read if present -- a skill the user already wrote for
 # another harness works here unchanged, and copying it would just create a stale fork.
+# Room for the summary a long transcript actually produces -- ~1,100 tokens
+# measured -- with headroom. At 2000 a big one came back clipped.
+COMPACTION_TOKENS = 4000
+
 DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
     Path.home() / ".claude" / "skills",
     Path.home() / ".agents" / "skills",
@@ -442,13 +447,17 @@ class Runtime:
             doom_window=self.config.agent.doom_window,
         )
 
+        # What the user sees this subagent called. The goal, not the session id: a
+        # relay line reading "a3f19c2b · Reading src/x.ts" tells an operator watching
+        # three at once nothing about which errand it belongs to.
+        label = _subagent_label(task.goal)
         collected: list[str] = []
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
 
         async def drain() -> None:
             async for event in actor.events():
-                self._forward(session.id, event)
+                self._forward(label, event)
                 if isinstance(event, TurnComplete):
                     collected.append(event.text)
                     return
@@ -635,7 +644,15 @@ class Runtime:
                     model=resolved.model_id,
                     messages=list(messages),
                     temperature=0.0,
-                    max_tokens=2000,
+                    max_tokens=COMPACTION_TOKENS,
+                    # Without this, compaction silently never worked on a long session:
+                    # the model spends the whole budget deliberating and returns
+                    # `content: null`. Measured on a real 26k-token transcript --
+                    # thinking on, 7,731 characters of reasoning and a zero-character
+                    # summary; thinking off, 4,252 characters of summary. Summarising is
+                    # reading, not deliberation. Third instance of this trap in ramp,
+                    # after vision turns and the next-prompt suggester.
+                    extra={"chat_template_kwargs": {"enable_thinking": False}},
                 )
             )
             return completion.text
@@ -731,3 +748,21 @@ class Runtime:
             archive_pending=archive_pending,
             recovered=list(recovered or []),
         )
+
+
+# Goals arrive prefixed with the workspace, because the model orients the subagent
+# first: "In /home/user/development/meridian: read src/render/ocean.ts and report…".
+# Splitting on the colon without this yields a label that is only the path, identical
+# for every subagent in the fan-out -- which is the one thing a label must not be.
+_ORIENTATION = re.compile(r"^(?:in|inside|within)\s+\S*[/\\]\S*\s*[:,-]\s*", re.IGNORECASE)
+
+
+def _subagent_label(goal: str) -> str:
+    """A short, readable name for one subagent, taken from its question."""
+    text = _ORIENTATION.sub("", " ".join(goal.split()))
+    for marker in (" and report", " and list", " -- ", ". ", ":"):
+        head, sep, _ = text.partition(marker)
+        if sep and len(head) >= 10:
+            text = head
+            break
+    return text[:38].rstrip(" ,.-") or "subagent"

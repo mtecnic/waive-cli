@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.terminal.env import ShellState, build_script
+from ramp.terminal.timing import command_kind
 from ramp.util import install
 from ramp.util.log import get_logger
 from ramp.util.proc import release
@@ -37,6 +38,8 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 # `cmd & wait` is the one backgrounding form that works: wait blocks until the child
 # is reaped, so the pipe closes and EOF arrives.
 _WAITS = re.compile(r"(?:^|[;&|]|\s)wait(?:\s|;|$)")
+# Programs whose exit 1 means "nothing matched" rather than "something broke".
+_SEARCHERS = frozenset({"grep", "rg", "ag", "ack"})
 DRAIN_CEILING = 64 * 1024 * 1024
 # Grace between SIGTERM and SIGKILL so a process can flush and clean up.
 KILL_GRACE = 3.0
@@ -58,12 +61,33 @@ class CommandResult:
     derived_timeout: bool = False
 
     @property
+    def found_nothing(self) -> bool:
+        """A search that matched nothing -- a result, not a failure.
+
+        grep and rg exit 1 for "no matches", and ramp reported that as a tool error
+        because the code was non-zero. Under `hybrid` reasoning every error buys the next
+        step a full round of thinking about what went wrong, so an empty grep cost real
+        time twice in one session. Narrow on purpose: exit 2 from grep is a genuine
+        error, and every other program keeps the shell's contract.
+        """
+        return (
+            self.exit_code == 1
+            and not self.timed_out
+            and not self.stdout.strip()
+            and not self.stderr.strip()
+            and command_kind(self.command) in _SEARCHERS
+        )
+
+    @property
     def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
+        return (self.exit_code == 0 or self.found_nothing) and not self.timed_out
 
     def render(self, max_chars: int = 8000) -> str:
         """Format for the model: exit status first, then output."""
         parts: list[str] = []
+
+        if self.found_nothing:
+            return "no matches"
 
         if self.timed_out:
             note = (

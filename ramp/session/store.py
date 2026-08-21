@@ -722,7 +722,7 @@ class SessionStore:
 
     async def command_timings(
         self, workdir: str, limit: int = 500
-    ) -> list[tuple[str, float]]:
+    ) -> list[tuple[str, float, bool]]:
         """How long each past `terminal` call in ``workdir`` took, newest first.
 
         This data was already here. `record_tool_call` stamps `created_at` before the
@@ -734,26 +734,21 @@ class SessionStore:
         Only settled rows count: a `pending` or `executing` row is a call that was
         interrupted, and the wall time to a crash is not how long the command takes.
 
-        A run that was *killed* by its own timeout is excluded too, and this one matters:
-        its elapsed time is the timeout, not the work, so keeping it would teach the
-        derivation to wait ever longer for a command that hung. The history holds exactly
-        this -- a `nohup npx vite … &` that burned 30s before the backgrounding guard
-        existed.
+        A run killed by its own timeout comes back flagged rather than dropped. Its
+        elapsed time is the timeout, not the work, so it can never be averaged in -- but
+        discarding it outright meant a command that *only* ever timed out never
+        accumulated a sample, so its ceiling could never rise. It is a lower bound, and
+        the caller treats it as one.
         """
-        rows: list[tuple[str, float]] = []
+        rows: list[tuple[str, float, bool]] = []
         async with self.db.execute(
-            "SELECT i.payload, i.created_at, i.completed_at FROM durable_inbox i"
+            "SELECT i.payload, i.created_at, i.completed_at, i.result"
+            " FROM durable_inbox i"
             " JOIN sessions s ON s.id = i.session_id"
             " WHERE i.kind = ? AND s.workdir = ? AND i.completed_at IS NOT NULL"
-            " AND i.status = ? AND COALESCE(i.result, '') NOT LIKE ?"
+            " AND i.status = ?"
             " ORDER BY i.id DESC LIMIT ?",
-            (
-                InboxKind.TOOL_CALL.value,
-                workdir,
-                InboxStatus.COMPLETED.value,
-                f"%{TIMEOUT_MARKER}%",
-                limit,
-            ),
+            (InboxKind.TOOL_CALL.value, workdir, InboxStatus.COMPLETED.value, limit),
         ) as cursor:
             for row in await cursor.fetchall():
                 try:
@@ -769,7 +764,8 @@ class SessionStore:
                     _parse_dt(row["completed_at"]) - _parse_dt(row["created_at"])
                 ).total_seconds() * 1000
                 if elapsed >= 0:
-                    rows.append((command, elapsed))
+                    killed = TIMEOUT_MARKER in (row["result"] or "")
+                    rows.append((command, elapsed, not killed))
         return rows
 
     async def prune_inbox(self, session_id: str, keep_days: int = 7) -> int:

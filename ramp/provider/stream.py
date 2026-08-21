@@ -372,10 +372,17 @@ def _finalise_call(partial: _PartialCall, *, truncated: bool) -> ToolCall:
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
+        # An unterminated string is itself evidence the payload was cut off, whatever
+        # the server said its finish reason was. Seen live: an 8,356-character
+        # `write_file` arrived clipped mid-expression with `finish_reason: stop`, so the
+        # model was told only that its JSON was invalid and reissued the same oversized
+        # call rather than splitting the file.
+        cut_off = truncated or exc.msg.startswith("Unterminated")
         detail = (
-            "your tool-call arguments were cut off by the token limit; "
-            "reissue the call with shorter arguments"
-            if truncated
+            "your tool-call arguments were cut off before they finished; the payload is "
+            "too large for one call. Write the file in parts, or make a smaller edit "
+            "with `patch`"
+            if cut_off
             else f"your tool-call arguments were not valid JSON ({exc.msg}); reissue the call"
         )
         log.warning("tool call %s has undecodable arguments: %r", partial.name, raw[:200])

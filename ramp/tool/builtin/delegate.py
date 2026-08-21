@@ -9,9 +9,11 @@ from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
-# Matched to `agent.max_subagents`. At 4 against a concurrency of 3, the fourth
-# queued behind the others and read as a stall.
-MAX_TASKS = 3
+# Goals accepted per call. Deliberately well above `agent.max_subagents`, which caps how
+# many run *at once*: the semaphore queues the rest. Refusing instead costs a whole round
+# and makes the model re-plan its fan-out -- it asked for nine investigations, one per
+# subsystem, and lost an iteration to being told no.
+MAX_TASKS = 12
 
 
 class DelegateInput(BaseModel):
@@ -69,7 +71,8 @@ class DelegateTool(ToolBase[DelegateInput]):
         if len(goals) > MAX_TASKS:
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,
-                f"at most {MAX_TASKS} subagents at once (got {len(goals)})",
+                f"at most {MAX_TASKS} questions per call (got {len(goals)}). "
+                "Ask the most important ones now and the rest afterwards.",
             )
 
         # `mutates` is False on this tool, because delegating an *investigation* changes
