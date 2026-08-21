@@ -206,7 +206,7 @@ class ToolRegistry:
         return context.permission.policy_for(action) == "deny"
 
     def schemas(self, context: ToolContext | None = None) -> list[dict[str, Any]]:
-        return [tool.json_schema() for tool in self.available(context)]
+        return [tool.json_schema(context) for tool in self.available(context)]
 
     def invalidate_gates(self, name: str | None = None) -> None:
         self._gate.invalidate(name)

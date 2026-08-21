@@ -383,7 +383,8 @@ class Runtime:
     def terminal_for(self, session_id: str) -> TerminalSession:
         if session_id not in self._terminals:
             self._terminals[session_id] = TerminalSession.create(
-                self.paths.root / "processes" / session_id
+                self.paths.root / "processes" / session_id,
+                persist_env=self.config.terminal.persist_env,
             )
         return self._terminals[session_id]
 
@@ -579,6 +580,7 @@ class Runtime:
         subagent's worktree confines that subagent without a single tool changing.
         """
         return ToolContext(
+            config=self.config,
             session_id=session_id,
             workdir=workdir or self.workdir,
             permission=self.permission,
@@ -687,6 +689,9 @@ class Runtime:
         compaction silently degraded to truncation on every single call.
         """
         model_ref = self._role_model("mechanical")
+        # Declared, documented in `ramp config --explain`, and previously read by nobody:
+        # the real reserve was the module constant.
+        reserve = self.config.agent.compaction_reserve_tokens
         # The engine does not exist yet when `complete` is defined, and `complete` is the
         # only place that knows what was actually asked. One-element list rather than a
         # nonlocal so the closure reads the engine after construction.
@@ -696,7 +701,7 @@ class Runtime:
             resolved = await self.providers.resolve(model_ref, role="mechanical")
             if holder:
                 holder[0].last_call = CompactionCall(
-                    model=resolved.ref, max_tokens=COMPACTION_TOKENS, thinking=False
+                    model=resolved.ref, max_tokens=reserve, thinking=False
                 )
             # The transcript being summarised can be larger than the summariser's own
             # window -- and it routinely is, because `mechanical` is deliberately a
@@ -704,13 +709,13 @@ class Runtime:
             # tokens plus 4,000 requested output against a 65,536 window: over by one
             # token, failing forever. Trim to fit before asking, and keep the head and
             # the tail, since the beginning of a session sets up what the end resolves.
-            budget = _summary_budget(resolved.context_window)
+            budget = _summary_budget(resolved.context_window, reserve=reserve)
             completion = await resolved.endpoint.complete_nonstreaming(
                 ChatRequest(
                     model=resolved.model_id,
                     messages=_fit(list(messages), budget),
                     temperature=0.0,
-                    max_tokens=COMPACTION_TOKENS,
+                    max_tokens=reserve,
                     # Without this, compaction silently never worked on a long session:
                     # the model spends the whole budget deliberating and returns
                     # `content: null`. Measured on a real 26k-token transcript --

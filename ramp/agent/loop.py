@@ -55,7 +55,7 @@ from ramp.provider.stream import (
 from ramp.session import budget as budgeting
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
-from ramp.session.budget import Budget
+from ramp.session.budget import Budget, schema_digest
 from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
 from ramp.session.store import SessionStore
@@ -124,6 +124,8 @@ class AgentLoop:
     max_extensions: int = 2
     auto_extend: bool = True
     reasoning: Reasoning = Reasoning.HYBRID
+    #: What the last request actually carried, for the durable record.
+    _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
     max_parallel_tools: int = 4
@@ -239,11 +241,15 @@ class AgentLoop:
             stats.iterations += 1
 
             history = await self.store.get_messages(session_id)
-            usage = await self._measure(history, system, resolved)
+            # Rendered before measuring, not at the send site. The note is part of the
+            # request -- a task list plus batching advice is a few hundred tokens -- so
+            # costing the request without it under-reports every turn that carries one.
+            note = notes.render(self.tool_context.todos, solo_rounds=stats.solo_rounds)
+            usage = await self._measure(history, system, resolved, note=note)
 
             if await self._maybe_compact(actor, session_id, history, usage):
                 history = await self.store.get_messages(session_id)
-                usage = await self._measure(history, system, resolved)
+                usage = await self._measure(history, system, resolved, note=note)
             elif self.compaction is not None:
                 self.compaction.schedule_prefix_summary(history)
 
@@ -260,7 +266,7 @@ class AgentLoop:
                             "warning",
                         )
                     )
-                    usage = await self._measure(history, system, resolved)
+                    usage = await self._measure(history, system, resolved, note=note)
 
             await actor.publish(
                 ev.TurnStart(session_id, stats.iterations, resolved.ref)
@@ -273,9 +279,7 @@ class AgentLoop:
                 history,
                 cancel,
                 stats,
-                note=notes.render(
-                    self.tool_context.todos, solo_rounds=stats.solo_rounds
-                ),
+                note=note,
                 step=step,
             )
             # The next request is routine unless something below says otherwise.
@@ -292,7 +296,15 @@ class AgentLoop:
                 ],
                 tokens=completion.usage.completion_tokens if completion.usage else None,
             )
-            await self.store.add_message(session_id, assistant)
+            stored = await self.store.add_message(session_id, assistant)
+            # What produced this reply, for the facts the message cannot carry. The tool
+            # set is not stable within a session -- service probes expire and permission
+            # policy is live -- so a digest is the only way to see it change.
+            if stored.id is not None:
+                await self.store.record_request_facts(
+                    stored.id,
+                    self._last_facts,
+                )
 
             if not completion.tool_calls:
                 final_text = completion.text
@@ -368,11 +380,20 @@ class AgentLoop:
         # so a vision turn is never allowed to think whatever the mode says.
         thinking = wants_thinking(self.reasoning, step) and not images
         extra: dict[str, Any] = dict(thinking_kwargs(thinking))
+        schemas = self.registry.schemas(self.tool_context) if with_tools else None
+
+        # Recorded here rather than re-derived by the caller: `step` has been advanced
+        # by then, and a vision turn overrides the mode, so anything reconstructed
+        # outside this function would sometimes be wrong.
+        self._last_facts = {
+            "thinking": "on" if thinking else "off",
+            "tools": schema_digest(schemas),
+        }
 
         request = ChatRequest(
             model=resolved.model_id,
             messages=messages,
-            tools=(self.registry.schemas(self.tool_context) or None) if with_tools else None,
+            tools=schemas or None,
             extra=extra,
         )
 

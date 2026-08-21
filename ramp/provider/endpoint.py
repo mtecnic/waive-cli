@@ -19,7 +19,13 @@ import httpx
 
 from ramp.error.classifier import classify_exception, classify_status
 from ramp.error.types import LLMError, LLMErrorKind
-from ramp.provider.stream import Completion, CompletionDone, StreamEvent, parse_sse
+from ramp.provider.stream import (
+    Completion,
+    CompletionDone,
+    StreamEvent,
+    TextDelta,
+    parse_sse,
+)
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -95,12 +101,19 @@ class Endpoint:
         api_key: str | None = None,
         timeout: float = 120.0,
         connect_timeout: float = 5.0,
+        streaming: bool = True,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.name = name
         self.url = url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
+        #: Whether to ask for a token stream. `provider.streaming` was declared in the
+        #: config schema and passed to nothing, so a server that streams badly could not
+        #: be told to stop. Off, the turn arrives in one response and is replayed through
+        #: the same assembler, so callers see the same events either way -- just all at
+        #: once, which costs the live rendering and nothing else.
+        self.streaming = streaming
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -202,6 +215,13 @@ class Endpoint:
         cancelled task closes the underlying connection on the way out rather than
         leaving the server generating into a socket nobody reads.
         """
+        if not self.streaming:
+            completion = await self.complete_nonstreaming(request)
+            if completion.text:
+                yield TextDelta(completion.text)
+            yield CompletionDone(completion)
+            return
+
         payload = request.to_payload(stream=True)
 
         try:

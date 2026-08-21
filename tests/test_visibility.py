@@ -495,3 +495,71 @@ class TestSuspend:
             app._on_resumed(app)
             await pilot.pause()
             assert app.prompt.has_focus
+
+
+class TestSettingsThatClaimToDoSomethingDoIt:
+    """Five keys were declared in the schema, documented in `ramp config --explain`, and
+    read by nothing. Three of them govern text the model reads, so the config was not
+    merely inert -- it described a prompt it did not control."""
+
+    def test_every_documented_setting_has_a_reader(self) -> None:
+        """A guard, not a snapshot: the repo has this failure mode on record twice."""
+        import subprocess
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        keys = {
+            "compaction_reserve_tokens", "default_timeout", "max_timeout",
+            "persist_env", "streaming",
+        }
+        unread = []
+        for key in sorted(keys):
+            found = subprocess.run(
+                ["grep", "-rn", f".{key}", str(root / "ramp"), "--include=*.py"],
+                capture_output=True, text=True, check=False,
+            ).stdout.splitlines()
+            real = [
+                line for line in found
+                if "config/schema.py" not in line and "config/explain.py" not in line
+                and "DEFAULT_TIMEOUT" not in line and "MAX_TIMEOUT" not in line
+            ]
+            if not real:
+                unread.append(key)
+        assert not unread, f"declared, documented, read by nothing: {unread}"
+
+    def test_terminal_timeouts_reach_the_schema_the_model_reads(self) -> None:
+        """The default and the ceiling are part of the tool declaration, so a config
+        that cannot reach them controls nothing."""
+        from ramp.config.schema import Config, TerminalConfig
+        from ramp.permission.manager import PermissionManager
+        from ramp.tool.base import ToolContext
+        from ramp.tool.builtin.terminal import TerminalTool
+
+        config = Config(terminal=TerminalConfig(default_timeout=45, max_timeout=90))
+        context = ToolContext(
+            session_id="s", workdir=Path("."), permission=PermissionManager(), config=config
+        )
+        field = TerminalTool().json_schema(context)["function"]["parameters"]["properties"]["timeout"]
+
+        assert field["default"] == 45
+        assert field["maximum"] == 90
+
+    def test_a_tool_without_config_still_declares_itself(self) -> None:
+        from ramp.tool.builtin.terminal import TerminalTool
+
+        schema = TerminalTool().json_schema(None)
+        assert schema["function"]["name"] == "terminal"
+
+    def test_persist_env_off_starts_each_command_clean(self) -> None:
+        from ramp.terminal import TerminalSession
+
+        session = TerminalSession.create(Path("/tmp"), persist_env=False)
+        session.shell.cwd = Path("/somewhere")
+        assert session.state_for_next_command().cwd != Path("/somewhere")
+
+    def test_persist_env_on_carries_state_forward(self) -> None:
+        from ramp.terminal import TerminalSession
+
+        session = TerminalSession.create(Path("/tmp"), persist_env=True)
+        session.shell.cwd = Path("/somewhere")
+        assert session.state_for_next_command().cwd == Path("/somewhere")

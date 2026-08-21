@@ -23,6 +23,7 @@ refusing. It never sends anything itself.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -131,6 +132,20 @@ async def schema_tokens(
     if exact is not None:
         _SCHEMA_CACHE[payload] = exact
     return cost
+
+
+def schema_digest(tools: Sequence[dict[str, Any]] | None) -> str:
+    """Short stable identity for a tool set.
+
+    The offered set is not constant within a session: `registry.available()` filters on
+    service-probe TTLs and live permission policy, so the tools shown at one request can
+    differ from the next with nothing recording it. A digest makes the change visible
+    without storing the payload, which is large, repeats every turn, and would land in
+    the full-text index if it lived in a message.
+    """
+    if not tools:
+        return "none"
+    return hashlib.sha256(_schema_payload(tools).encode()).hexdigest()[:12]
 
 
 async def measure(

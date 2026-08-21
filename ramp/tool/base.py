@@ -84,6 +84,11 @@ class ToolContext:
     session_id: str
     workdir: Path
     permission: PermissionManager
+    # The loaded Config. Loosely typed like the rest of this block, for the same reason.
+    # A tool needs it when a setting shapes its *declaration* rather than its behaviour:
+    # `terminal.max_timeout` is the `le=` bound in the schema the model reads, so a
+    # config that cannot reach the schema is a config that does nothing.
+    config: Any = None
     # FileStateCache and TerminalSession. Typed loosely to keep the tool base free of
     # imports from the file/ and terminal/ packages, which import from here.
     file_state: Any = None
@@ -186,8 +191,13 @@ class ToolBase(ABC, Generic[InputT]):
                 source=exc,
             ) from exc
 
-    def json_schema(self) -> dict[str, Any]:
-        """The OpenAI function-calling definition for this tool."""
+    def json_schema(self, context: ToolContext | None = None) -> dict[str, Any]:
+        """The OpenAI function-calling definition for this tool.
+
+        Takes the context so a tool whose declaration depends on configuration can say
+        so. Most do not and ignore it.
+        """
+        del context
         return {
             "type": "function",
             "function": {
