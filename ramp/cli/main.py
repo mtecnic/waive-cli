@@ -25,7 +25,14 @@ from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
 from ramp.config.schema import Config
 from ramp.config.write import ConfigWriteError, merge_list, set_block
-from ramp.provider.assign import ROLES, name_for, stale_refs, suggest
+from ramp.provider.assign import (
+    MIN_USABLE_CONTEXT,
+    ROLES,
+    candidates,
+    name_for,
+    stale_refs,
+    suggest,
+)
 from ramp.provider.discovery import AutoDiscovery, ScanReport, normalise_address
 from ramp.util.log import configure_logging, install_crash_logging
 
@@ -483,6 +490,19 @@ async def _scan(
         for entry in entries:
             console.print(f"  {entry['name']:10} {entry['url']}")
     if tree:
+        # A model the ranking passed over must be named. Silently dropping it looks
+        # identical to not having found it, and the operator has no way to tell which.
+        placed = {ref for chain in tree.values() for ref in chain.refs}
+        skipped = [c for c in candidates(live, configured) if c.ref not in placed]
+        if skipped:
+            console.print("\n[bold]not assigned[/]")
+            for candidate in skipped:
+                window = f"{candidate.context_window:,}" if candidate.context_window else "unknown"
+                console.print(
+                    f"  [dim]{candidate.ref} — context {window}, "
+                    f"under the {MIN_USABLE_CONTEXT:,} floor[/]"
+                )
+
         console.print("\n[bold]proposed roles[/]")
         for role, chain in tree.items():
             console.print(f"  [green]{role:11}[/] {chain.primary}")
