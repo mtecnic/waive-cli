@@ -168,6 +168,29 @@ class TestSuggestion:
         assert SUBAGENT_CONTEXT_FLOOR > 32768
         assert suggest(small_only, CONFIGURED)["subagent"].primary == "lan9/compact"
 
+    def test_bench_noise_does_not_decide_a_placement(self) -> None:
+        """The same endpoint benched 69.5, 78, 82, 83 and 87 tok/s across five scans.
+
+        Ranking on the raw figure let that swing choose which machine ran subagents, so
+        the proposal an operator is asked to approve changed between runs. Within a band
+        the context window decides instead, which is stable and means something.
+        """
+        fast_small = endpoint(SMALL, "small", 65536, 78.0)
+        slow_big = endpoint(MID, "big", 163840, 76.0)
+        big = endpoint(BIG, "huge", 262144, 79.0)
+
+        tree = suggest([big, fast_small, slow_big], CONFIGURED)
+        assert tree["subagent"].primary == "lan39/big", "same band -- context breaks it"
+
+    def test_a_real_speed_difference_still_wins(self) -> None:
+        """Banding must not flatten everything; 2x is not noise."""
+        slow_big = endpoint(MID, "big", 163840, 20.0)
+        fast_small = endpoint(SMALL, "small", 65536, 80.0)
+        big = endpoint(BIG, "huge", 262144, 79.0)
+
+        tree = suggest([big, fast_small, slow_big], CONFIGURED)
+        assert tree["subagent"].primary == "lan2/small"
+
     def test_the_suggestion_is_deterministic(self) -> None:
         """It is written to a config file; the same scan must produce the same tree."""
         assert suggest(the_network(), CONFIGURED) == suggest(the_network(), CONFIGURED)

@@ -301,13 +301,33 @@ def _parse_openai_models(payload: Any) -> list[ModelInfo]:
         models.append(
             ModelInfo(
                 id=model_id,
-                context_window=_first_int(
-                    entry, "max_model_len", "context_length", "max_context_length"
-                ),
+                context_window=_context_window(entry),
                 owned_by=entry.get("owned_by") if isinstance(entry.get("owned_by"), str) else None,
             )
         )
     return models
+
+
+def _context_window(entry: dict[str, Any]) -> int | None:
+    """The window this model is actually serving, wherever the server chose to put it.
+
+    vLLM puts `max_model_len` on the entry. **llama.cpp puts `n_ctx` inside `meta`**, and
+    looking only at the top level reported "context unknown" for a box that was answering
+    with the number in the same response -- which then failed the usable-context floor and
+    was passed over for every role. Found on a real endpoint serving a 284B model at
+    163,840.
+
+    `n_ctx` is preferred over `n_ctx_train` deliberately: the first is what was loaded and
+    is the real constraint, the second is what the weights could support. That box reports
+    163,840 loaded against 1,048,576 trained, and sending it a million tokens would fail.
+    """
+    direct = _first_int(entry, "max_model_len", "context_length", "max_context_length")
+    if direct is not None:
+        return direct
+    meta = entry.get("meta")
+    if isinstance(meta, dict):
+        return _first_int(meta, "n_ctx", "n_ctx_train")
+    return None
 
 
 def _parse_ollama_tags(payload: Any) -> list[ModelInfo]:

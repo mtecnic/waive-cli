@@ -190,6 +190,38 @@ class TestModelListing:
         assert [m.id for m in models] == ["llama3.1:8b"]
         assert models[0].size == 4108916658
 
+    def test_llama_cpp_reports_its_window_inside_meta(self) -> None:
+        """Recorded from a real llama.cpp serving a 284B model at 163,840.
+
+        vLLM puts `max_model_len` on the entry; llama.cpp puts `n_ctx` in `meta`. Reading
+        only the top level reported "context unknown" for a server that was answering
+        with the number in the same response -- and an unknown window fails the
+        usable-context floor, so the box was found and then passed over for every role.
+        """
+        payload = json.loads((FIXTURES / "llamacpp_models.json").read_text())
+        [model] = parse_models_payload(payload)
+
+        assert model.id == "dsv4-flash-0731"
+        assert model.context_window == 163840
+        assert model.owned_by == "llamacpp"
+
+    def test_the_loaded_window_beats_the_trained_one(self) -> None:
+        """`n_ctx_train` is what the weights allow; `n_ctx` is what was loaded.
+
+        The recorded server reports 163,840 loaded against 1,048,576 trained. Sending it
+        a million tokens fails, so the smaller number is the real constraint.
+        """
+        payload = {
+            "data": [{"id": "m", "meta": {"n_ctx": 163840, "n_ctx_train": 1048576}}]
+        }
+        [model] = parse_models_payload(payload)
+
+        assert model.context_window == 163840
+
+    def test_a_top_level_window_still_wins(self) -> None:
+        payload = {"data": [{"id": "m", "max_model_len": 262144, "meta": {"n_ctx": 4096}}]}
+        assert parse_models_payload(payload)[0].context_window == 262144
+
     def test_parse_handles_both_shapes(self) -> None:
         openai = parse_models_payload({"data": [{"id": "m", "max_model_len": 8192}]})
         ollama = parse_models_payload({"models": [{"name": "n"}]})
@@ -285,3 +317,30 @@ class TestHealth:
         endpoint = make_endpoint(handler)
         assert await endpoint.health() is False
         await endpoint.aclose()
+
+
+class TestServerDetection:
+    """`owned_by` is the server naming itself, and it is already in the payload we parse.
+
+    Collapsing everything that is not Ollama into "openai-compatible" loses the one
+    distinction that changes how the payload should be read -- llama.cpp reports its
+    context window somewhere else entirely.
+    """
+
+    def test_llama_cpp_names_itself(self) -> None:
+        from ramp.provider.discovery import _guess_server
+
+        payload = json.loads((FIXTURES / "llamacpp_models.json").read_text())
+        assert _guess_server(parse_models_payload(payload)) == "llama.cpp"
+
+    def test_vllm_still_names_itself(self) -> None:
+        from ramp.provider.discovery import _guess_server
+
+        payload = json.loads((FIXTURES / "models_response.json").read_text())
+        assert _guess_server(parse_models_payload(payload)) == "vllm"
+
+    def test_an_unnamed_server_with_a_window_is_openai_compatible(self) -> None:
+        from ramp.provider.discovery import _guess_server
+
+        payload = {"data": [{"id": "m", "max_model_len": 8192}]}
+        assert _guess_server(parse_models_payload(payload)) == "openai-compatible"
