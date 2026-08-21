@@ -94,7 +94,7 @@ class TestDerivingTheTimeout:
 class TestTheCache:
     def test_it_buckets_on_load(self) -> None:
         cache = TimingCache()
-        cache.load([("npm run build", 40_000)] * 3 + [("ls", 100)] * 3)
+        cache.load([("npm run build", 40_000, True)] * 3 + [("ls", 100, True)] * 3)
 
         assert cache.timeout_for("cd /x && npm run build", 30, ceiling=600) == 100.0
         assert cache.timeout_for("ls -la", 30, ceiling=600) == 30
@@ -143,7 +143,8 @@ class TestTheHistoryComesFromWhatRampAlreadyRecorded:
             elsewhere = await store.command_timings("/work/other")
 
             assert len(here) == 3
-            assert all(command == "npm run build" for command, _ in here)
+            assert all(command == "npm run build" for command, _, _ in here)
+            assert all(completed for _, _, completed in here)
             assert elsewhere == []
         finally:
             await store.close()
@@ -163,11 +164,13 @@ class TestTheHistoryComesFromWhatRampAlreadyRecorded:
         finally:
             await store.close()
 
-    async def test_a_killed_command_does_not_teach_us_to_wait_longer(
+    async def test_a_killed_command_comes_back_flagged_not_dropped(
         self, tmp_path: Path
     ) -> None:
-        """Its elapsed time is the timeout, not the work. The archive holds exactly this:
-        a `nohup npx vite … &` that burned 30s before the backgrounding guard existed."""
+        """Its elapsed time is the timeout, not the work, so it can never be averaged in.
+        It used to be discarded outright -- which meant a command that *only* ever timed
+        out never accumulated a sample and its ceiling could never rise off the default.
+        It is a lower bound, and `TimingCache` treats it as one."""
         store = SessionStore(tmp_path / "s.db")
         await store.open()
         try:
@@ -179,7 +182,10 @@ class TestTheHistoryComesFromWhatRampAlreadyRecorded:
                 entry, result=f"{TIMEOUT_MARKER} 30s and was killed. [no output]"
             )
 
-            assert await store.command_timings("/work") == []
+            rows = await store.command_timings("/work")
+
+            assert len(rows) == 1
+            assert rows[0][2] is False, "flagged as killed, not counted as a duration"
         finally:
             await store.close()
 

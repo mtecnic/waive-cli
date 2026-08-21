@@ -341,6 +341,9 @@ class RampApp(App[None]):
         self._thinking: Thinking | None = None
         self._reasoning = ""
         self._last_reasoning = ""
+        # Call ids already announced, so the second, detailed start event for the
+        # same call updates the lane rather than counting as another activity.
+        self._started_calls: set[str] = set()
         self._tokens = ""
         self._turn_done: asyncio.Future[TurnResult] | None = None
         # The run of same-kind tool calls currently folding into one transcript line,
@@ -458,11 +461,16 @@ class RampApp(App[None]):
         this is a progress indicator, not a record.
         """
         if isinstance(event, ev.ToolCallStartEvent):
+            # Only the detailed one. The stream publishes a first, argument-less event
+            # as soon as the *name* is known, and relaying that produced lines reading
+            # "Reading" with nothing after them.
+            if not event.arguments:
+                return
             detail = _running_detail(event.arguments)
             doing = verb(kind_of(event.name), running=True)
-            self.lane.relay(f"{origin[:8]} · {doing} {detail}".rstrip())
+            self.lane.relay(origin, f"{origin} · {doing} {detail}".rstrip())
         elif isinstance(event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)):
-            self.lane.relay("")
+            self.lane.relay(origin, "")
 
     async def on_unmount(self) -> None:
         if self.actor is not None:
@@ -616,6 +624,7 @@ class RampApp(App[None]):
         self.last_context = ""
         self.todos.show([])
         self.lane.clear()
+        self._started_calls.clear()
         self.prompt.suggest("")
 
         await self.transcript.remove_children()
@@ -979,7 +988,14 @@ class RampApp(App[None]):
                 await self._assistant.add_text(text)
                 self.transcript.scroll_end(animate=False)
 
-            case ev.ToolCallStartEvent(name=name, arguments=arguments):
+            case ev.ToolCallStartEvent(call_id=call_id, name=name, arguments=arguments):
+                # Two of these arrive per call: one when the name is known, one when the
+                # arguments have finished streaming. The first starts the lane promptly;
+                # the second only fills in which file, and must not be counted again.
+                if call_id in self._started_calls:
+                    self.lane.detail(_running_detail(arguments))
+                    return
+                self._started_calls.add(call_id)
                 await self._clear_thinking()
                 self._assistant = None
                 # The lane narrates in the present tense while the call runs. Nothing

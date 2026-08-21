@@ -78,7 +78,7 @@ class ActivityLane(Static):
         self._charms_shown = 0
         self._last_charm = 0.0
         self._charms_enabled = True
-        self._relay = ""
+        self._relay: dict[str, str] = {}
         self.display = False
 
     def on_mount(self) -> None:
@@ -95,7 +95,7 @@ class ActivityLane(Static):
             self._started = time.monotonic()
             self._charms_shown = 0
             self._last_charm = 0.0
-            self._relay = ""
+            self._relay.clear()
         else:
             self._count += 1
             self._detail = ""
@@ -114,20 +114,41 @@ class ActivityLane(Static):
         self._count = 0
         self._charms_shown = 0
         self._last_charm = 0.0
-        self._relay = ""
+        self._relay.clear()
         self.display = False
         self.update("")
 
-    def relay(self, text: str) -> None:
-        """What a subagent is doing right now, shown beneath the lane.
+    def relay(self, origin: str, text: str) -> None:
+        """What one subagent is doing right now, shown beneath the lane.
 
-        Only while something is running. Without this a writing delegation is a single
-        line reading "working with 3 subagents…" for minutes at a time, and there is no
-        way to tell a subagent running tests from one that has hung.
+        Keyed by subagent, because three of them run at once and a single string meant
+        last-writer-wins: the line flickered between three unrelated activities and told
+        you nothing about any of them. An empty ``text`` retires that subagent's line.
+
+        Only while something is running. Without this a delegation is one line reading
+        "the subagents are working…" for half a minute, with no way to tell one running
+        tests from one that has hung.
         """
-        self._relay = text
+        if text:
+            self._relay[origin] = text
+        else:
+            self._relay.pop(origin, None)
         if self._kind is not None:
             self._repaint()
+
+    def relay_clear(self) -> None:
+        """Retire every subagent line -- the delegation is over."""
+        if self._relay:
+            self._relay.clear()
+            if self._kind is not None:
+                self._repaint()
+
+    def detail(self, text: str) -> None:
+        """Fill in what the running activity is working on, without restarting it."""
+        if self._kind is None or not text or self._count > 1:
+            return
+        self._detail = text
+        self._repaint()
 
     def set_charms(self, enabled: bool) -> None:
         """Personality is opt-out. Compact density turns it off with everything else."""
@@ -179,14 +200,19 @@ class ActivityLane(Static):
         else:
             tail = ""
         line = f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}"
-        if self._relay:
-            line += "\n" + styled("faint", f"   {safe(self._relay)}")
+        for text in self._relay.values():
+            line += "\n" + styled("faint", f"   {safe(text)}")
         self.update(line)
 
     @property
     def relay_text(self) -> str:
         """Textual 8.x Static does not hand its content back; tests read this."""
-        return self._relay
+        return "\n".join(self._relay.values())
+
+    @property
+    def relay_lines(self) -> dict[str, str]:
+        """One line per subagent, keyed by whatever the runtime labelled it."""
+        return dict(self._relay)
 
 
 class ActivityGroup(Collapsible):

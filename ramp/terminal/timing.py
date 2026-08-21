@@ -29,15 +29,26 @@ from dataclasses import dataclass, field
 
 # Below this many samples the p95 is noise and the model's own guess is kept.
 MIN_SAMPLES = 3
+# Two kills before we believe a command is simply slow rather than broken once.
+MIN_FLOORS = 2
+# Modest next to SAFETY_FACTOR: a lower bound is weaker evidence than a duration.
+FLOOR_FACTOR = 1.5
 # Past runs are multiplied by this before becoming a ceiling. Generous on purpose: the
 # cost of a timeout that is too short is a killed command and a wasted round, and the
 # cost of one that is too long is bounded by the caller's ceiling.
 SAFETY_FACTOR = 2.5
 
+_DURATION = re.compile(r"[\d.]+[smhd]?")
 _SEGMENT = re.compile(r"&&|\|\||[;|]|\n")
 
 # Not the command, just how you get to it.
 _NAVIGATION = frozenset({"cd", "pushd", "popd", "export", "source", ".", "true", ":"})
+
+# Wrappers that run something else. `timeout 60 npx vitest run …` is a vitest run, and
+# bucketing it as `timeout` was 16% of one real session's commands -- which is why that
+# session's vitest never accumulated three samples and died at the default timeout.
+# Each maps to how many of its own arguments to skip before the real command begins.
+_WRAPPERS: dict[str, int] = {"timeout": 1, "nohup": 0, "time": 0, "env": 0, "stdbuf": 1}
 
 # A trailing filter tells you nothing about how long the pipeline took -- `… | tail -5`
 # is not a `tail` command. Preferred against only when nothing better is in the line.
@@ -51,6 +62,28 @@ _RUNNERS = frozenset(
     {"npm", "npx", "yarn", "pnpm", "uv", "poetry", "pipenv", "python", "python3",
      "node", "bun", "cargo", "go", "make", "docker"}
 )
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """Drop `timeout 60`, `nohup`, `env FOO=1` and friends to reach the real command."""
+    while tokens:
+        program = os.path.basename(tokens[0])
+        skip = _WRAPPERS.get(program)
+        if skip is None:
+            return tokens
+        del skip
+        rest = tokens[1:]
+        # Skip whatever belongs to the wrapper rather than to the command: its flags,
+        # any value a flag consumes (`timeout -k 5 30 pytest`), a bare duration, and
+        # `env`'s assignments. Anything left is the real command.
+        while rest and (
+            rest[0].startswith("-")
+            or _DURATION.fullmatch(rest[0])
+            or (program == "env" and "=" in rest[0] and not rest[0].startswith("/"))
+        ):
+            rest = rest[1:]
+        tokens = rest
+    return tokens
 
 
 def _unwrap(tokens: list[str]) -> str:
@@ -101,7 +134,8 @@ def command_kind(command: str) -> str:
         if not tokens:
             continue
 
-        if os.path.basename(tokens[0]) in _NAVIGATION:
+        tokens = _strip_wrappers(tokens)
+        if not tokens or os.path.basename(tokens[0]) in _NAVIGATION:
             continue
         program = _unwrap(tokens)
         # First real program wins, but a filter is only ever a placeholder.
@@ -145,6 +179,10 @@ class TimingCache:
 
     refresh_every: int = 20
     _samples: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
+    #: Runs killed by their own timeout. Never averaged -- their elapsed time is the
+    #: timeout, not the work -- but a command that has only ever been killed still tells
+    #: us it needs longer than that.
+    _floors: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     _since_refresh: int = 0
     _loaded: bool = False
 
@@ -152,21 +190,37 @@ class TimingCache:
     def stale(self) -> bool:
         return not self._loaded or self._since_refresh >= self.refresh_every
 
-    def load(self, rows: Sequence[tuple[str, float]]) -> None:
-        """Replace the cache from ``(command, elapsed_ms)`` pairs."""
+    def load(self, rows: Sequence[tuple[str, float, bool]]) -> None:
+        """Replace the cache from ``(command, elapsed_ms, completed)`` triples."""
         samples: dict[str, list[float]] = defaultdict(list)
-        for command, elapsed in rows:
-            samples[command_kind(command)].append(elapsed)
+        floors: dict[str, list[float]] = defaultdict(list)
+        for command, elapsed, completed in rows:
+            (samples if completed else floors)[command_kind(command)].append(elapsed)
         self._samples = samples
+        self._floors = floors
         self._since_refresh = 0
         self._loaded = True
 
-    def observe(self, command: str, elapsed_ms: float) -> None:
-        """Fold in a run that just finished, so a long turn learns within itself."""
-        self._samples[command_kind(command)].append(elapsed_ms)
+    def observe(self, command: str, elapsed_ms: float, completed: bool = True) -> None:
+        """Fold in a run that just finished, so a long turn learns within itself.
+
+        A killed run goes to the floors, never the samples: its elapsed time is the
+        timeout, so averaging it in would teach the derivation to wait ever longer for
+        something that hung.
+        """
+        bucket = self._samples if completed else self._floors
+        bucket[command_kind(command)].append(elapsed_ms)
         self._since_refresh += 1
 
     def timeout_for(self, command: str, requested: float, *, ceiling: float) -> float:
-        return derive_timeout(
-            requested, self._samples.get(command_kind(command), []), ceiling=ceiling
-        )
+        kind = command_kind(command)
+        derived = derive_timeout(requested, self._samples.get(kind, []), ceiling=ceiling)
+        if derived > requested:
+            return derived
+        # Nothing has ever completed. If it has been killed more than once, it needs
+        # longer than the longest kill -- otherwise the ceiling can never rise off the
+        # default and the command times out forever.
+        floors = self._floors.get(kind, [])
+        if len(floors) < MIN_FLOORS:
+            return derived
+        return max(requested, min(ceiling, max(floors) / 1000 * FLOOR_FACTOR))

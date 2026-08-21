@@ -424,7 +424,10 @@ class TestDelegateTool:
         assert result.is_error
         assert "cannot delegate again" in result.content
 
-    async def test_too_many_goals_is_refused(self, workspace: Path) -> None:
+    async def test_absurdly_many_goals_are_refused(self, workspace: Path) -> None:
+        """The cap is now well above `max_subagents` -- the semaphore queues the rest --
+        because refusing cost a whole round and made the model re-plan its fan-out.
+        It still refuses a number that is clearly a mistake."""
         from ramp.agent.delegation import Delegator
         from ramp.config.schema import PermissionConfig
         from ramp.permission.manager import PermissionManager
@@ -440,8 +443,10 @@ class TestDelegateTool:
             delegator=Delegator(lambda p: asyncio.sleep(0, result="x")),  # type: ignore[arg-type]
         )
 
+        # Nine is what a real session asked for, one question per subsystem, and it is
+        # now accepted and queued. Thirty is a mistake worth naming.
         result = await registry.execute(
-            "delegate", {"goals": [f"q{i}" for i in range(9)]}, context
+            "delegate", {"goals": [f"q{i}" for i in range(30)]}, context
         )
         assert result.is_error
         assert "at most" in result.content

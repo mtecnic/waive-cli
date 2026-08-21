@@ -138,7 +138,9 @@ class TerminalTool(ToolBase[TerminalInput]):
             max_output=context.max_output_bytes,
             derived_timeout=timeout > args.timeout,
         )
-        session.timings.observe(args.command, result.duration_ms)
+        session.timings.observe(
+            args.command, result.duration_ms, completed=not result.timed_out
+        )
         return ToolResult(
             content=result.render(context.max_result_chars),
             is_error=not result.ok,

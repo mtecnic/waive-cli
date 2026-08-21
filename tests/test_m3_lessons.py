@@ -1,0 +1,231 @@
+"""What one long, successful run exposed.
+
+Session `d3acf488` built Meridian's M3 milestone from three human messages: 338 model
+iterations, 48 minutes of work, 3,527 lines with a 3.4:1 test ratio, typecheck clean and
+192 tests green. Reading its log line by line turned up six defects, one of which caps
+how long any session can run at all.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from ramp.terminal.foreground import CommandResult
+from ramp.terminal.timing import TimingCache, command_kind
+
+
+class TestCompactionCanActuallySummarise:
+    """The tail of the M3 run repeats, six times:
+
+        compaction needed but not performed: the summariser returned nothing
+
+    Reproduced against that transcript: 105,735 chars in, and with thinking on the model
+    spent 7,731 characters reasoning and emitted a zero-character summary -- the whole
+    token budget gone before a word of output. With thinking off, 4,252 characters of
+    summary. Third instance of this trap in ramp, after vision turns and the suggester.
+    """
+
+    async def test_the_request_disables_thinking(self, workspace, isolated_home) -> None:  # type: ignore[no-untyped-def]
+        """Asserted on the request that actually goes out, because that is the property
+        which silently regressed twice before."""
+        from ramp.cli.runtime import Runtime
+        from ramp.provider.endpoint import Endpoint
+        from ramp.provider.registry import ResolvedModel
+        from ramp.provider.stream import Completion
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        sent = []
+        try:
+            endpoint = Endpoint("test", "http://test.invalid")
+
+            async def capture(request):  # type: ignore[no-untyped-def]
+                sent.append(request)
+                return Completion(text="a summary")
+
+            endpoint.complete_nonstreaming = capture  # type: ignore[method-assign]
+            resolved = ResolvedModel(
+                provider="test",
+                model_id="test",
+                endpoint=endpoint,
+                context_window=100_000,
+                context_window_measured=False,
+            )
+
+            async def one_endpoint(_ref=None):  # type: ignore[no-untyped-def]
+                return resolved
+
+            runtime.providers.resolve = one_endpoint  # type: ignore[method-assign]
+            await runtime._build_compaction().summarizer("user: hello\nassistant: hi")
+        finally:
+            await runtime.aclose()
+
+        assert sent, "the summariser never called the endpoint"
+        assert sent[0].extra["chat_template_kwargs"] == {"enable_thinking": False}
+
+    def test_the_budget_fits_a_real_summary(self) -> None:
+        """A long transcript summarises to ~1,100 tokens; at 2,000 a big one clipped."""
+        from ramp.cli.runtime import COMPACTION_TOKENS
+
+        assert COMPACTION_TOKENS >= 4000
+
+
+class TestWrappedCommandsAreNotTheCommand:
+    """`timeout 60 npx vitest run …` bucketed as `timeout` -- 30 of 186 commands in the
+    M3 run, because the model has adopted the pattern. That is *why* its vitest run never
+    accumulated three samples and died at the default timeout."""
+
+    @pytest.mark.parametrize(
+        "command,kind",
+        [
+            ("timeout 60 npx vitest run src/test/x.ts", "npx-vitest"),
+            ("cd /x && timeout 120 npm run typecheck", "npm-typecheck"),
+            ("timeout -k 5 30 pytest -q", "pytest"),
+            ("timeout 30s make test", "make-test"),
+            ("nohup npx vite --port 5173", "npx-vite"),
+            ("env NODE_ENV=test npx jest", "npx-jest"),
+        ],
+    )
+    def test_the_wrapper_is_skipped(self, command: str, kind: str) -> None:
+        assert command_kind(command) == kind
+
+    def test_a_command_that_merely_takes_a_number_is_untouched(self) -> None:
+        """`sleep 30` is not a wrapper, and treating it as one would bucket it as `30`."""
+        assert command_kind("sleep 30") == "sleep"
+
+
+class TestASearchThatFindsNothing:
+    """grep exits 1 for "no matches". Ramp called that a tool error, and under `hybrid`
+    reasoning every error buys the next step a full round of thinking about what went
+    wrong -- twice in the M3 run, for nothing."""
+
+    def _result(self, command: str, exit_code: int, stdout: str = "", stderr: str = "") -> CommandResult:
+        return CommandResult(
+            command=command,
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            duration_ms=10.0,
+        )
+
+    def test_an_empty_grep_is_a_result(self) -> None:
+        result = self._result("grep -rn nothing src/", 1)
+
+        assert result.found_nothing
+        assert result.ok
+        assert result.render() == "no matches"
+
+    def test_a_real_grep_error_is_still_an_error(self) -> None:
+        """Exit 2 means grep itself failed -- a bad flag, an unreadable file."""
+        result = self._result("grep --bogus x f", 2, stderr="unrecognized option")
+
+        assert not result.found_nothing
+        assert not result.ok
+
+    def test_grep_that_matched_is_unaffected(self) -> None:
+        assert self._result("grep x f", 0, stdout="x\n").ok
+
+    def test_every_other_program_keeps_the_shell_contract(self) -> None:
+        """Narrow on purpose. `false` exits 1 and means what it says."""
+        assert not self._result("false", 1).found_nothing
+        assert not self._result("npm run build", 1).found_nothing
+
+
+class TestACutOffToolCall:
+    """An 8,356-character `write_file` arrived clipped mid-expression with
+    `finish_reason: stop`, so the model was told only that its JSON was invalid and
+    reissued the same oversized call."""
+
+    def _detail(self, raw: str, truncated: bool = False) -> str:
+        from ramp.provider.stream import _finalise_call, _PartialCall
+
+        call = _finalise_call(
+            _PartialCall(index=0, id="c1", name="write_file", args=[raw]),
+            truncated=truncated,
+        )
+        assert call.error is not None
+        return call.error.detail
+
+    def test_an_unterminated_string_is_read_as_truncation(self) -> None:
+        detail = self._detail('{"path": "a.ts", "content": "const x = 1')
+
+        assert "cut off" in detail
+        assert "in parts" in detail, "it must say what to do instead"
+
+    def test_genuinely_malformed_json_keeps_the_old_message(self) -> None:
+        detail = self._detail("{not json at all}")
+
+        assert "not valid JSON" in detail
+
+    def test_the_reported_finish_reason_still_counts(self) -> None:
+        detail = self._detail('{"path": ', truncated=True)
+
+        assert "cut off" in detail
+
+
+class TestACommandThatOnlyEverTimesOut:
+    """Killed runs are kept out of the samples -- their elapsed time is the timeout, not
+    the work. But discarding them outright meant a command that only ever timed out never
+    accumulated a sample, so its ceiling could never rise off the default."""
+
+    def test_two_kills_raise_the_ceiling(self) -> None:
+        cache = TimingCache()
+        cache.load([])
+        for _ in range(2):
+            cache.observe("npx vitest run x", 120_000, completed=False)
+
+        assert cache.timeout_for("npx vitest run x", 120, ceiling=600) > 120
+
+    def test_one_kill_is_not_yet_evidence(self) -> None:
+        cache = TimingCache()
+        cache.load([])
+        cache.observe("npx vitest run x", 120_000, completed=False)
+
+        assert cache.timeout_for("npx vitest run x", 120, ceiling=600) == 120
+
+    def test_a_kill_never_becomes_a_duration(self) -> None:
+        """The original bug: feeding the timeout back as if it were how long the work
+        took teaches ramp to wait ever longer for something that hung."""
+        cache = TimingCache()
+        cache.load([("npx vitest run x", 120_000, False)] * 5 + [("npx vitest run x", 8_000, True)] * 3)
+
+        # Three clean runs at 8s must win over five kills at 120s.
+        assert cache.timeout_for("npx vitest run x", 10, ceiling=600) == pytest.approx(20.0)
+
+    def test_the_ceiling_still_binds(self) -> None:
+        cache = TimingCache()
+        cache.load([("npx vitest run x", 600_000, False)] * 4)
+
+        assert cache.timeout_for("npx vitest run x", 120, ceiling=300) == 300
+
+
+class TestTheFanOutIsAccepted:
+    """The model asked for nine parallel investigations -- one per subsystem, exactly what
+    the delegation prompt now asks for -- and lost a round to a refusal."""
+
+    def test_more_goals_than_concurrency_are_allowed(self) -> None:
+        from ramp.tool.builtin.delegate import MAX_TASKS
+
+        assert MAX_TASKS >= 9, "nine is what it actually asked for"
+
+    async def test_they_run_at_the_configured_concurrency(self) -> None:
+        import asyncio
+
+        from ramp.agent.delegation import DelegationTask, Delegator, SubagentOutcome
+
+        running = 0
+        peak = 0
+
+        async def runner(task: DelegationTask) -> SubagentOutcome:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.05)
+            running -= 1
+            return SubagentOutcome(summary=task.goal, files_changed=[], diff="", workdir="")
+
+        results = await Delegator(runner=runner, max_concurrent=3).delegate_all(
+            [DelegationTask(goal=f"q{i}") for i in range(9)]
+        )
+
+        assert len(results) == 9, "every question is answered"
+        assert peak <= 3, "but never more than three at once"
