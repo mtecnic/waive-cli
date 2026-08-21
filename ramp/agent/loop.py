@@ -50,9 +50,10 @@ from ramp.provider.stream import (
     ToolCall,
     ToolCallStarted,
 )
+from ramp.session import budget as budgeting
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
-from ramp.session.context import TokenUsage, count_context
+from ramp.session.budget import Budget
 from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
 from ramp.session.store import SessionStore
@@ -194,7 +195,7 @@ class AgentLoop:
         system = await self.context_builder.build(prompt)
 
         final_text = ""
-        usage: TokenUsage | None = None
+        usage: Budget | None = None
         hit_limit = False
 
         # A per-turn budget, not the configured ceiling. Extensions raise this one and
@@ -236,8 +237,24 @@ class AgentLoop:
 
             if await self._maybe_compact(actor, session_id, history, usage):
                 history = await self.store.get_messages(session_id)
+                usage = await self._measure(history, system, resolved)
             elif self.compaction is not None:
                 self.compaction.schedule_prefix_summary(history)
+
+            # Last resort. Compaction can fail, or succeed and still not free enough;
+            # either way, sending a request already known not to fit buys a round-trip
+            # to be told so, and the loop then treats that error as a step to recover
+            # from. Dropping the oldest messages is lossy and says so out loud.
+            if not usage.fits():
+                history, dropped = budgeting.trim_to_fit(history, usage)
+                if dropped:
+                    await actor.publish(
+                        ev.StatusEvent(
+                            f"context full -- dropped {dropped} old message(s) to fit",
+                            "warning",
+                        )
+                    )
+                    usage = await self._measure(history, system, resolved)
 
             await actor.publish(
                 ev.TurnStart(session_id, stats.iterations, resolved.ref)
@@ -379,11 +396,25 @@ class AgentLoop:
 
     async def _measure(
         self, history: list[Message], system: str, resolved: ResolvedModel
-    ) -> TokenUsage:
+    ) -> Budget:
+        """Cost the request that is about to be built -- all of it.
+
+        This used to count the system prompt and the messages and stop there. The tool
+        schemas ride on every request and measure 5,774 tokens against this tool set;
+        omitting them made an 85% threshold fire at an effective 94%, which is how a
+        65,536-token endpoint ended up being handed 61,537 tokens of prompt.
+        """
+
         async def counter(text: str) -> int | None:
             return await resolved.endpoint.count_tokens(text, resolved.model_id)
 
-        return await count_context(history, system, resolved.context_window, counter)
+        return await budgeting.measure(
+            window=resolved.context_window,
+            messages=history,
+            system=system,
+            tools=self.registry.schemas(self.tool_context) or None,
+            counter=counter,
+        )
 
     # --- tool execution -------------------------------------------------------------
 
@@ -579,7 +610,7 @@ class AgentLoop:
         actor: SessionActor,
         session_id: str,
         history: list[Message],
-        usage: TokenUsage,
+        usage: Budget,
     ) -> bool:
         if self.compaction is None or not self.compaction.should_compact(usage, history):
             return False

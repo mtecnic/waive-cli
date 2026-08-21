@@ -49,6 +49,7 @@ from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
+from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
@@ -73,14 +74,15 @@ COMPACTION_TOKENS = 4000
 # Under-estimating costs a slightly shorter summary; over-estimating costs the whole
 # request, so this errs low deliberately.
 CHARS_PER_TOKEN = 3.0
-# Room for the summariser's system prompt and the chat template's own scaffolding. The
-# failure this guards against overshot by exactly one token, so "close enough" is not.
-SUMMARY_OVERHEAD_TOKENS = 512
 
 
-def _summary_budget(window: int) -> int:
-    """Characters of transcript the summariser can be given, given its own window."""
-    usable = max(0, window - COMPACTION_TOKENS - SUMMARY_OVERHEAD_TOKENS)
+def _summary_budget(window: int, *, reserve: int = COMPACTION_TOKENS) -> int:
+    """Characters of input this model can be given, once its answer is set aside.
+
+    Shares `TEMPLATE_OVERHEAD` with `ramp.session.budget` rather than keeping a second
+    private constant: two notions of "how much room is left" is how the first one drifts.
+    """
+    usable = max(0, window - reserve - TEMPLATE_OVERHEAD)
     return int(usable * CHARS_PER_TOKEN)
 
 
@@ -654,7 +656,11 @@ class Runtime:
                 completion = await resolved.endpoint.complete_nonstreaming(
                     ChatRequest(
                         model=resolved.model_id,
-                        messages=list(messages),
+                        # Budgeted for the same reason compaction is: the input is a
+                        # task, an answer and a file list, none of which are bounded,
+                        # and the mechanical model is deliberately the smallest one.
+                        messages=_fit(list(messages), _summary_budget(
+                            resolved.context_window, reserve=200)),
                         temperature=0.3,
                         # A reasoning model spends its whole budget on `reasoning` and
                         # never reaches `content`: at 60 tokens Qwen3 returned an empty

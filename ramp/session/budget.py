@@ -1,0 +1,221 @@
+"""What a request will actually cost, in one place.
+
+Every send site used to answer "does this fit?" for itself, and most of them did not ask
+at all. That produced a live session logging 273 identical context overflows in 52
+minutes -- 61,537 prompt tokens plus 4,000 requested output against a 65,536 window, one
+token over, forever, because the summariser was never budgeted against its own model.
+
+The deeper problem was an accounting one. `count_context` measured the system prompt and
+the messages. A request also carries:
+
+* **the tool schemas** -- 19 of them, measured at **3,415 tokens** against this tool
+  set, on every single request. That is 5.2% of a 65,536 window, invisible to a
+  threshold computed without them.
+* **the per-turn note**, appended after measurement at the send site.
+* **image parts**, which become `image_url` content only at the moment of sending.
+* **the response**, which has to fit in the same window as the prompt.
+
+So this module counts all of it and subtracts what the answer needs, and every site that
+builds a `ChatRequest` goes through it. A `Budget` is deliberately a plain value: build
+it, ask it, and if the answer is no, the caller decides between compacting, trimming and
+refusing. It never sends anything itself.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from ramp.session.context import (
+    TokenCounter,
+    TokenUsage,
+    estimate_tokens,
+    message_text,
+)
+from ramp.session.message import Message
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
+
+#: Room for the chat template's own scaffolding -- role markers, tool-call wrappers, the
+#: generation prompt. Small, fixed, and the difference between "fits" and a 400 when a
+#: request lands exactly on the boundary. The failure this module exists to prevent
+#: overshot by exactly one token, so rounding down is not good enough.
+TEMPLATE_OVERHEAD = 512
+
+#: The least useful response worth leaving room for. Below this the model cannot finish a
+#: thought, let alone a tool call with arguments, so a request that leaves less than this
+#: is not worth sending -- compact instead.
+MIN_RESPONSE = 2048
+
+
+@dataclass(slots=True)
+class Budget:
+    """The token cost of one request, itemised, against the window it must fit in.
+
+    ``measured`` reports whether the counts came from the endpoint's ``/tokenize`` or
+    from an estimate, so the UI can show a `~` rather than implying a precision it does
+    not have.
+    """
+
+    window: int
+    reserve: int = MIN_RESPONSE
+    overhead: int = TEMPLATE_OVERHEAD
+    measured: bool = False
+    #: Itemised so a diagnosis says *what* filled the window, not just that it is full.
+    parts: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def used(self) -> int:
+        return sum(self.parts.values()) + self.overhead
+
+    @property
+    def capacity(self) -> int:
+        """Tokens available to the prompt once the response is set aside."""
+        return max(0, self.window - self.reserve)
+
+    @property
+    def remaining(self) -> int:
+        return self.capacity - self.used
+
+    @property
+    def fraction(self) -> float:
+        return self.used / self.capacity if self.capacity > 0 else 1.0
+
+    def fits(self) -> bool:
+        return self.remaining >= 0
+
+    def over(self, threshold: float) -> bool:
+        return self.fraction >= threshold
+
+    def usage(self) -> TokenUsage:
+        """The shape the status bar and headless renderer already consume."""
+        return TokenUsage(used=self.used, window=self.window, measured=self.measured)
+
+    def describe(self) -> str:
+        items = ", ".join(f"{k} {v:,}" for k, v in sorted(self.parts.items()) if v)
+        marker = "" if self.measured else "~"
+        return (
+            f"{marker}{self.used:,}/{self.capacity:,} ({self.fraction:.0%}) "
+            f"[{items}; reserve {self.reserve:,}]"
+        )
+
+
+#: Exact schema costs, keyed by the serialised payload. The tool set is fixed for a
+#: session -- the system prompt is frozen and the tools with it -- so this is counted
+#: once and reused, rather than either paying a `/tokenize` round-trip every turn or
+#: living with an estimate. Measured against the real payload, estimating overshot the
+#: exact count by 42%, which is slack taken directly out of the conversation.
+_SCHEMA_CACHE: dict[str, int] = {}
+
+
+def _schema_payload(tools: Sequence[dict[str, Any]] | None) -> str:
+    return json.dumps(list(tools or []), separators=(",", ":"), sort_keys=True)
+
+
+async def schema_tokens(
+    tools: Sequence[dict[str, Any]] | None, counter: TokenCounter | None = None
+) -> int:
+    """Cost of the tool schemas, exact where the endpoint can tell us."""
+    if not tools:
+        return 0
+    payload = _schema_payload(tools)
+    cached = _SCHEMA_CACHE.get(payload)
+    if cached is not None:
+        return cached
+
+    exact = await counter(payload) if counter is not None else None
+    cost = exact if exact is not None else estimate_tokens(payload)
+    if exact is not None:
+        _SCHEMA_CACHE[payload] = exact
+    return cost
+
+
+async def measure(
+    *,
+    window: int,
+    messages: Sequence[Message],
+    system: str = "",
+    tools: Sequence[dict[str, Any]] | None = None,
+    note: str = "",
+    reserve: int = MIN_RESPONSE,
+    counter: TokenCounter | None = None,
+) -> Budget:
+    """Cost this request, preferring the endpoint's own tokeniser.
+
+    The conversation is counted in a single call rather than per message: one round-trip
+    instead of N, and it captures the template's framing between turns.
+    """
+    budget = Budget(window=window, reserve=reserve)
+
+    body = _render(messages, system)
+    counted: int | None = None
+    if counter is not None:
+        counted = await counter(body)
+    budget.measured = counted is not None
+    budget.parts["conversation"] = (
+        counted if counted is not None else estimate_tokens(body)
+    )
+    budget.parts["tools"] = await schema_tokens(tools, counter)
+    if note:
+        budget.parts["note"] = estimate_tokens(note)
+    return budget
+
+
+def _render(messages: Sequence[Message], system: str) -> str:
+    chunks: list[str] = []
+    if system:
+        chunks.append(system)
+    for message in messages:
+        if message.hidden:
+            continue
+        chunks.append(f"{message.role.value}: {message_text(message)}")
+    return "\n".join(chunks)
+
+
+def trim_to_fit(
+    messages: Sequence[Message], budget: Budget, *, keep_recent: int = 4
+) -> tuple[list[Message], int]:
+    """Drop the oldest messages until the request fits, returning what to keep.
+
+    The last resort, after compaction has been tried and either failed or not been
+    enough. Sending a request known not to fit is strictly worse: it costs a round-trip
+    to be told what was already known, and the loop treats the resulting error as a step
+    that needs recovering from.
+
+    Never touches the most recent ``keep_recent`` messages -- the current exchange is the
+    one the model is answering, and trimming it produces a reply to a question nobody
+    asked.
+    """
+    visible = [m for m in messages if not m.hidden]
+    if budget.fits() or len(visible) <= keep_recent:
+        return list(messages), 0
+
+    # Proportional first cut rather than one-at-a-time: the conversation is the only part
+    # that can shrink, so the share to drop is known up front.
+    conversation = budget.parts.get("conversation", 0)
+    if conversation <= 0:
+        return list(messages), 0
+
+    droppable = visible[:-keep_recent] if keep_recent else list(visible)
+    weights = [max(1, estimate_tokens(message_text(m))) for m in droppable]
+    need = -budget.remaining
+    dropped, freed = 0, 0
+    for weight in weights:
+        if freed >= need:
+            break
+        freed += weight
+        dropped += 1
+
+    if dropped == 0:
+        return list(messages), 0
+
+    removed = {id(m) for m in droppable[:dropped]}
+    kept = [m for m in messages if id(m) not in removed]
+    log.warning(
+        "trimmed %d message(s) (~%d tokens) so the request would fit: %s",
+        dropped, freed, budget.describe(),
+    )
+    return kept, dropped

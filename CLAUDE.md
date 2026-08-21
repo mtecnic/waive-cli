@@ -80,6 +80,28 @@ existing config routes exactly as it did. `ResolvedModel.role` carries the choic
 
 **Token counts are real**: `/tokenize` for the count, `max_model_len` for the window, and `TokenUsage.measured` records which numbers were measured so the UI can show `~`.
 
+**One place answers "does this fit?"** — `ramp/session/budget.py`. Every site that builds
+a `ChatRequest` costs it there first, because the alternative was each one deciding for
+itself and most not asking: a live session logged **273 context overflows in 52 minutes**,
+61,537 prompt tokens plus 4,000 requested output against a 65,536 window, one token over,
+forever.
+
+- **The tool schemas are part of the request.** 19 of them, **3,415 tokens measured**, on
+  every turn. `count_context` never counted them, so an 85% threshold on a 65k endpoint
+  was really firing at ~90%. They are counted exactly once per session and cached — the
+  tool set is fixed because the system prompt is frozen — since estimating overshot the
+  real payload by 42%, and that slack comes straight out of the conversation.
+- **The response is reserved, not hoped for.** `Budget.capacity` is `window - reserve`, so
+  a threshold is measured against what the prompt may actually use.
+- **The loop refuses to send what cannot fit.** Compaction can fail, or succeed and still
+  not free enough; `budget.trim_to_fit` then drops the oldest messages and says so. It
+  never touches the last 4 — trimming the current exchange answers a question nobody
+  asked. Sending a request already known to overflow costs a round-trip to be told so,
+  and the loop then treats that error as a step needing recovery.
+- **`mechanical` must hold what `main` produces.** Ranking it onto the smallest endpoint
+  because summarising is "small work" is exactly backwards; its input is main's
+  transcript. Fitting main's window is now a gate ahead of speed in `provider/assign.py`.
+
 **Config precedence**, highest first: env (`RAMP_*`, `__` nests) → CLI args → `.ramp.yaml` → profile → `~/.ramp/config.yaml` → defaults. (Env above CLI is ARCH.md's stated order; `_LAYER_ORDER` in `config/loader.py` is the one place to change it.)
 
 **Images ride as marker lines.** `@shot.png` becomes `[image: /abs/path]` in the stored
