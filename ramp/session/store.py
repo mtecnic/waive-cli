@@ -121,16 +121,6 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 CREATE INDEX IF NOT EXISTS idx_checkpoints_session
     ON checkpoints(session_id, id DESC);
 
--- How far each session has been exported to the git archive. A table rather than a
--- state file: it shares a connection with the messages it describes, so "read up to N,
--- record N" cannot interleave with a concurrent write; it gets ON DELETE CASCADE
--- cleanup for free; and it is per-profile automatically, because the database is.
---
--- Note this is a NEW table, deliberately. CREATE TABLE IF NOT EXISTS re-runs on every
--- open(), so it appears on databases that already exist. A new *column* would not --
--- there is no ALTER TABLE path anywhere and SCHEMA_VERSION is written but never read,
--- so a column addition works on a fresh database and silently does nothing on a real
--- one. See tests/test_archive.py::test_a_new_table_appears_in_an_existing_database.
 -- Facts about a message that are not the message. `synthetic` marks a row ramp wrote
 -- in the user's voice -- today only the compaction summary, which has to be role='user'
 -- because a second system message mid-conversation confuses local models. Stored here
@@ -168,6 +158,35 @@ CREATE TABLE IF NOT EXISTS compaction_runs (
     error           TEXT
 );
 
+-- Facts about the request that produced an assistant message, which the message itself
+-- cannot carry.
+--
+-- "Model-visible means logged": anything reaching a model request should be
+-- reconstructable afterwards. Three things were not. Whether thinking was disabled is a
+-- per-request decision with a large effect on the reply and was unrecoverable. The tool
+-- schemas ride on every request and are 3,415 tokens against this tool set, and the
+-- offered set is *not* stable within a session -- `registry.available()` filters on
+-- service-probe TTLs and live permission policy -- so a digest says when it changed.
+--
+-- A digest rather than the payload: the schemas are large, repeat every turn, and would
+-- be indexed by `messages_fts` if they lived in a message.
+CREATE TABLE IF NOT EXISTS request_facts (
+    message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    key             TEXT NOT NULL,
+    value           TEXT NOT NULL,
+    PRIMARY KEY (message_id, key)
+);
+
+-- How far each session has been exported to the git archive. A table rather than a
+-- state file: it shares a connection with the messages it describes, so "read up to N,
+-- record N" cannot interleave with a concurrent write; it gets ON DELETE CASCADE
+-- cleanup for free; and it is per-profile automatically, because the database is.
+--
+-- Note this is a NEW table, deliberately. CREATE TABLE IF NOT EXISTS re-runs on every
+-- open(), so it appears on databases that already exist. A new *column* would not --
+-- there is no ALTER TABLE path anywhere and SCHEMA_VERSION is written but never read,
+-- so a column addition works on a fresh database and silently does nothing on a real
+-- one. See tests/test_archive.py::test_a_new_table_appears_in_an_existing_database.
 CREATE TABLE IF NOT EXISTS archive_state (
     session_id      TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     last_message_id INTEGER NOT NULL DEFAULT 0,
@@ -545,6 +564,22 @@ class SessionStore:
         ) as cursor:
             row = await cursor.fetchone()
         return int(row["n"]) if row else 0
+
+    async def record_request_facts(self, message_id: int, facts: dict[str, str]) -> None:
+        """Attach what produced this assistant message: thinking flag, tool digest."""
+        if not message_id or not facts:
+            return
+        await self.db.executemany(
+            "INSERT OR REPLACE INTO request_facts (message_id, key, value) VALUES (?, ?, ?)",
+            [(message_id, key, value) for key, value in facts.items()],
+        )
+        await self.db.commit()
+
+    async def request_facts(self, message_id: int) -> dict[str, str]:
+        cursor = await self.db.execute(
+            "SELECT key, value FROM request_facts WHERE message_id = ?", (message_id,)
+        )
+        return {str(k): str(v) for k, v in await cursor.fetchall()}
 
     async def begin_compaction(self, session_id: str, trigger: str) -> int:
         """Open a compaction record and return its id. Committed before the work starts."""

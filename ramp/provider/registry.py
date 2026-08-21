@@ -70,6 +70,7 @@ class ProviderRegistry:
             url=provider.url,
             api_key=provider.api_key,
             timeout=float(provider.timeout),
+            streaming=provider.streaming,
         )
         self._endpoints[provider.name] = endpoint
         return endpoint

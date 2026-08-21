@@ -79,6 +79,25 @@ class TerminalTool(ToolBase[TerminalInput]):
     # `mutates` stays True: the registry must keep withholding the shell by default,
     # because most of what it does writes. Plan mode is the exception, and it is handled
     # below rather than by flipping this -- see `available_in_plan_mode`.
+    def json_schema(self, context: ToolContext | None = None) -> dict[str, Any]:
+        """Declare the timeout bounds this deployment actually enforces.
+
+        The default and the ceiling are part of the text the model reads, so a config
+        that cannot reach them controls nothing. `terminal.default_timeout` and
+        `terminal.max_timeout` were declared, documented in `ramp config --explain`, and
+        read by nobody: the schema took its numbers from the module constants below.
+        """
+        schema = super().json_schema(context)
+        config = getattr(context, "config", None)
+        terminal = getattr(config, "terminal", None)
+        if terminal is None:
+            return schema
+        field = schema["function"]["parameters"]["properties"].get("timeout")
+        if isinstance(field, dict):
+            field["default"] = int(terminal.default_timeout)
+            field["maximum"] = int(terminal.max_timeout)
+        return schema
+
     async def run(self, args: TerminalInput, context: ToolContext) -> ToolResult:
         if context.read_only and not readonly_shell.is_read_only(args.command):
             raise ToolError(
@@ -134,7 +153,7 @@ class TerminalTool(ToolBase[TerminalInput]):
             args.command,
             context.workdir,
             timeout=timeout,
-            state=session.shell,
+            state=session.state_for_next_command(),
             max_output=context.max_output_bytes,
             derived_timeout=timeout > args.timeout,
         )
