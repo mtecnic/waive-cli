@@ -18,6 +18,7 @@ uv run pytest tests/test_patch.py -q # one file
 uv run ruff check ramp/ tests/ scripts/ evals/
 uv run mypy ramp/
 uv run python scripts/deadcode.py    # unreferenced-symbol sweep; must stay clean
+uv run python scripts/duplication.py # same logic in two files; must stay clean
 uv run python evals/run.py           # agent task corpus against a live model
 ```
 
@@ -228,7 +229,13 @@ Each of these was a real, shipped bug in the prior attempt at this spec. Do not 
 12. **`ramp/util/git.py` is the only place a git subprocess is spawned**, aside from
     `checkpoint.py` and `workspace.py`, which return `None` on failure on purpose. It
     had drifted to four copies before; `worktree.py` now wraps it.
-13. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
+13. **Loop hygiene advises; it never vetoes.** A repeated call earns an escalating
+    reminder injected as a stored message, and the model decides. Stopping the turn to
+    ask blocks an autonomous run on a human answer, and fires on the commonest correct
+    workflow — edit, re-check, edit, re-check — where the command repeats by necessity.
+    Bookkeeping tools are *transparent* to the chain rather than resetting it, so `todo`
+    between two identical searches cannot launder a loop.
+14. **Permission asks are serialised** by a lock in `PermissionManager`. Four subagents
     racing on one modal means the user sees the last dialog and answers it for all of
     them, and "allow for this session" never takes effect for the losers.
 
@@ -345,6 +352,12 @@ until `archive.remote` and `archive.push` are both set.
 
 - Every module needs a *behavioural* test — one that exercises what the module is for, not that objects construct.
 - `scripts/deadcode.py` must stay clean. Speculative code is deleted, not committed.
+- `scripts/duplication.py` must stay clean too. `deadcode` finds what nothing calls;
+  this finds the same logic written twice, which is the failure with actual history
+  here — `_release` was pasted into four modules while six other spawn sites had none.
+  It found `GIT_TIMEOUT` defined three times with two values, and a second copy of
+  `is_repo` in `worktree.py`. A deliberate duplicate goes in `ALLOWED` **with its
+  reason**: an unexplained entry is indistinguishable from one nobody fixed.
 - Exercise new work against `192.168.86.24:8000`, not a mock. Mocks are for adversarial edge cases and sit *below* the parser.
 - `evals/run.py` is the regression signal for prompt and loop changes; results append to `evals/results.jsonl`.
 

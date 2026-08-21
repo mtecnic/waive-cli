@@ -22,7 +22,12 @@ from ramp.util.proc import release
 
 log = get_logger(__name__)
 
-GIT_TIMEOUT = 30.0
+# Deliberately shorter than `ramp.util.git.CHECKPOINT_GIT_TIMEOUT`. Checkpointing runs before a
+# turn's first mutating call, so it is on the interactive path, and a checkpoint that
+# cannot be taken quickly is one worth skipping -- these calls return None on failure by
+# design. A distinct name because it is a distinct policy: two definitions of
+# `CHECKPOINT_GIT_TIMEOUT` that disagree read as an accident, and one of them always is.
+CHECKPOINT_GIT_TIMEOUT = 30.0
 
 
 @dataclass(slots=True)
@@ -182,7 +187,7 @@ class GitCheckpointer:
         try:
             try:
                 stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), timeout=GIT_TIMEOUT
+                    process.communicate(), timeout=CHECKPOINT_GIT_TIMEOUT
                 )
             except TimeoutError:
                 with contextlib.suppress(ProcessLookupError):

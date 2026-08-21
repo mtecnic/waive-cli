@@ -37,12 +37,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.file import ignore as ignore_rules
-from ramp.util.git import GitError, run_git
+from ramp.util.git import GIT_TIMEOUT, GitError, is_repo, run_git
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
-GIT_TIMEOUT = 60.0
+# The same policy as `ramp.util.git.GIT_TIMEOUT`, imported rather than restated.
 
 # Kept beside the repo's own git dir rather than in /tmp: a worktree must live on the
 # same filesystem as the object store, and `git worktree list` should show something a
@@ -87,13 +87,6 @@ async def _git(
         return await run_git(cwd, *args, env=env, timeout=GIT_TIMEOUT, stdin=stdin)
     except GitError as exc:
         raise WorktreeError(str(exc)) from exc
-
-
-async def is_repo(root: Path) -> bool:
-    try:
-        return (await _git(root, "rev-parse", "--is-inside-work-tree")).strip() == "true"
-    except WorktreeError:
-        return False
 
 
 async def has_commit(root: Path) -> bool:
