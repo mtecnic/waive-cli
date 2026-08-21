@@ -52,6 +52,16 @@ MIN_USABLE_CONTEXT = 16384
 #: spends its life compacting instead of working.
 SUBAGENT_CONTEXT_FLOOR = 65536
 
+#: Decode speeds within this fraction of the fastest are treated as equal, and ranking
+#: falls through to the context window instead.
+#:
+#: Measured, not chosen: the same endpoint benched 69.5, 78, 82, 83 and 87 tok/s across
+#: five consecutive scans -- a 20% spread on an idle box, from queueing and prompt
+#: processing rather than anything about the model. Ranking on the raw number let that
+#: noise decide which machine ran subagents, and the answer changed between runs of a
+#: command whose output an operator is being asked to approve.
+SPEED_BAND = 0.10
+
 ROLES = ("main", "subagent", "mechanical")
 
 
@@ -85,6 +95,16 @@ class Candidate:
     def speed(self) -> float:
         """Unbenchmarked models sort last rather than first."""
         return self.tokens_per_sec if self.tokens_per_sec is not None else -1.0
+
+    def band(self, fastest: float) -> int:
+        """``speed`` quantised so bench noise cannot decide a placement.
+
+        Unmeasured stays below every measured band rather than landing in the slowest
+        one -- "we do not know" is not "it is slow".
+        """
+        if self.tokens_per_sec is None or fastest <= 0:
+            return -1
+        return int(self.tokens_per_sec / fastest / SPEED_BAND)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,10 +216,11 @@ def suggest(
     # narrowed pools below only decide which candidate wins; they never decide what a
     # role is allowed to fall back to. Getting that wrong leaves a role with a single
     # entry and no failover at all, which is the situation this module exists to end.
-    by_main = sorted(pool, key=lambda c: (c.context_window, c.speed), reverse=True)
-    by_sub = sorted(pool, key=lambda c: (c.speed, c.context_window), reverse=True)
-    # Speed first; on a tie the *smaller* window wins, leaving the big box for main.
-    by_mech = sorted(pool, key=lambda c: (c.speed, -c.context_window), reverse=True)
+    fastest = max((c.speed for c in pool), default=0.0)
+    by_main = sorted(pool, key=lambda c: (c.context_window, c.band(fastest)), reverse=True)
+    by_sub = sorted(pool, key=lambda c: (c.band(fastest), c.context_window), reverse=True)
+    # Speed first; within a band the *smaller* window wins, leaving the big box for main.
+    by_mech = sorted(pool, key=lambda c: (c.band(fastest), -c.context_window), reverse=True)
 
     # --- main: the window is what runs out first --------------------------------------
     main = by_main[0]

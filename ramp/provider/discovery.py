@@ -373,12 +373,26 @@ class AutoDiscovery:
                 progress("bench", done, len(targets))
 
 
+#: `owned_by` as each server spells itself. Cheaper and more reliable than inferring
+#: from the shape of the payload, and it is already in the response we parse.
+_OWNERS = {"vllm": "vllm", "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp"}
+
+
 def _guess_server(models: Sequence[ModelInfo]) -> str | None:
-    """Best-effort server identification from the shape of the model list."""
+    """Best-effort server identification from the model list.
+
+    `owned_by` first, because servers say their own name there: vLLM writes "vllm" and
+    llama.cpp writes "llamacpp". Collapsing everything that is not Ollama into
+    "openai-compatible" -- which is what this did -- loses the one distinction that
+    changes how a payload should be read, since llama.cpp reports its context window in
+    a different place.
+    """
     if not models:
         return None
-    if any(m.owned_by == "vllm" for m in models):
-        return "vllm"
+    for model in models:
+        named = _OWNERS.get((model.owned_by or "").lower())
+        if named:
+            return named
     if any(m.digest for m in models):
         return "ollama"
     if any(m.context_window for m in models):

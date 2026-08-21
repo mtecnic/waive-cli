@@ -1,0 +1,53 @@
+{
+ "models": [
+  {
+   "name": "dsv4-flash-0731",
+   "model": "dsv4-flash-0731",
+   "modified_at": "",
+   "size": "",
+   "digest": "",
+   "type": "model",
+   "description": "",
+   "tags": [
+    ""
+   ],
+   "capabilities": [
+    "completion"
+   ],
+   "parameters": "",
+   "details": {
+    "parent_model": "",
+    "format": "gguf",
+    "family": "",
+    "families": [
+     ""
+    ],
+    "parameter_size": "",
+    "quantization_level": ""
+   }
+  }
+ ],
+ "object": "list",
+ "data": [
+  {
+   "id": "dsv4-flash-0731",
+   "aliases": [
+    "dsv4-flash-0731"
+   ],
+   "tags": [],
+   "object": "model",
+   "created": 1787285183,
+   "owned_by": "llamacpp",
+   "meta": {
+    "vocab_type": 2,
+    "n_vocab": 129280,
+    "n_ctx": 163840,
+    "n_ctx_train": 1048576,
+    "n_embd": 4096,
+    "n_params": 284334567511,
+    "size": 104202502492,
+    "ftype": "IQ3_XXS - 3.0625 bpw"
+   }
+  }
+ ]
+}
