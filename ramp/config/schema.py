@@ -140,13 +140,28 @@ class AgentConfig(BaseModel):
     # Whether a run with nobody watching may extend itself. Off, so cron jobs and evals
     # stay bounded and reproducible; the interactive surfaces turn it on.
     auto_extend: bool = False
-    doom_threshold: int = 3
+    # Run lengths that earn a loop-hygiene reminder, ascending. A list rather than one
+    # number because the reminder escalates: the first is a short nudge, the rest name
+    # the tool, the run length and the arguments. Nothing is ever vetoed on the strength
+    # of these -- they are advice to the model, not a limit.
+    doom_thresholds: list[int] = Field(default_factory=lambda: [3, 5, 8])
+    # Superseded by `doom_thresholds`, still read so an existing config keeps working: a
+    # config key that silently stops being honoured is worse than one renamed loudly.
+    doom_threshold: int | None = None
     # 8, not 5, because 8 is what has actually been running: the value was declared
     # here, documented in `ramp config`, and passed to nothing, so the detector always
     # used its own default. Wiring it at 5 would silently narrow the window and make
     # detection less sensitive than it has been all along.
     doom_window: int = 8
     compaction_threshold: float = 0.85
+
+    @property
+    def doom_chain(self) -> tuple[int, ...]:
+        """The thresholds actually in force, honouring the superseded single key."""
+        if self.doom_threshold is not None:
+            return (self.doom_threshold,)
+        return tuple(sorted({t for t in self.doom_thresholds if t >= 2}))
+
     # Reserve headroom so a compaction summary itself cannot overflow the window.
     compaction_reserve_tokens: int = 4096
     max_parallel_tools: int = 4

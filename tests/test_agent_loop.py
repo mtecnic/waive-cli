@@ -171,7 +171,7 @@ class TestCancellation:
         provider = ScriptedProvider(
             *[tool_turn((f"c{i}", "terminal", {"command": "sleep 1"})) for i in range(20)]
         )
-        loop = build(provider, doom_threshold=99)
+        loop = build(provider, doom_thresholds=(99,))
 
         session = await store.create_session(session_id="s1")
         actor = SessionActor(session.id, loop.run_turn)
@@ -204,7 +204,7 @@ class TestCancellation:
         provider = ScriptedProvider(
             *[tool_turn((f"c{i}", "terminal", {"command": "sleep 1"})) for i in range(20)]
         )
-        loop = build(provider, doom_threshold=99)
+        loop = build(provider, doom_thresholds=(99,))
 
         session = await store.create_session(session_id="s1")
         actor = SessionActor(session.id, loop.run_turn)
@@ -227,17 +227,96 @@ class TestCancellation:
 
 
 class TestDoomLoop:
-    async def test_repeated_identical_calls_escalate_and_stop(self, harness) -> None:  # type: ignore[no-untyped-def]
+    """It advises; it never vetoes.
+
+    This used to raise an escalation and, if declined, substitute an error result and end
+    the round. That blocks an autonomous run on a human answer, and it fires on the
+    commonest correct workflow -- edit, re-check, edit, re-check -- where the command
+    repeats by necessity. The model is told and decides for itself.
+    """
+
+    async def test_repetition_is_reported_but_never_stopped(self, harness) -> None:  # type: ignore[no-untyped-def]
         store, build, workspace = harness
         (workspace / "a.txt").write_text("x\n", encoding="utf-8")
 
         provider = ScriptedProvider(
             *[tool_turn(("c", "read_file", {"path": "a.txt"})) for _ in range(10)]
         )
-        events = await run_turn(store, build(provider, doom_threshold=3), "loop please")
+        events = await run_turn(store, build(provider, doom_thresholds=(3,)), "loop please")
 
         assert any(isinstance(e, ev.DoomLoopEvent) for e in events)
-        assert provider.turns < 10, "the loop must be cut short"
+        assert provider.turns >= 10, "the model keeps the decision; nothing is cut short"
+
+    async def test_the_reminder_reaches_the_model_and_the_store(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Stored, not appended at send time: it comes from in-memory chain state that
+        cannot be recomputed later, so an unwritten reminder leaves a transcript where
+        the model changes course for no visible reason."""
+        store, build, workspace = harness
+        (workspace / "a.txt").write_text("x\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            *[tool_turn(("c", "read_file", {"path": "a.txt"})) for _ in range(6)]
+        )
+        await run_turn(store, build(provider, doom_thresholds=(3,)), "loop please")
+
+        stored = [m.content for m in await store.get_messages("s1")]
+        assert any("read_file" in c and "identical arguments" in c for c in stored)
+
+        sent = [
+            m["content"]
+            for request in provider.requests
+            for m in request["messages"]
+            if isinstance(m.get("content"), str)
+        ]
+        assert any("identical arguments" in c for c in sent)
+
+    async def test_bookkeeping_does_not_launder_a_loop(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """`todo` between two identical searches must not reset the count."""
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        detector = DoomLoopDetector(thresholds=(3,), window=8)
+        search = ("search_files", {"pattern": "X"})
+        assert detector.record(*search) is None
+        assert detector.record("todo", {"items": []}) is None
+        assert detector.record(*search) is None
+        assert detector.record("todo", {"items": []}) is None
+        assert detector.record(*search) is not None, "todo laundered the run"
+
+    async def test_a_refused_call_still_counts(self) -> None:
+        """A model hammering a call that keeps being denied is exactly the run worth
+        interrupting -- and the old version skipped it, recording only calls that
+        succeeded."""
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        detector = DoomLoopDetector(thresholds=(3,), window=8)
+        for _ in range(2):
+            detector.record("terminal", {"command": "rm -rf /"})
+        assert detector.record("terminal", {"command": "rm -rf /"}) is not None
+
+    async def test_the_reminder_escalates(self) -> None:
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        detector = DoomLoopDetector(thresholds=(3, 5), window=12)
+        call = ("terminal", {"command": "pytest -q"})
+        seen = [r for _ in range(6) if (r := detector.record(*call)) is not None]
+
+        assert len(seen) == 2, "one reminder per threshold, not one per call"
+        assert "pytest -q" not in seen[0].text, "the first is a short nudge"
+        assert "pytest -q" in seen[1].text, "the second names the arguments"
+
+    async def test_long_arguments_are_capped_in_the_reminder_only(self) -> None:
+        """The chain always compares the full canonical string; the cap bounds the
+        reminder, so a looping write cannot ride its whole payload into the next
+        request."""
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        detector = DoomLoopDetector(thresholds=(3, 4), window=8, preview_chars=100)
+        call = ("write_file", {"path": "a.py", "content": "x" * 5000})
+        reminders = [r for _ in range(4) if (r := detector.record(*call)) is not None]
+
+        detailed = reminders[-1].text
+        assert len(detailed) < 1000
+        assert "more characters" in detailed
 
 
 class TestIterationLimit:
@@ -341,17 +420,17 @@ class TestTheDoomWindowIsReal:
         register as a repeat -- that is what the window is for."""
         from ramp.agent.doom_loop import DoomLoopDetector
 
-        spread = DoomLoopDetector(threshold=3, window=3)
+        spread = DoomLoopDetector(thresholds=(3,), window=3)
         for name in ("read_file", "list_dir", "read_file", "list_dir", "read_file"):
-            verdict = spread.record(name, {"path": "a.txt"})
+            reminder = spread.record(name, {"path": "a.txt"})
 
-        assert not verdict.is_stuck, "a window of 3 cannot hold 3 of these"
+        assert reminder is None, "a window of 3 cannot hold 3 of these"
 
-        wide = DoomLoopDetector(threshold=3, window=8)
+        wide = DoomLoopDetector(thresholds=(3,), window=8)
         for name in ("read_file", "list_dir", "read_file", "list_dir", "read_file"):
-            verdict = wide.record(name, {"path": "a.txt"})
+            reminder = wide.record(name, {"path": "a.txt"})
 
-        assert verdict.is_stuck
+        assert reminder is not None
 
 
 class TestEditingIsProgress:
@@ -380,7 +459,7 @@ class TestEditingIsProgress:
             tool_turn(check), text_turn("done"),
         )
 
-        events = await run_turn(store, build(provider, doom_threshold=3), "work")
+        events = await run_turn(store, build(provider, doom_thresholds=(3,)), "work")
 
         assert not any(isinstance(e, ev.DoomLoopEvent) for e in events), (
             "editing between the checks means it was making progress"
@@ -396,7 +475,7 @@ class TestEditingIsProgress:
             *[tool_turn(("c", "read_file", {"path": "a.txt"})) for _ in range(10)]
         )
 
-        events = await run_turn(store, build(provider, doom_threshold=3), "loop please")
+        events = await run_turn(store, build(provider, doom_thresholds=(3,)), "loop please")
 
         assert any(isinstance(e, ev.DoomLoopEvent) for e in events)
 
@@ -404,9 +483,9 @@ class TestEditingIsProgress:
         """An edit that did not land proves nothing, so it must not launder a loop."""
         from ramp.agent.doom_loop import DoomLoopDetector
 
-        detector = DoomLoopDetector(threshold=3, window=8)
+        detector = DoomLoopDetector(thresholds=(3,), window=8)
         for _ in range(2):
             detector.record("terminal", {"command": "pytest"})
 
         # No `progressed()` call, because the write errored.
-        assert detector.record("terminal", {"command": "pytest"}).is_stuck
+        assert detector.record("terminal", {"command": "pytest"}) is not None

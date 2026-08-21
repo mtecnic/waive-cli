@@ -493,7 +493,7 @@ class Runtime:
             # errand into an unbounded one nobody is watching.
             auto_extend=False,
             max_parallel_tools=self.config.agent.max_parallel_tools,
-            doom_threshold=self.config.agent.doom_threshold,
+            doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
 
@@ -638,7 +638,7 @@ class Runtime:
             # user sees each grant in the status line and can interrupt.
             auto_extend=not self.non_interactive or self.config.agent.auto_extend,
             max_parallel_tools=self.config.agent.max_parallel_tools,
-            doom_threshold=self.config.agent.doom_threshold,
+            doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
 
