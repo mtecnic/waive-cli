@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from ramp.session.budget import Budget
 from ramp.session.context import TokenUsage
@@ -29,8 +30,35 @@ from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
+
+@dataclass(slots=True)
+class CompactionCall:
+    """The envelope of the one request compaction makes.
+
+    Recorded because a summariser that silently returned nothing did exactly that for a
+    whole session, and nothing afterwards could say which model had been asked, with how
+    much room, or whether it had been allowed to think -- the three facts that turned out
+    to matter.
+    """
+
+    model: str = ""
+    max_tokens: int | None = None
+    thinking: bool | None = None
+
+
+class CompactionTrigger(StrEnum):
+    """Why automatic policy is asking for compaction."""
+
+    #: The window is filling. A gentle trim buys room.
+    PRESSURE = "pressure"
+    #: The request does not fit as it stands. Trim harder.
+    OVERFLOW = "overflow"
+
 # Never compact away the most recent exchanges: the model needs immediate context.
 KEEP_RECENT = 8
+#: Floor on the tail an aggressive compaction may leave. Below this the model loses the
+#: exchange it is answering and replies to a question nobody asked.
+MIN_KEEP_RECENT = 4
 # Below this there is nothing worth summarising.
 MIN_MESSAGES_TO_COMPACT = 12
 
@@ -76,6 +104,8 @@ class CompactionEngine:
         self.summarizer = summarizer
         self.threshold = threshold
         self.keep_recent = keep_recent
+        #: Envelope of the most recent summarising request, for the durability record.
+        self.last_call: CompactionCall | None = None
         self._prefix_summary: str = ""
         self._prefix_covers: set[int] = set()
         #: Message ids of the last prefix that failed. Without this, a failure leaves
@@ -140,6 +170,19 @@ class CompactionEngine:
 
     # --- decision ------------------------------------------------------------------
 
+    @staticmethod
+    def trigger_for(usage: TokenUsage | Budget, threshold: float) -> CompactionTrigger:
+        """Why compaction is being asked to run.
+
+        The distinction is worth drawing because the responses differ. Pressure means
+        the window is filling and a gentle trim buys room. Overflow means the request
+        does not fit *now* -- the same gentle trim has already been shown insufficient,
+        and repeating it produces the failure again.
+        """
+        if isinstance(usage, Budget) and not usage.fits():
+            return CompactionTrigger.OVERFLOW
+        return CompactionTrigger.PRESSURE
+
     def should_compact(self, usage: TokenUsage | Budget, messages: list[Message]) -> bool:
         """``Budget`` and ``TokenUsage`` both answer `over`; the loop now passes the
         former, which counts the tool schemas the latter never did."""
@@ -149,7 +192,11 @@ class CompactionEngine:
 
     # --- pass 2: compact ------------------------------------------------------------
 
-    async def compact(self, messages: list[Message]) -> CompactionOutcome:
+    async def compact(
+        self,
+        messages: list[Message],
+        trigger: CompactionTrigger = CompactionTrigger.PRESSURE,
+    ) -> CompactionOutcome:
         """Summarise everything but the recent tail, returning what to hide.
 
         The caller persists the summary and hides the covered messages; this function
@@ -161,7 +208,15 @@ class CompactionEngine:
                 performed=False, reason="not enough history to be worth compacting"
             )
 
-        older = visible[: len(visible) - self.keep_recent]
+        # Confirmed overflow keeps less. The ordinary tail is sized for continuity, and
+        # continuity is worth nothing in a request that cannot be sent -- when the
+        # gentle trim has already failed to free enough, repeating it just reproduces
+        # the failure.
+        keep = self.keep_recent
+        if trigger is CompactionTrigger.OVERFLOW:
+            keep = max(MIN_KEEP_RECENT, self.keep_recent // 2)
+
+        older = visible[: len(visible) - keep]
         if not older:
             return CompactionOutcome(performed=False, reason="nothing outside the kept tail")
 
@@ -195,7 +250,7 @@ class CompactionEngine:
         return CompactionOutcome(
             performed=True,
             messages_before=len(visible),
-            messages_after=self.keep_recent + 1,
+            messages_after=keep + 1,
             hidden_ids=[m.id for m in older if m.id is not None],
             summary=summary.strip(),
         )

@@ -349,3 +349,148 @@ async def _settle(engine: object, messages: list) -> None:
     task = engine._background  # type: ignore[attr-defined]
     if task is not None:
         await asyncio.gather(task, return_exceptions=True)
+
+
+class TestCompactionSaysWhyAndLeavesATrace:
+    """Two gaps the 273-failure incident exposed.
+
+    Compaction ran the same gentle trim whether the window was merely filling or the
+    request had already been refused, and it left no record at all -- a summariser that
+    silently returned nothing did so for an entire session with only a log warning.
+    """
+
+    def test_a_request_that_does_not_fit_is_overflow(self) -> None:
+        from ramp.agent.compaction import CompactionEngine, CompactionTrigger
+        from ramp.session.budget import Budget
+
+        tight = Budget(window=1000, reserve=500, parts={"conversation": 900})
+        assert not tight.fits()
+        assert CompactionEngine.trigger_for(tight, 0.85) is CompactionTrigger.OVERFLOW
+
+    def test_a_filling_window_is_only_pressure(self) -> None:
+        from ramp.agent.compaction import CompactionEngine, CompactionTrigger
+        from ramp.session.budget import Budget
+
+        roomy = Budget(window=100_000, reserve=2048, parts={"conversation": 90_000})
+        assert roomy.fits()
+        assert CompactionEngine.trigger_for(roomy, 0.85) is CompactionTrigger.PRESSURE
+
+    async def test_overflow_keeps_less_than_pressure(self) -> None:
+        """The ordinary tail is sized for continuity, and continuity is worth nothing in
+        a request that cannot be sent."""
+        from ramp.agent.compaction import CompactionEngine, CompactionTrigger
+        from ramp.session.message import Message, Role
+
+        async def summarise(_text: str) -> str:
+            return "a summary"
+
+        engine = CompactionEngine(summarizer=summarise, threshold=0.85)
+        messages = [
+            Message(id=i, role=Role.USER if i % 2 == 0 else Role.ASSISTANT, content=f"m{i}")
+            for i in range(40)
+        ]
+
+        gentle = await engine.compact(messages, CompactionTrigger.PRESSURE)
+        engine._prefix_summary, engine._prefix_covers = "", set()
+        hard = await engine.compact(messages, CompactionTrigger.OVERFLOW)
+
+        assert gentle.performed and hard.performed
+        assert len(hard.hidden_ids) > len(gentle.hidden_ids)
+        assert hard.messages_after < gentle.messages_after
+
+    async def test_aggressive_compaction_still_leaves_the_current_exchange(self) -> None:
+        from ramp.agent.compaction import MIN_KEEP_RECENT, CompactionEngine, CompactionTrigger
+        from ramp.session.message import Message, Role
+
+        async def summarise(_text: str) -> str:
+            return "s"
+
+        engine = CompactionEngine(summarizer=summarise, threshold=0.85, keep_recent=4)
+        messages = [
+            Message(id=i, role=Role.USER if i % 2 == 0 else Role.ASSISTANT, content=f"m{i}")
+            for i in range(30)
+        ]
+        outcome = await engine.compact(messages, CompactionTrigger.OVERFLOW)
+
+        assert outcome.messages_after >= MIN_KEEP_RECENT + 1
+
+
+class TestTheCompactionRecordSurvivesACrash:
+    async def test_an_interrupted_run_stays_visibly_open(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """The row is written first and finished last, so a kill mid-compaction leaves a
+        detectable orphan rather than a completion that never happened."""
+        from ramp.session.store import SessionStore
+
+        store = SessionStore(tmp_path / "s.db")
+        await store.open()
+        try:
+            await store.create_session(workdir=str(tmp_path), session_id="s1")
+            run_id = await store.begin_compaction("s1", "overflow")
+
+            assert await store.interrupted_compactions("s1") == [run_id]
+
+            await store.finish_compaction(run_id, model="lan/m", max_tokens=4000)
+            assert await store.interrupted_compactions("s1") == []
+        finally:
+            await store.close()
+
+    async def test_the_summarising_call_is_recorded(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Which model, how much room, and whether it was allowed to think -- the three
+        facts that turned out to matter when summaries came back empty."""
+        from ramp.session.store import SessionStore
+
+        store = SessionStore(tmp_path / "s.db")
+        await store.open()
+        try:
+            await store.create_session(workdir=str(tmp_path), session_id="s1")
+            run_id = await store.begin_compaction("s1", "pressure")
+            await store.finish_compaction(
+                run_id, model="lan2/small", max_tokens=4000, thinking=False,
+                messages_before=40, messages_after=9, summary_chars=1200,
+            )
+            cursor = await store.db.execute(
+                "SELECT trigger, model, max_tokens, thinking, summary_chars, error "
+                "FROM compaction_runs WHERE id = ?", (run_id,)
+            )
+            row = await cursor.fetchone()
+        finally:
+            await store.close()
+
+        assert row[0] == "pressure"
+        assert row[1] == "lan2/small"
+        assert row[2] == 4000
+        assert row[3] == 0, "thinking off is recorded, not merely absent"
+        assert row[4] == 1200
+        assert row[5] is None
+
+    async def test_a_failed_attempt_records_why(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session.store import SessionStore
+
+        store = SessionStore(tmp_path / "s.db")
+        await store.open()
+        try:
+            await store.create_session(workdir=str(tmp_path), session_id="s1")
+            run_id = await store.begin_compaction("s1", "overflow")
+            await store.finish_compaction(run_id, error="the summariser returned nothing")
+            cursor = await store.db.execute(
+                "SELECT finished_at, error FROM compaction_runs WHERE id = ?", (run_id,)
+            )
+            row = await cursor.fetchone()
+        finally:
+            await store.close()
+
+        assert row[0] is not None, "a failure closes the record"
+        assert "returned nothing" in row[1]
+        assert await _reopened_sees_no_orphan(tmp_path)
+
+
+async def _reopened_sees_no_orphan(tmp_path) -> bool:  # type: ignore[no-untyped-def]
+    """A closed record must not read as interrupted after a reopen."""
+    from ramp.session.store import SessionStore
+
+    store = SessionStore(tmp_path / "s.db")
+    await store.open()
+    try:
+        return await store.interrupted_compactions("s1") == []
+    finally:
+        await store.close()

@@ -29,7 +29,11 @@ from typing import Any
 
 from ramp.agent import notes
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
-from ramp.agent.compaction import CompactionEngine, summary_message
+from ramp.agent.compaction import (
+    CompactionEngine,
+    CompactionTrigger,
+    summary_message,
+)
 from ramp.agent.doom_loop import DEFAULT_THRESHOLDS, DoomLoopDetector
 from ramp.agent.notes import doom_message
 from ramp.agent.reasoning import Reasoning, Step, thinking_kwargs, wants_thinking
@@ -616,11 +620,33 @@ class AgentLoop:
         history: list[Message],
         usage: Budget,
     ) -> bool:
-        if self.compaction is None or not self.compaction.should_compact(usage, history):
+        if self.compaction is None:
+            return False
+        trigger = CompactionEngine.trigger_for(usage, self.compaction.threshold)
+        # Overflow is worth compacting for even below the pressure threshold: the
+        # request does not fit as it stands, so declining to act guarantees the failure.
+        if trigger is not CompactionTrigger.OVERFLOW and not self.compaction.should_compact(
+            usage, history
+        ):
             return False
 
-        outcome = await self.compaction.compact(history)
+        # Opened before the work and closed after it, so a crash leaves a row with no
+        # finish rather than a completion that never happened.
+        run_id = await self.store.begin_compaction(session_id, str(trigger))
+        try:
+            outcome = await self.compaction.compact(history, trigger)
+        except Exception as exc:
+            await self.store.finish_compaction(run_id, error=str(exc)[:300])
+            raise
+        call = self.compaction.last_call
         if not outcome.performed:
+            await self.store.finish_compaction(
+                run_id,
+                error=outcome.reason,
+                model=call.model if call else None,
+                max_tokens=call.max_tokens if call else None,
+                thinking=call.thinking if call else None,
+            )
             # Said out loud, not just logged. This failed silently for an entire
             # 810-message session -- the context simply stopped being trimmed, and the
             # only trace was a warning in a file nobody reads during a run.
@@ -632,6 +658,15 @@ class AgentLoop:
 
         await self.store.add_message(session_id, summary_message(outcome.summary))
         await self.store.hide_messages(outcome.hidden_ids)
+        await self.store.finish_compaction(
+            run_id,
+            model=call.model if call else None,
+            max_tokens=call.max_tokens if call else None,
+            thinking=call.thinking if call else None,
+            messages_before=outcome.messages_before,
+            messages_after=outcome.messages_after,
+            summary_chars=len(outcome.summary),
+        )
 
         await actor.publish(
             ev.CompactionEvent(

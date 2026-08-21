@@ -142,6 +142,32 @@ CREATE TABLE IF NOT EXISTS message_flags (
     PRIMARY KEY (message_id, flag)
 );
 
+-- One row per compaction attempt, opened before the work and closed after it.
+--
+-- The order is the point: the row is written first and `finished_at` set last, so a
+-- crash or a kill mid-compaction leaves a row with no finish -- a detectable orphan --
+-- rather than a completion record that falsely claims the work landed. It also makes
+-- the one request compaction makes reconstructable: a summariser that silently returned
+-- nothing did so for a whole session, and the only trace was a warning in a log file.
+--
+-- A new table, not new columns on an existing one: `CREATE TABLE IF NOT EXISTS` re-runs
+-- on every `open()` and so lands on databases that already exist, while a new column
+-- would work on a fresh database and silently do nothing on a real one.
+CREATE TABLE IF NOT EXISTS compaction_runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    trigger         TEXT NOT NULL,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT,
+    model           TEXT,
+    max_tokens      INTEGER,
+    thinking        INTEGER,
+    messages_before INTEGER,
+    messages_after  INTEGER,
+    summary_chars   INTEGER,
+    error           TEXT
+);
+
 CREATE TABLE IF NOT EXISTS archive_state (
     session_id      TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     last_message_id INTEGER NOT NULL DEFAULT 0,
@@ -519,6 +545,49 @@ class SessionStore:
         ) as cursor:
             row = await cursor.fetchone()
         return int(row["n"]) if row else 0
+
+    async def begin_compaction(self, session_id: str, trigger: str) -> int:
+        """Open a compaction record and return its id. Committed before the work starts."""
+        cursor = await self.db.execute(
+            "INSERT INTO compaction_runs (session_id, trigger, started_at) "
+            "VALUES (?, ?, ?)",
+            (session_id, trigger, datetime.now(UTC).isoformat()),
+        )
+        await self.db.commit()
+        return int(cursor.lastrowid or 0)
+
+    async def finish_compaction(
+        self,
+        run_id: int,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        thinking: bool | None = None,
+        messages_before: int | None = None,
+        messages_after: int | None = None,
+        summary_chars: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        """Close a compaction record. Last, so an interrupted run stays visibly open."""
+        await self.db.execute(
+            "UPDATE compaction_runs SET finished_at = ?, model = ?, max_tokens = ?, "
+            "thinking = ?, messages_before = ?, messages_after = ?, summary_chars = ?, "
+            "error = ? WHERE id = ?",
+            (
+                datetime.now(UTC).isoformat(), model, max_tokens,
+                None if thinking is None else int(thinking),
+                messages_before, messages_after, summary_chars, error, run_id,
+            ),
+        )
+        await self.db.commit()
+
+    async def interrupted_compactions(self, session_id: str) -> list[int]:
+        """Compaction records opened and never closed -- a crash mid-operation."""
+        cursor = await self.db.execute(
+            "SELECT id FROM compaction_runs WHERE session_id = ? AND finished_at IS NULL",
+            (session_id,),
+        )
+        return [int(row[0]) for row in await cursor.fetchall()]
 
     async def hide_messages(self, message_ids: list[int]) -> None:
         """Mark messages invisible to the model, keeping them in the transcript.
