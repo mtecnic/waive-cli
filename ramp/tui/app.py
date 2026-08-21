@@ -29,6 +29,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
+from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Static
 
@@ -42,7 +43,7 @@ from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.tui import modes, splash
 from ramp.tui.commands import COMMANDS, dispatch, parse
-from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog
+from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog, ModelPicker
 from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
@@ -66,7 +67,9 @@ class PendingAsk:
 
     text: str
     future: asyncio.Future[str]
-    dialog: ChoiceDialog | None = None
+    #: Any modal that resolves to a string -- ChoiceDialog or ModelPicker. Only
+    #: `is_running` and `dismiss` are ever used, which is all a ModalScreen promises.
+    dialog: ModalScreen[str] | None = None
 
 
 class StatusBar(Widget):
@@ -749,6 +752,27 @@ class RampApp(App[None]):
         outcome = answer or "refused"
         await self.write(f"{question} {styled('muted', safe(f'-> {outcome}'))}")
         return answer
+
+    async def _pick_model(
+        self, role: str, refs: tuple[str, ...], *, current: str = "", detail: str = ""
+    ) -> str:
+        """Ask which model runs ``role``. Returns ``current`` if the user escapes.
+
+        Same callback-plus-future shape as `_choose`, and for the same reason: slash
+        commands are not Textual workers, so `wait_for_dismiss=True` would raise
+        NoActiveWorker. Registered as a PendingAsk so a cancelled turn releases it.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+        dialog = ModelPicker(role, refs, current=current, detail=detail)
+        ask = PendingAsk(text=dialog.question_text, future=future, dialog=dialog)
+        self._pending_asks.append(ask)
+
+        def answered(value: str | None) -> None:
+            self._settle(ask, value or current)
+
+        self.push_screen(dialog, answered)
+        return await future
 
     def _settle(self, ask: PendingAsk, answer: str) -> None:
         """Resolve one question exactly once and drop it from the registry."""

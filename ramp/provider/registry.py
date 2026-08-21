@@ -7,6 +7,7 @@ fallback chain behind it.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,7 @@ from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryResult
 from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
-from ramp.provider.fallback import FallbackChain
+from ramp.provider.fallback import EndpointHealth, FallbackChain
 from ramp.provider.stream import Completion, StreamEvent
 from ramp.util.log import get_logger
 
@@ -37,6 +38,10 @@ class ResolvedModel:
     endpoint: Endpoint
     context_window: int
     context_window_measured: bool
+    #: Which role asked for this. Carried on the resolution rather than threaded through
+    #: `stream`/`complete` as a parameter, because every call site already passes a
+    #: ResolvedModel and none of them should have to learn a new argument.
+    role: str = "main"
 
     @property
     def ref(self) -> str:
@@ -51,6 +56,8 @@ class ProviderRegistry:
         self._endpoints: dict[str, Endpoint] = {}
         self._discovery = AutoDiscovery(cache_root, config.discovery)
         self._discovered: dict[str, DiscoveryResult] = {}
+        # Shared across every chain this registry builds. See FallbackChain.__init__.
+        self._health: dict[str, EndpointHealth] = {}
 
         for provider in config.providers:
             self.add(provider)
@@ -113,16 +120,17 @@ class ProviderRegistry:
 
     # --- model resolution ----------------------------------------------------------
 
-    async def resolve(self, ref: str | None = None) -> ResolvedModel:
+    async def resolve(self, ref: str | None = None, *, role: str = "main") -> ResolvedModel:
         """Resolve a ``provider/model`` reference into a concrete target.
 
-        With no reference, falls back to the configured default and then to the sole
+        With no reference, takes the head of ``role``'s chain, and then the sole
         configured provider's first model -- which makes a single-endpoint setup work
         with no model configuration at all.
         """
-        ref = ref or self.config.model.default
+        chain = self.config.model.role_chain(role)
+        ref = ref or (chain[0] if chain else None)
         if ref is None:
-            return await self._resolve_implicit()
+            return await self._resolve_implicit(role)
 
         provider_name, model_name = self.config.resolve_model_ref(ref)
         endpoint = self._endpoints.get(provider_name)
@@ -133,9 +141,9 @@ class ProviderRegistry:
                 f"unknown provider {provider_name!r} (known: {known})",
             )
 
-        return await self._resolve_on(endpoint, provider_name, model_name)
+        return await self._resolve_on(endpoint, provider_name, model_name, role=role)
 
-    async def _resolve_implicit(self) -> ResolvedModel:
+    async def _resolve_implicit(self, role: str = "main") -> ResolvedModel:
         if not self._endpoints:
             raise LLMError(
                 LLMErrorKind.PROVIDER_ERROR,
@@ -147,10 +155,10 @@ class ProviderRegistry:
             raise LLMError(
                 LLMErrorKind.PROVIDER_ERROR, f"provider {name!r} reported no models"
             )
-        return await self._resolve_on(endpoint, name, models[0].id)
+        return await self._resolve_on(endpoint, name, models[0].id, role=role)
 
     async def _resolve_on(
-        self, endpoint: Endpoint, provider_name: str, model_name: str
+        self, endpoint: Endpoint, provider_name: str, model_name: str, *, role: str = "main"
     ) -> ResolvedModel:
         result = self._discovered.get(provider_name)
         if result is None:
@@ -193,12 +201,13 @@ class ProviderRegistry:
             endpoint=endpoint,
             context_window=context_window,
             context_window_measured=measured or override is not None,
+            role=role,
         )
 
     # --- chat ----------------------------------------------------------------------
 
     def chain_for(self, primary: ResolvedModel) -> FallbackChain:
-        """Build the fallback chain: the resolved endpoint first, then configured others.
+        """Build ``primary``'s role chain: the resolved endpoint first, then its backups.
 
         Each endpoint is paired with the model *it* serves. Keeping only the provider
         half of a configured ref -- which is what this did -- meant a failover asked the
@@ -208,17 +217,52 @@ class ProviderRegistry:
         """
         ordered = [primary.endpoint]
         models = {primary.endpoint.name: primary.model_id}
-        for ref in self.config.model.fallback_chain:
+        seen = {primary.endpoint.name}
+        for ref in self.config.model.role_chain(primary.role):
             try:
                 provider_name, model_id = self.config.resolve_model_ref(ref)
             except ValueError:
                 continue
             endpoint = self._endpoints.get(provider_name)
-            if endpoint is not None and endpoint.name != primary.endpoint.name:
+            if endpoint is not None and endpoint.name not in seen:
+                seen.add(endpoint.name)
                 ordered.append(endpoint)
                 if model_id:
-                    models[endpoint.name] = model_id
-        return FallbackChain(ordered, models)
+                    models[endpoint.name] = self._served_id(provider_name, model_id)
+        for endpoint in ordered:
+            self._health.setdefault(endpoint.name, EndpointHealth())
+        return FallbackChain(ordered, models, self._health)
+
+    def _served_id(self, provider_name: str, model_id: str) -> str:
+        """The id ``provider_name`` actually answers to, given a ref's model half.
+
+        Config refs carry the short name -- `lan/unsloth--Qwen3.8-27B-NVFP4` -- because
+        that is what a person types and what a scan writes. vLLM serves it as
+        `/app/models/unsloth--Qwen3.8-27B-NVFP4` and 404s on anything else.
+
+        The primary has always been resolved through `find_model`; the fallbacks were
+        not, so a failover sent the short name and the second endpoint refused a model
+        it was serving. Same shape as the bug the docstring above describes, and just as
+        invisible until an endpoint actually goes down.
+        """
+        result = self._discovered.get(provider_name)
+        info = result.find_model(model_id) if result is not None and result.healthy else None
+        return info.id if info is not None else model_id
+
+    async def _warm_chain(self, role: str) -> None:
+        """Discover every provider in ``role``'s chain, so `_served_id` can resolve.
+
+        Cached per registry and again on disk with a TTL, so this costs one request per
+        endpoint per five minutes -- and it happens before the failure, which is the
+        only time it can be done cheaply. Discovering lazily at failover means an extra
+        round-trip at the exact moment something is already broken.
+        """
+        for ref in self.config.model.role_chain(role):
+            provider_name, _, _ = ref.partition("/")
+            if provider_name in self._discovered or provider_name not in self._endpoints:
+                continue
+            with contextlib.suppress(LLMError, OSError):
+                await self.models_for(provider_name)
 
     async def stream(
         self, request: ChatRequest, resolved: ResolvedModel | None = None
@@ -226,6 +270,7 @@ class ProviderRegistry:
         """Stream a turn through the fallback chain for ``request.model``."""
         target = resolved or await self.resolve(request.model)
         request.model = target.model_id
+        await self._warm_chain(target.role)
         async for event in self.chain_for(target).stream(request):
             yield event
 
@@ -234,6 +279,7 @@ class ProviderRegistry:
     ) -> Completion:
         target = resolved or await self.resolve(request.model)
         request.model = target.model_id
+        await self._warm_chain(target.role)
         return await self.chain_for(target).complete(request)
 
     async def count_tokens(self, text: str, resolved: ResolvedModel) -> int | None:

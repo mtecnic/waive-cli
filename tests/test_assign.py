@@ -1,0 +1,194 @@
+"""Ranking endpoints into roles.
+
+Pure functions over scan results, so every case here is a table with no network in it.
+The seed data is this network as it actually is, measured -- three vLLM boxes with
+262,144 / 65,536 / 163,840 context windows and decode speeds within 30% of each other,
+which is exactly the shape where a naive "biggest wins" rule assigns all three roles to
+one machine and calls it parallelism.
+"""
+
+from __future__ import annotations
+
+from ramp.provider.assign import (
+    ROLES,
+    SUBAGENT_CONTEXT_FLOOR,
+    candidates,
+    name_for,
+    stale_refs,
+    suggest,
+)
+from ramp.provider.cache import DiscoveryResult
+from ramp.provider.endpoint import ModelInfo
+
+BIG = "http://192.0.2.24:8000"
+SMALL = "http://192.0.2.30:8000"
+MID = "http://192.0.2.39:8000"
+
+CONFIGURED = {"lan": BIG, "lan2": SMALL}
+
+
+def endpoint(address: str, model: str, context: int, speed: float | None = None) -> DiscoveryResult:
+    return DiscoveryResult(
+        address=address,
+        healthy=True,
+        models=[ModelInfo(id=f"/app/models/{model}", context_window=context, owned_by="vllm")],
+        server="vllm",
+        tokens_per_sec={f"/app/models/{model}": speed} if speed is not None else {},
+    )
+
+
+def the_network() -> list[DiscoveryResult]:
+    """What `ramp scan --bench` returns here, measured."""
+    return [
+        endpoint(BIG, "unsloth--Qwen3.8-27B-NVFP4", 262144, 78.7),
+        endpoint(SMALL, "unsloth--Qwen3.8-27B-NVFP4", 65536, 69.5),
+        endpoint(MID, "cyankiwi--Qwen3.8-27B-AWQ-INT4", 163840, 61.6),
+    ]
+
+
+class TestNaming:
+    def test_a_configured_name_always_wins(self) -> None:
+        """Renaming an endpoint invalidates every ref pointing at it."""
+        assert name_for(BIG, CONFIGURED) == "lan"
+        assert name_for(SMALL, CONFIGURED) == "lan2"
+
+    def test_an_unknown_endpoint_is_named_after_its_address(self) -> None:
+        assert name_for(MID, CONFIGURED) == "lan39"
+
+    def test_loopback_is_local(self) -> None:
+        assert name_for("http://127.0.0.1:8000") == "local"
+        assert name_for("http://localhost:11434") == "local"
+
+    def test_a_hostname_keeps_its_first_label(self) -> None:
+        assert name_for("http://workstation.lan:8000") == "workstation"
+
+
+class TestRefs:
+    def test_the_short_name_is_used_when_it_is_unambiguous(self) -> None:
+        """vLLM ids are absolute paths, so `provider/id` gives `lan//app/models/...`.
+
+        It resolves -- `resolve_model_ref` splits on the first slash only -- but nobody
+        would type it, and config is read by people.
+        """
+        [candidate] = candidates([the_network()[0]], CONFIGURED)
+        assert candidate.ref == "lan/unsloth--Qwen3.8-27B-NVFP4"
+
+    def test_a_collision_falls_back_to_the_full_id(self) -> None:
+        clash = DiscoveryResult(
+            address=BIG,
+            healthy=True,
+            models=[
+                ModelInfo(id="/v1/qwen", context_window=65536),
+                ModelInfo(id="/v2/qwen", context_window=65536),
+            ],
+        )
+        assert {c.ref for c in candidates([clash], CONFIGURED)} == {
+            "lan//v1/qwen",
+            "lan//v2/qwen",
+        }
+
+
+class TestSuggestion:
+    def test_main_takes_the_largest_window(self) -> None:
+        """It is the role that runs long enough to run out."""
+        tree = suggest(the_network(), CONFIGURED)
+        assert tree["main"].primary == "lan/unsloth--Qwen3.8-27B-NVFP4"
+        assert "262,144" in tree["main"].reason
+
+    def test_subagent_lands_on_a_different_box_from_main(self) -> None:
+        """The measured throughput knee belongs to one server, so a subagent sharing the
+        orchestrator's endpoint is a queue rather than parallelism."""
+        tree = suggest(the_network(), CONFIGURED)
+        assert tree["subagent"].primary != tree["main"].primary
+        assert not tree["subagent"].primary.startswith("lan/")
+
+    def test_every_role_lands_somewhere_different_when_it_can(self) -> None:
+        tree = suggest(the_network(), CONFIGURED)
+        assert len({chain.primary for chain in tree.values()}) == 3
+
+    def test_every_role_can_fail_over_to_every_other_model(self) -> None:
+        """A backup list that stops short leaves a role dead with a live endpoint idle.
+
+        This is the assertion that caught the first version: narrowing the pool to pick a
+        primary also narrowed what the role was allowed to fall back to, and `mechanical`
+        shipped with a chain of one.
+        """
+        tree = suggest(the_network(), CONFIGURED)
+        every = {c.ref for c in candidates(the_network(), CONFIGURED)}
+
+        for role in ROLES:
+            assert set(tree[role].refs) == every, role
+            assert len(tree[role].refs) == len(set(tree[role].refs)), f"{role} repeats"
+
+    def test_each_role_orders_its_backups_differently(self) -> None:
+        """Otherwise there is no reason for a chain per role."""
+        tree = suggest(the_network(), CONFIGURED)
+        assert tree["main"].refs != tree["subagent"].refs
+
+    def test_a_single_endpoint_still_gets_every_role(self) -> None:
+        """Refusing to assign is worse than assigning to the only thing there is."""
+        tree = suggest([the_network()[0]], CONFIGURED)
+
+        assert all(tree[role].primary == "lan/unsloth--Qwen3.8-27B-NVFP4" for role in ROLES)
+        assert "queue behind the orchestrator" in tree["subagent"].reason
+
+    def test_nothing_reachable_is_empty_rather_than_an_exception(self) -> None:
+        tree = suggest([], CONFIGURED)
+        assert all(tree[role].primary is None for role in ROLES)
+
+    def test_an_unhealthy_endpoint_is_never_a_candidate(self) -> None:
+        dead = DiscoveryResult(address=MID, healthy=False, error="refused")
+        tree = suggest([*the_network()[:1], dead], CONFIGURED)
+        assert all("lan39" not in ref for chain in tree.values() for ref in chain.refs)
+
+    def test_a_tiny_model_is_skipped_unless_it_is_all_there_is(self) -> None:
+        tiny = endpoint("http://10.0.0.9:8000", "toy", 4096, 200.0)
+        tree = suggest([*the_network(), tiny], CONFIGURED)
+        assert all("toy" not in ref for chain in tree.values() for ref in chain.refs)
+
+        alone = suggest([tiny], CONFIGURED)
+        assert alone["main"].primary == "lan9/toy"
+
+    def test_an_unbenchmarked_model_does_not_outrank_a_measured_one(self) -> None:
+        """Missing data must sort last, not first.
+
+        Three endpoints, not two: with two, the winner of `main` takes one of them and
+        the endpoint-diversity rule hands `subagent` the only survivor, whatever its
+        speed. That is correct behaviour and it hides this one.
+        """
+        unknown = endpoint("http://10.0.0.9:8000", "mystery", 65536)
+        tree = suggest([the_network()[0], the_network()[1], unknown], CONFIGURED)
+
+        assert tree["main"].primary == "lan/unsloth--Qwen3.8-27B-NVFP4"
+        assert tree["subagent"].primary == "lan2/unsloth--Qwen3.8-27B-NVFP4"
+        assert tree["subagent"].refs[-1] == "lan9/mystery", "unmeasured sorts last"
+
+    def test_the_subagent_floor_is_a_preference_not_a_veto(self) -> None:
+        small_only = [endpoint("http://10.0.0.9:8000", "compact", 32768, 90.0)]
+        assert SUBAGENT_CONTEXT_FLOOR > 32768
+        assert suggest(small_only, CONFIGURED)["subagent"].primary == "lan9/compact"
+
+    def test_the_suggestion_is_deterministic(self) -> None:
+        """It is written to a config file; the same scan must produce the same tree."""
+        assert suggest(the_network(), CONFIGURED) == suggest(the_network(), CONFIGURED)
+
+
+class TestStaleRefs:
+    def test_a_ref_naming_a_model_the_endpoint_dropped_is_reported(self) -> None:
+        """The live case: `fallback_chain: [lan2/qwen3.6-27b]` against a box that has
+        served Qwen3.8 for months. Only ever exercised once the primary has failed."""
+        [complaint] = stale_refs(["lan2/qwen3.6-27b"], the_network(), CONFIGURED)
+
+        assert "lan2/qwen3.6-27b" in complaint
+        assert "unsloth--Qwen3.8-27B-NVFP4" in complaint, "name what it does serve"
+
+    def test_a_correct_ref_is_silent(self) -> None:
+        assert stale_refs(["lan/unsloth--Qwen3.8-27B-NVFP4"], the_network(), CONFIGURED) == []
+
+    def test_the_full_id_resolves_as_well_as_the_short_name(self) -> None:
+        assert stale_refs(["lan//app/models/unsloth--Qwen3.8-27B-NVFP4"],
+                          the_network(), CONFIGURED) == []
+
+    def test_an_unreachable_endpoint_is_not_accused(self) -> None:
+        """It cannot be checked, and "down right now" is not "misconfigured"."""
+        assert stale_refs(["lan3/anything"], the_network(), CONFIGURED) == []

@@ -1,0 +1,108 @@
+[
+ {
+  "ifindex": 1,
+  "ifname": "lo",
+  "flags": [
+   "LOOPBACK",
+   "UP",
+   "LOWER_UP"
+  ],
+  "mtu": 65536,
+  "qdisc": "noqueue",
+  "operstate": "UNKNOWN",
+  "group": "default",
+  "txqlen": 1000,
+  "addr_info": [
+   {
+    "family": "inet",
+    "local": "127.0.0.1",
+    "prefixlen": 8,
+    "scope": "host",
+    "label": "lo",
+    "valid_life_time": 4294967295,
+    "preferred_life_time": 4294967295
+   }
+  ]
+ },
+ {
+  "ifindex": 2,
+  "ifname": "enp42s0",
+  "flags": [
+   "BROADCAST",
+   "MULTICAST",
+   "UP",
+   "LOWER_UP"
+  ],
+  "mtu": 1500,
+  "qdisc": "fq_codel",
+  "operstate": "UP",
+  "group": "default",
+  "txqlen": 1000,
+  "addr_info": [
+   {
+    "family": "inet",
+    "local": "192.0.2.20",
+    "prefixlen": 24,
+    "metric": 100,
+    "broadcast": "192.0.2.255",
+    "scope": "global",
+    "dynamic": true,
+    "label": "enp42s0",
+    "valid_life_time": 76592,
+    "preferred_life_time": 76592
+   }
+  ]
+ },
+ {
+  "ifindex": 4,
+  "ifname": "docker0",
+  "flags": [
+   "NO-CARRIER",
+   "BROADCAST",
+   "MULTICAST",
+   "UP"
+  ],
+  "mtu": 1500,
+  "qdisc": "noqueue",
+  "operstate": "DOWN",
+  "group": "default",
+  "addr_info": [
+   {
+    "family": "inet",
+    "local": "172.17.0.1",
+    "prefixlen": 16,
+    "broadcast": "172.17.255.255",
+    "scope": "global",
+    "label": "docker0",
+    "valid_life_time": 4294967295,
+    "preferred_life_time": 4294967295
+   }
+  ]
+ },
+ {
+  "ifindex": 5,
+  "ifname": "br-dd2d6c6c33ac",
+  "flags": [
+   "BROADCAST",
+   "MULTICAST",
+   "UP",
+   "LOWER_UP"
+  ],
+  "mtu": 1500,
+  "qdisc": "noqueue",
+  "operstate": "UP",
+  "group": "default",
+  "addr_info": [
+   {
+    "family": "inet",
+    "local": "172.18.0.1",
+    "prefixlen": 16,
+    "broadcast": "172.18.255.255",
+    "scope": "global",
+    "label": "br-dd2d6c6c33ac",
+    "valid_life_time": 4294967295,
+    "preferred_life_time": 4294967295
+   }
+  ]
+ }
+]

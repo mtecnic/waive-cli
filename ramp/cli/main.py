@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -22,7 +23,10 @@ from ramp.cli.headless import (
 from ramp.cli.runtime import Runtime
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
-from ramp.provider.discovery import AutoDiscovery, normalise_address
+from ramp.config.schema import Config
+from ramp.config.write import ConfigWriteError, merge_list, set_block
+from ramp.provider.assign import ROLES, name_for, stale_refs, suggest
+from ramp.provider.discovery import AutoDiscovery, ScanReport, normalise_address
 from ramp.util.log import configure_logging, install_crash_logging
 
 app = typer.Typer(
@@ -371,53 +375,219 @@ async def _discover(address: str, refresh: bool) -> None:
 
 @app.command()
 def scan(
-    hosts: Annotated[list[str] | None, typer.Option("--host", help="Hosts to probe")] = None,
+    hosts: Annotated[list[str] | None, typer.Option("--host", help="Probe these hosts only")] = None,
+    ports: Annotated[list[int] | None, typer.Option("--port", help="Probe these ports only")] = None,
+    deep: Annotated[bool, typer.Option("--deep", help="Sweep the whole subnet, not just known hosts")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Allow a sweep wider than a /22")] = False,
+    bench: Annotated[bool, typer.Option("--bench/--no-bench", help="Time a short completion per model")] = True,
+    auto: Annotated[bool, typer.Option("--auto", help="Propose and save a role assignment")] = False,
+    save: Annotated[bool, typer.Option("--save", help="Add discovered endpoints to config")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
 ) -> None:
-    """Scan the usual local LLM ports for OpenAI-compatible servers."""
-    _run(_scan(hosts))
+    """Find OpenAI-compatible servers on this network.
+
+    Staged: the kernel's neighbour table names the hosts worth probing, a TCP connect
+    eliminates the dead ports, and only the survivors are asked for /v1/models. Across a
+    /24 that is well under a second, which is why `--deep` is available but rarely needed.
+    """
+    _run(_scan(hosts, ports, deep, force, bench, auto, save, yes))
 
 
-async def _scan(hosts: list[str] | None) -> None:
+def _scan_progress() -> Callable[[str, int, int], None]:
+    """One line per completed stage.
+
+    Stages are named and counted separately because they are not comparable: 260 TCP
+    probes and 12 HTTP probes take about the same wall time, so a single bar over their
+    sum would crawl and then leap.
+    """
+    labels = {
+        "tcp": "ports probed",
+        "http": "endpoints asked",
+        "bench": "models timed",
+    }
+
+    def report(stage: str, done: int, total: int) -> None:
+        if done == total:
+            console.print(f"[dim]  {labels.get(stage, stage):18} {total}[/]")
+
+    return report
+
+
+async def _scan(
+    hosts: list[str] | None,
+    ports: list[int] | None,
+    deep: bool,
+    force: bool,
+    bench: bool,
+    auto: bool,
+    save: bool,
+    yes: bool,
+) -> None:
     configure_logging()
     config = load_config()
     discovery = AutoDiscovery(default_home() / "cache", config.discovery)
-    targets = hosts or config.discovery.scan_hosts
 
-    console.print(
-        f"[dim]scanning {', '.join(targets)} "
-        f"on ports {', '.join(str(p) for p in config.discovery.scan_ports)}…[/]"
-    )
+    scope = "the whole subnet" if deep else "known hosts"
+    console.print(f"[dim]scanning {scope}…[/]")
     try:
-        found = await discovery.scan(hosts=targets)
+        report = await discovery.scan(
+            hosts=hosts or None,
+            ports=ports or None,
+            deep=deep,
+            force=force,
+            bench=bench,
+            healthy_only=False,
+            progress=_scan_progress(),
+        )
     finally:
         await discovery.aclose()
 
-    if not found:
-        console.print("[yellow]nothing found.[/] Is a server running?")
+    for warning in report.warnings:
+        console.print(f"[yellow]![/] {warning}")
+
+    live = report.healthy
+    if not live and not any(r.auth_required for r in report):
+        console.print(
+            f"[yellow]nothing found[/] across {report.hosts_probed} host(s) "
+            f"x {report.ports_probed} port(s)."
+            + ("" if deep else " Try [bold]--deep[/] to sweep the whole subnet.")
+        )
         raise typer.Exit(1)
 
-    for result in found:
-        console.print(f"[green]✓[/] {result.address} — {len(result.models)} model(s)")
-        for info in result.models[:5]:
-            window = f" ({info.context_window:,} ctx)" if info.context_window else ""
-            console.print(f"    {info.id}{window}")
+    configured = {p.name: p.url for p in config.providers}
+    console.print(
+        f"\n[green]{len(live)}[/] endpoint(s) across "
+        f"{report.hosts_probed} host(s) x {report.ports_probed} port(s)\n"
+    )
+    _print_endpoints(report, configured)
+
+    complaints = stale_refs(_all_refs(config), live, configured)
+    if complaints:
+        console.print("\n[yellow]configured but not served:[/]")
+        for complaint in complaints:
+            console.print(f"  [red]✗[/] {complaint}")
+
+    if not (auto or save):
+        console.print("\n[dim]--auto assigns roles and saves; --save adds endpoints only[/]")
+        return
+
+    tree = suggest(live, configured) if auto else {}
+    entries = [
+        {"name": name_for(r.address, configured), "url": r.address}
+        for r in live
+        if not any(_same_host(url, r.address) for url in configured.values())
+    ]
+
+    if entries:
+        console.print("\n[bold]new endpoints[/]")
+        for entry in entries:
+            console.print(f"  {entry['name']:10} {entry['url']}")
+    if tree:
+        console.print("\n[bold]proposed roles[/]")
+        for role, chain in tree.items():
+            console.print(f"  [green]{role:11}[/] {chain.primary}")
+            console.print(f"  {'':11} [dim]{chain.reason}[/]")
+            for backup in chain.refs[1:]:
+                console.print(f"  {'':11} [dim]↳ {backup}[/]")
+
+    if not entries and not tree:
+        console.print("\n[dim]nothing to change[/]")
+        return
+
+    path = global_config_path()
+    if not yes and not typer.confirm(f"\nwrite this to {path}?", default=True):
+        console.print("[dim]nothing written[/]")
+        return
+
+    try:
+        if entries:
+            merge_list(path, "providers", entries)
+        if tree:
+            set_block(path, "model", "roles", {r: c.refs for r, c in tree.items()})
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]✓[/] wrote {path}")
+
+
+def _same_host(left: str, right: str) -> bool:
+    from urllib.parse import urlparse
+
+    a, b = urlparse(left), urlparse(right)
+    return (a.hostname, a.port or 80) == (b.hostname, b.port or 80)
+
+
+def _all_refs(config: Config) -> list[str]:
+    """Every model ref the config names, roles and the pre-roles keys alike."""
+    refs = [
+        config.model.default,
+        config.model.subagent,
+        config.model.mechanical,
+        config.model.compaction_model,
+        *config.model.fallback_chain,
+    ]
+    for chain in config.model.roles.values():
+        refs.extend(chain)
+    return [ref for ref in refs if ref]
+
+
+def _print_endpoints(report: ScanReport, configured: dict[str, str]) -> None:
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column("name", no_wrap=True)
+    table.add_column("address", no_wrap=True, style="dim")
+    # The one column allowed to wrap: at 80 columns something has to give, and a model
+    # name truncated to `cyankiwi--Qwen3.8-27B-AWQ-IN...` is still readable where a
+    # truncated context window ("163,...") is not.
+    table.add_column("model")
+    table.add_column("ctx", justify="right", no_wrap=True)
+    table.add_column("tok/s", justify="right", no_wrap=True)
+    table.add_column("connect", justify="right", no_wrap=True)
+
+    for result in sorted(report.endpoints, key=lambda r: r.address):
+        where = result.address.removeprefix("http://").removeprefix("https://")
+        if result.auth_required:
+            table.add_row("[yellow]?[/]", where, "[yellow]needs an api_key[/]", "", "", "")
+            continue
+        if not result.healthy:
+            continue
+        name = name_for(result.address, configured)
+        connect = f"{result.connect_ms:.0f}ms" if result.connect_ms is not None else ""
+        for index, info in enumerate(result.models):
+            speed = result.tokens_per_sec.get(info.id)
+            table.add_row(
+                name if index == 0 else "",
+                where if index == 0 else "",
+                info.short_name,
+                f"{info.context_window:,}" if info.context_window else "[dim]?[/]",
+                f"{speed:.0f}" if speed else "[dim]-[/]",
+                connect if index == 0 else "",
+            )
+    console.print(table)
 
 
 @app.command(name="models")
-def models_command() -> None:
-    """List the models available from every configured provider."""
-    _run(_models())
+def models_command(
+    roles: Annotated[bool, typer.Option("--roles/--all", help="Show the role tree")] = True,
+) -> None:
+    """List available models and which role each one runs."""
+    _run(_models(roles))
 
 
-async def _models() -> None:
+async def _models(show_roles: bool) -> None:
     runtime = await Runtime.create()
     try:
         results = await runtime.providers.discover_all()
         if not results:
-            console.print("[yellow]no providers configured.[/] Run `ramp discover <host:port>`.")
+            console.print("[yellow]no providers configured.[/] Run `ramp scan --auto`.")
             raise typer.Exit(1)
 
-        default = runtime.config.model.default
+        config = runtime.config
+        assigned = {
+            ref: role
+            for role in ROLES
+            for ref in config.model.role_chain(role)[:1]
+        }
+
         for name, result in results.items():
             if not result.healthy:
                 console.print(f"[red]✗ {name}[/] — {result.error}")
@@ -425,9 +595,41 @@ async def _models() -> None:
             console.print(f"[green]✓ {name}[/] [dim]{result.address}[/]")
             for info in result.models:
                 ref = f"{name}/{info.short_name}"
-                marker = " [green]← default[/]" if default in (ref, f"{name}/{info.id}") else ""
+                role = assigned.get(ref) or assigned.get(f"{name}/{info.id}")
+                marker = f" [green]← {role}[/]" if role else ""
                 window = f"[dim]{info.context_window:,} ctx[/]" if info.context_window else ""
                 console.print(f"    {ref}  {window}{marker}")
+
+        if not show_roles:
+            return
+
+        console.print("\n[bold]roles[/]")
+        for role in ROLES:
+            chain = config.model.role_chain(role)
+            if not chain:
+                console.print(f"  [yellow]{role:11}[/] [dim]unassigned[/]")
+                continue
+            console.print(f"  [green]{role:11}[/] {chain[0]}")
+            for backup in chain[1:]:
+                console.print(f"  {'':11} [dim]↳ {backup}[/]")
+        if not config.model.roles:
+            console.print(
+                "\n[dim]derived from model.default/subagent/mechanical -- "
+                "`ramp scan --auto` writes an explicit tree[/]"
+            )
+
+        # Validate every ref against what its endpoint actually serves. A fallback is
+        # only exercised once the primary has already failed, so a ref naming a model
+        # that moved looks correct right up until it is the only thing left.
+        providers = {p.name: p.url for p in config.providers}
+        complaints = stale_refs(
+            _all_refs(config), [r for r in results.values() if r.healthy], providers
+        )
+        if complaints:
+            console.print("\n[yellow]configured but not served:[/]")
+            for complaint in complaints:
+                console.print(f"  [red]✗[/] {complaint}")
+            raise typer.Exit(1)
     finally:
         await runtime.aclose()
 

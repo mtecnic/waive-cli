@@ -62,7 +62,10 @@ class FallbackChain:
     """Tries endpoints in order, skipping those in cooldown."""
 
     def __init__(
-        self, endpoints: list[Endpoint], models: dict[str, str] | None = None
+        self,
+        endpoints: list[Endpoint],
+        models: dict[str, str] | None = None,
+        health: dict[str, EndpointHealth] | None = None,
     ) -> None:
         """``models`` maps endpoint name to the model id that endpoint actually serves.
 
@@ -71,12 +74,22 @@ class FallbackChain:
         configured `fallback_chain: [lan2/qwen3.6-27b]` asked lan2 for the 27B that only
         lan serves. Endpoints absent from the map keep the request's own model, which is
         the old behaviour and what every test that predates this expects.
+
+        ``health`` is shared, and passing it is the difference between cooldown working
+        and cooldown being decoration. `ProviderRegistry.chain_for` builds a fresh chain
+        for *every request*, so a per-chain health map was discarded before the endpoint
+        it had just marked down could ever be skipped -- the backoff multiplier, the
+        rate-limit cooldown and the recorded failure counts all reset between one
+        request and the next. Owned by the registry, it survives, and a role that fails
+        over stays failed over until the cooldown expires.
         """
         if not endpoints:
             raise ValueError("a fallback chain needs at least one endpoint")
         self._endpoints = list(endpoints)
         self._models = dict(models or {})
-        self._health: dict[str, EndpointHealth] = {e.name: EndpointHealth() for e in endpoints}
+        self._health: dict[str, EndpointHealth] = (
+            health if health is not None else {e.name: EndpointHealth() for e in endpoints}
+        )
 
     def _aim(self, request: ChatRequest, endpoint: Endpoint) -> None:
         """Point the request at whatever model this endpoint serves."""

@@ -197,7 +197,7 @@ class TestAutoDiscovery:
         found = await discovery.scan(hosts=["127.0.0.1"], ports=[8000, 8080, 11434])
 
         assert len(found) == 1
-        assert found[0].address == "http://127.0.0.1:8000"
+        assert found.endpoints[0].address == "http://127.0.0.1:8000"
         await discovery.aclose()
 
 

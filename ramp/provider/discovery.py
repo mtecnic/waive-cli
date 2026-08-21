@@ -4,29 +4,82 @@ Give it an address and it finds the server and its models. No manual model
 registration, and no hardcoded context windows -- ``max_model_len`` comes from the
 server, because every downstream compaction decision depends on it being real.
 
-The probe ladder:
+The probe ladder for one address:
   1. TCP/HTTP reachability, short timeout
   2. GET /v1/models          (OpenAI standard)
   3. GET /api/tags           (Ollama legacy fallback)
   4. cache the result with a TTL
+
+**Scanning a network is a different problem and is staged.** Probing every port on every
+address over HTTP is thousands of requests with a two-second timeout each. Almost all of
+them are answering a question a TCP handshake already answered for free: a closed port
+refuses in under a millisecond. So `scan` runs
+
+  0. seeds      -- neighbour table, cache, configured providers  (ramp.provider.hosts)
+  1. TCP connect on every host x port                            measured 260 in 0.37s
+  2. HTTP /v1/models on the survivors only                       measured  12 in 0.20s
+  3. a timed 16-token completion per model, optional             roughly 1s per model
+
+Stages 0-2 took 0.57s across this /24. Stage 3 is what makes "the strongest model" an
+observation: `max_model_len` is advertised, decode speed is not, and an AWQ-INT4 and an
+NVFP4 quantisation of the same 27B are not comparable from their names.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
 from ramp.config.schema import DiscoveryConfig
-from ramp.error.types import LLMError
+from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryCache, DiscoveryResult
-from ramp.provider.endpoint import Endpoint, ModelInfo
+from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
+from ramp.provider.hosts import neighbours, seeds
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
+
+# A closed port refuses immediately; this bound only covers a host that drops SYNs. Long
+# enough for a busy LAN box, short enough that a full sweep stays under a second.
+TCP_TIMEOUT = 0.4
+# Sockets in flight during stage 1. High because each one is idle almost all of its life,
+# bounded because some consumer routers respond to a few thousand at once by dropping
+# traffic -- which looks exactly like "nothing is there".
+TCP_CONCURRENCY = 256
+# Enough decoded tokens to time, few enough to stay under a second per model.
+BENCH_TOKENS = 16
+BENCH_PROMPT = "Reply with the numbers one through twenty, separated by spaces."
+
+
+async def tcp_probe(
+    host: str, port: int, *, timeout: float = TCP_TIMEOUT
+) -> float | None:
+    """Milliseconds to complete a TCP handshake, or None if nothing is listening.
+
+    This is also the only honest latency figure available before a model is loaded.
+    `latency_ms` times a /v1/models round-trip, which is dominated by how long the model
+    list is -- the reference implementation reports that number as though it said
+    something about the server, and it does not.
+    """
+    started = time.monotonic()
+    writer = None
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except (TimeoutError, OSError):
+        return None
+    finally:
+        if writer is not None:
+            writer.close()
+            # A refused close is nothing to report: the handshake already succeeded.
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+    return round((time.monotonic() - started) * 1000, 1)
 
 
 def normalise_address(address: str) -> str:
@@ -35,6 +88,32 @@ def normalise_address(address: str) -> str:
     if not address.startswith(("http://", "https://")):
         address = f"http://{address}"
     return address
+
+
+@dataclass(slots=True)
+class ScanReport:
+    """What one scan found, and how much of the network it looked at.
+
+    The counts are here because "nothing found" is ambiguous otherwise: a scan of one
+    host and a scan of 254 print the same empty result, and only one of them is worth
+    repeating with --deep.
+    """
+
+    endpoints: list[DiscoveryResult] = field(default_factory=list)
+    hosts_probed: int = 0
+    ports_probed: int = 0
+    prescanned: bool = True
+    warnings: list[str] = field(default_factory=list)
+
+    def __iter__(self) -> Iterator[DiscoveryResult]:
+        return iter(self.endpoints)
+
+    def __len__(self) -> int:
+        return len(self.endpoints)
+
+    @property
+    def healthy(self) -> list[DiscoveryResult]:
+        return [r for r in self.endpoints if r.healthy]
 
 
 class AutoDiscovery:
@@ -88,7 +167,20 @@ class AutoDiscovery:
 
         try:
             models = await endpoint.list_models()
-        except (LLMError, httpx.HTTPError) as exc:
+        except LLMError as exc:
+            log.debug("discovery failed for %s: %s", url, exc)
+            return DiscoveryResult(
+                address=url,
+                healthy=False,
+                discovered_at=time.time(),
+                error=str(exc)[:300],
+                # A 401 is a running server that wants credentials. Requiring a 200 --
+                # which is what the implementation this replaces does -- reports it as
+                # not-a-server, and sends the operator hunting for a machine that is
+                # fine and needs one config line.
+                auth_required=exc.kind is LLMErrorKind.AUTH,
+            )
+        except httpx.HTTPError as exc:
             log.debug("discovery failed for %s: %s", url, exc)
             return DiscoveryResult(
                 address=url,
@@ -98,6 +190,19 @@ class AutoDiscovery:
             )
 
         latency = (time.monotonic() - started) * 1000
+        if not models:
+            # It answered, but there is nothing here to talk to. Counting it as an
+            # endpoint is the reference implementation's most common false positive:
+            # `{"data": []}` is truthy, so a catch-all reverse proxy or a dashboard that
+            # returns JSON on every path is reported as an LLM server, and then shows up
+            # in a picker with no models under it.
+            return DiscoveryResult(
+                address=url,
+                healthy=False,
+                server=_guess_server(models),
+                discovered_at=time.time(),
+                error="answered /v1/models but serves none",
+            )
         return DiscoveryResult(
             address=url,
             healthy=True,
@@ -123,30 +228,149 @@ class AutoDiscovery:
         ports: list[int] | None = None,
         *,
         healthy_only: bool = True,
-    ) -> list[DiscoveryResult]:
-        """Probe the usual local LLM ports across the given hosts.
+        deep: bool = False,
+        force: bool = False,
+        prescan: bool | None = None,
+        bench: bool = False,
+        progress: Callable[[str, int, int], None] | None = None,
+    ) -> ScanReport:
+        """Find every OpenAI-compatible endpoint reachable from here.
 
-        Concurrency is bounded so a wide scan does not open hundreds of sockets at
-        once, which some routers respond to by dropping traffic.
+        With no ``hosts``, the seed list comes from the kernel: loopback plus everything
+        in the neighbour table, which is every host this machine has exchanged a packet
+        with. ``deep`` adds the full range of each non-virtual interface.
         """
-        hosts = hosts or self.config.scan_hosts
+        warnings: list[str] = []
+        if hosts is None:
+            hosts, warnings = seeds(deep=deep, force=force)
+            # A configured list adds to what the kernel knows; it does not replace it.
+            hosts = [*hosts, *(h for h in self.config.scan_hosts if h not in hosts)]
         ports = ports or self.config.scan_ports
-        addresses = [f"http://{host}:{port}" for host in hosts for port in ports]
 
-        semaphore = asyncio.Semaphore(32)
+        # Stage 1. Skipped when the HTTP client was injected: a MockTransport or a proxy
+        # means TCP reachability from this process says nothing about whether the probe
+        # will succeed.
+        if prescan is None:
+            prescan = self._owns_client
+        if prescan:
+            live = await self._prescan(hosts, ports, progress)
+        else:
+            live = [(host, port, None) for host in hosts for port in ports]
 
-        async def probe(address: str) -> DiscoveryResult:
-            async with semaphore:
-                # Scans are noisy by nature; never let a stale cache hide a dead port.
-                return await self.discover(address, force=True, use_cache=False)
+        # Stage 2. Only survivors, and each keeps the connect time stage 1 measured.
+        results = await self._probe_live(live, progress)
 
-        results = await asyncio.gather(*(probe(a) for a in addresses))
-        found = [r for r in results if r.healthy] if healthy_only else list(results)
+        found = [r for r in results if r.healthy or (r.auth_required and not healthy_only)]
+        if not healthy_only:
+            found = results
+
+        if bench:
+            await self.bench(found, progress=progress)
 
         for result in found:
             if result.healthy:
                 self.cache.store(result)
-        return found
+        return ScanReport(
+            endpoints=sorted(found, key=lambda r: r.address),
+            hosts_probed=len(hosts),
+            ports_probed=len(ports),
+            prescanned=prescan,
+            warnings=warnings,
+        )
+
+    async def _prescan(
+        self,
+        hosts: list[str],
+        ports: list[int],
+        progress: Callable[[str, int, int], None] | None,
+    ) -> list[tuple[str, int, float | None]]:
+        """Every host x port that completed a TCP handshake, with its connect time."""
+        semaphore = asyncio.Semaphore(TCP_CONCURRENCY)
+        combos = [(host, port) for host in hosts for port in ports]
+        known_live = set(neighbours())
+        done = 0
+
+        async def probe(host: str, port: int) -> tuple[str, int, float | None]:
+            nonlocal done
+            async with semaphore:
+                connect_ms = await tcp_probe(host, port)
+                # One retry, but only for a host the kernel says exists. A single
+                # dropped SYN otherwise loses a server permanently, with no way to tell
+                # a slow host from an absent one -- and retrying every address in a
+                # sweep would double the scan to find nothing.
+                if connect_ms is None and host in known_live:
+                    connect_ms = await tcp_probe(host, port)
+            done += 1
+            if progress is not None:
+                progress("tcp", done, len(combos))
+            return host, port, connect_ms
+
+        settled = await asyncio.gather(*(probe(h, p) for h, p in combos))
+        return [entry for entry in settled if entry[2] is not None]
+
+    async def _probe_live(
+        self,
+        live: list[tuple[str, int, float | None]],
+        progress: Callable[[str, int, int], None] | None,
+    ) -> list[DiscoveryResult]:
+        semaphore = asyncio.Semaphore(32)
+        done = 0
+
+        async def probe(host: str, port: int, connect_ms: float | None) -> DiscoveryResult:
+            nonlocal done
+            async with semaphore:
+                # Scans are noisy by nature; never let a stale cache hide a dead port.
+                result = await self.discover(
+                    f"http://{host}:{port}", force=True, use_cache=False
+                )
+            result.connect_ms = connect_ms
+            done += 1
+            if progress is not None:
+                progress("http", done, len(live))
+            return result
+
+        return list(await asyncio.gather(*(probe(*entry) for entry in live)))
+
+    async def bench(
+        self,
+        results: Sequence[DiscoveryResult],
+        *,
+        progress: Callable[[str, int, int], None] | None = None,
+    ) -> None:
+        """Time a short completion per model, recording tokens/sec in place.
+
+        Thinking is disabled: a reasoning model asked for sixteen tokens spends all of
+        them reasoning and returns nothing, which would time the wrong thing entirely --
+        the same trap that made compaction silently return empty summaries.
+        """
+        targets = [(r, m) for r in results if r.healthy for m in r.models]
+        for done, (result, model) in enumerate(targets, start=1):
+            endpoint = Endpoint(
+                name=result.address,
+                url=result.address,
+                timeout=max(self.config.probe_timeout, 30.0),
+                client=self._get_client(self.config.probe_timeout),
+            )
+            request = ChatRequest(
+                model=model.id,
+                messages=[{"role": "user", "content": BENCH_PROMPT}],
+                max_tokens=BENCH_TOKENS,
+                temperature=0.0,
+                extra={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+            started = time.monotonic()
+            try:
+                completion = await endpoint.complete_nonstreaming(request)
+            except (LLMError, httpx.HTTPError) as exc:
+                log.debug("bench failed for %s on %s: %s", model.id, result.address, exc)
+            else:
+                elapsed = time.monotonic() - started
+                emitted = completion.usage.completion_tokens if completion.usage else 0
+                emitted = emitted or BENCH_TOKENS
+                if elapsed > 0:
+                    result.tokens_per_sec[model.id] = round(emitted / elapsed, 1)
+            if progress is not None:
+                progress("bench", done, len(targets))
 
 
 def _guess_server(models: Sequence[ModelInfo]) -> str | None:

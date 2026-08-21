@@ -38,9 +38,20 @@ class ProviderConfig(BaseModel):
 
 
 class DiscoveryConfig(BaseModel):
-    auto_scan: bool = False
-    scan_hosts: list[str] = Field(default_factory=lambda: ["127.0.0.1"])
-    scan_ports: list[int] = Field(default_factory=lambda: [11434, 8080, 8000, 5173, 1234])
+    # Extra hosts to probe *in addition to* the kernel's neighbour table, which `ramp
+    # scan` reads for itself. It used to default to ["127.0.0.1"] and be the only source
+    # of hosts, which made "scan the network" mean "scan this machine".
+    scan_hosts: list[str] = Field(default_factory=list)
+    # Ports worth a TCP connect. Long because the probe is a handshake against a host
+    # already known to exist, so the marginal cost of another port is microseconds --
+    # and a port that is not listed is a server that cannot be found at all.
+    #   8000/8001 vLLM, llama.cpp · 11434/11435 Ollama · 1234 LM Studio · 1337 Jan
+    #   30000 SGLang · 8080/8081/3000/5000/4000 the usual alternates · 7860 Gradio
+    scan_ports: list[int] = Field(
+        default_factory=lambda: [
+            8000, 8001, 11434, 11435, 1234, 1337, 8080, 8081, 5000, 3000, 4000, 7860, 30000
+        ]
+    )
     ttl_seconds: int = 300
     probe_timeout: float = 2.0
 
@@ -65,6 +76,49 @@ class ModelConfig(BaseModel):
     # baseline alone spreads 26% -- vLLM accepts the parameter and ignores it.
     # `enable_thinking` is absolute, so that is what these levels drive.
     reasoning: ReasoningMode = "hybrid"
+    # Ordered refs per role -- first is the primary, the rest are that role's own
+    # fallbacks. Written by `ramp scan --auto`, editable by hand.
+    #
+    #   roles:
+    #     main:       [lan/Qwen3.8-27B-NVFP4, lan39/Qwen3.8-27B-AWQ-INT4]
+    #     subagent:   [lan39/Qwen3.8-27B-AWQ-INT4, lan2/Qwen3.8-27B-NVFP4]
+    #     mechanical: [lan2/Qwen3.8-27B-NVFP4]
+    #
+    # The single global `fallback_chain` above could not express this: a subagent whose
+    # endpoint dies should land somewhere other than the orchestrator's own box, and
+    # saying so needs a chain per role. Empty means "derive from the keys above", so a
+    # config that predates this behaves exactly as it did.
+    roles: dict[str, list[str]] = Field(default_factory=dict)
+
+    def role_chain(self, role: str) -> list[str]:
+        """Ordered refs for ``role``, falling back to the pre-`roles` keys.
+
+        The derivation is what keeps old configs working: `subagent` has always meant
+        "this ref, then the global fallback chain", and that is exactly a role chain
+        with one entry and shared backups.
+        """
+        explicit = [ref for ref in self.roles.get(role, []) if ref]
+        if explicit:
+            return list(dict.fromkeys(explicit))
+
+        primary = {
+            "main": self.default,
+            "subagent": self.subagent or self.default,
+            "mechanical": self.mechanical or self.compaction_model or self.default,
+        }.get(role, self.default)
+        chain = [primary, *self.fallback_chain] if primary else list(self.fallback_chain)
+        return list(dict.fromkeys(ref for ref in chain if ref))
+
+    @field_validator("roles")
+    @classmethod
+    def _validate_roles(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for role, refs in value.items():
+            for ref in refs:
+                if "/" not in ref:
+                    raise ValueError(
+                        f"model.roles.{role}: {ref!r} is not a provider/model reference"
+                    )
+        return value
 
 
 class PermissionRuleConfig(BaseModel):
