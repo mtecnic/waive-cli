@@ -31,6 +31,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ramp.session.message import Message, Role
+
 # Marked as ramp's own words. Without this the model reads it as the user speaking, and
 # a "you have 8 rounds left" note becomes something it apologises to the user about.
 PREFIX = "[ramp, not the user]"
@@ -67,6 +69,27 @@ def render(todos: Any = None, *, solo_rounds: int = 0) -> str:
         )
 
     return "\n\n".join(blocks)
+
+
+def doom_message(text: str) -> Message:
+    """A loop-hygiene reminder, stored so the transcript explains itself.
+
+    The per-turn note below is deliberately *not* stored: it is a fresh snapshot of the
+    task list and the round history every time, so it can be recomputed from the store
+    whenever it is needed, and writing it each round would pile N copies of the same
+    todo list into the history it is meant to summarise.
+
+    A reminder is the opposite. It fires once, from in-memory chain state that no longer
+    exists afterwards, so nothing can reconstruct it -- and without it the transcript
+    shows a model abruptly changing approach for no visible reason.
+    """
+    return Message(
+        role=Role.USER,
+        # role='user' on the wire, flagged so nothing downstream mistakes it for
+        # something the user typed. Same treatment as the compaction summary.
+        synthetic=True,
+        content=f"{PREFIX}\n{text}",
+    )
 
 
 def message(text: str) -> dict[str, Any]:

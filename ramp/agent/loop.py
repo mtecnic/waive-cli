@@ -30,13 +30,11 @@ from typing import Any
 from ramp.agent import notes
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import CompactionEngine, summary_message
-from ramp.agent.doom_loop import DoomLoopDetector
+from ramp.agent.doom_loop import DEFAULT_THRESHOLDS, DoomLoopDetector
+from ramp.agent.notes import doom_message
 from ramp.agent.reasoning import Reasoning, Step, thinking_kwargs, wants_thinking
 from ramp.context.builder import ContextBuilder
 from ramp.error.escalation import (
-    Escalation,
-    EscalationChoice,
-    EscalationKind,
     Escalator,
 )
 from ramp.error.types import LLMError, LLMErrorKind, ToolError
@@ -125,7 +123,9 @@ class AgentLoop:
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
     max_parallel_tools: int = 4
-    doom_threshold: int = 3
+    #: Run lengths that earn a reminder, ascending. Escalating rather than a single
+    #: number: a model that ignored the short nudge needs the specifics.
+    doom_thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS
     doom_window: int = 8
 
     async def recover(self, session_id: str) -> list[str]:
@@ -157,7 +157,9 @@ class AgentLoop:
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
-        doom = DoomLoopDetector(threshold=self.doom_threshold, window=self.doom_window)
+        doom = DoomLoopDetector(
+            thresholds=self.doom_thresholds, window=self.doom_window
+        )
 
         entry_id = await self.store.admit_prompt(session_id, prompt)
         await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
@@ -395,7 +397,11 @@ class AgentLoop:
         return completion
 
     async def _measure(
-        self, history: list[Message], system: str, resolved: ResolvedModel
+        self,
+        history: list[Message],
+        system: str,
+        resolved: ResolvedModel,
+        note: str = "",
     ) -> Budget:
         """Cost the request that is about to be built -- all of it.
 
@@ -413,6 +419,7 @@ class AgentLoop:
             messages=history,
             system=system,
             tools=self.registry.schemas(self.tool_context) or None,
+            note=note,
             counter=counter,
         )
 
@@ -436,32 +443,17 @@ class AgentLoop:
         if await self._checkpoint_if_needed(actor, calls, stats):
             pass  # checkpoint published; continue
 
-        for call in calls:
-            if call.ok:
-                verdict = doom.record(call.name, call.arguments)
-                if verdict.is_stuck:
-                    await actor.publish(
-                        ev.DoomLoopEvent(verdict.tool_name, verdict.repeat_count)
-                    )
-                    choice = await self.escalator.ask(
-                        Escalation(
-                            EscalationKind.DOOM_LOOP,
-                            f"ramp appears stuck: {verdict.describe()}",
-                        )
-                    )
-                    if choice is not EscalationChoice.CONTINUE:
-                        await self._record_tool_message(
-                            session_id,
-                            call,
-                            ToolResult(
-                                content=(
-                                    "Stopped: this call has repeated without making "
-                                    "progress. Try a different approach."
-                                ),
-                                is_error=True,
-                            ),
-                        )
-                        return True
+        # Advisory only. This used to raise an escalation and, if declined, substitute an
+        # error result and end the round -- which blocks an autonomous run on a human
+        # answer, and fires on the commonest correct workflow (edit, re-check, edit,
+        # re-check) where the command repeats by necessity. The reminders are collected
+        # here and appended after the tool results, so the model sees what its calls
+        # returned *and then* the observation about them.
+        reminders = [
+            reminder
+            for call in calls
+            if (reminder := doom.record(call.name, call.arguments)) is not None
+        ]
 
         semaphore = asyncio.Semaphore(self.max_parallel_tools)
 
@@ -486,10 +478,11 @@ class AgentLoop:
         # Filtered on the tool, not on the presence of paths, for the reason
         # `_record_touched` already records: read_file reports paths too, and keying on
         # them would clear the window on every read and disable detection outright.
-        if any(
+        made_progress = any(
             call.name not in READ_ONLY_TOOLS and result.paths and not result.is_error
             for call, result, _ in results
-        ):
+        )
+        if made_progress:
             doom.progressed()
 
         for call, result, duration in results:
@@ -499,6 +492,17 @@ class AgentLoop:
             await actor.publish(
                 ev.ToolResultEvent(call.id, call.name, result, duration)
             )
+
+        # After the results, and stored rather than appended at send time. The reminder
+        # depends on in-memory chain state, so unlike the per-turn note it cannot be
+        # recomputed from the store later -- if it is not written down, the transcript
+        # shows a model changing course for no visible reason.
+        if not made_progress:
+            for reminder in reminders:
+                await self.store.add_message(session_id, doom_message(reminder.text))
+                await actor.publish(
+                    ev.DoomLoopEvent(reminder.tool_name, reminder.repeat_count)
+                )
 
         _check_cancel(cancel)
         # A failure is the one moment worth thinking about: the next request has to work
