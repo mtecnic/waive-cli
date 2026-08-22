@@ -272,6 +272,14 @@ its first line.
   `margin`, and at equal specificity the later rule wins.
 - `TodoPanel` is pinned and updated in place, reading `TodoList.items` from the
   *loop's* `ToolContext` — `Runtime.tool_context()` builds a fresh `TodoList` per call.
+- **`/model` takes a reference or an address.** `/model lan/Qwen3.8` switches; `/model
+  192.168.86.42` (optionally `:port`) scans that host's known ports, offers what it
+  serves and borrows the chosen model for this session only. `ProviderRegistry.adopt`
+  registers the endpoint in memory and deliberately never writes config -- a model
+  borrowed from someone else's box must not become the machine's default. The switch
+  sets `loop.model_ref` as well as `app.model_ref`: the loop is built once at mount, not
+  rebuilt per prompt, so setting only the latter moved the status bar and left the model
+  alone, which is how `/model` looked like it worked for as long as it did not.
 - `PromptInput` is a `TextArea`: multi-line, history on up/down, tab-completes slash
   commands. Its prompt history is `prompt_history` — `TextArea.history` is already the
   editor's own undo stack.

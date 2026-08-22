@@ -75,6 +75,33 @@ class ProviderRegistry:
         self._endpoints[provider.name] = endpoint
         return endpoint
 
+    async def probe_host(
+        self, host: str, ports: list[int] | None = None
+    ) -> list[DiscoveryResult]:
+        """Scan one address for OpenAI-compatible endpoints, without touching config.
+
+        For pointing a session at a box that is not configured -- a model someone just
+        started, or one borrowed for a single task. The staged scan is the same one
+        `ramp scan` uses, narrowed to a single host, so a bare address costs a handful
+        of TCP probes and one HTTP request per survivor.
+        """
+        report = await self._discovery.scan(
+            hosts=[host], ports=ports, deep=False, bench=False
+        )
+        return report.healthy
+
+    def adopt(self, name: str, url: str) -> Endpoint:
+        """Register an endpoint for this process only.
+
+        Deliberately not written to config: a borrowed model should evaporate on
+        restart, so a session pointed at a colleague's box cannot quietly become the
+        machine's permanent default.
+        """
+        endpoint = self.add(ProviderConfig(name=name, url=url))
+        # Anything cached under this name describes a different endpoint.
+        self._discovered.pop(name, None)
+        return endpoint
+
     def remove(self, name: str) -> None:
         self._endpoints.pop(name, None)
         self._discovered.pop(name, None)
