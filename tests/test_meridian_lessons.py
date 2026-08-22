@@ -15,6 +15,7 @@ from ramp.session.images import MAX_ATTACHED, attach, marker_for
 from ramp.terminal.foreground import backgrounds_a_job, run_command
 from ramp.tool.builtin.todo import TodoList, TodoState, TodoTool
 from ramp.util.fs import PathEscapeError, resolve_in_workspace
+from tests.scripted import until
 
 RED_PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d494844520000000100000001080200000090"
@@ -422,9 +423,14 @@ class TestTheArchiveSeesAnOpenSession:
 
             runtime.archive_now = counted  # type: ignore[assignment,method-assign]
             task = asyncio.create_task(runtime._archive_in_background())
-            await asyncio.sleep(2.4)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            # Waits for the third flush rather than for 2.4 seconds. The duration was
+            # sized for an idle machine; under load the interval slips and the test
+            # reports a bug that is not there.
+            try:
+                await until(lambda: flushes >= 3)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
             assert flushes >= 3, "one at start, then one per interval"
         finally:

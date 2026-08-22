@@ -15,6 +15,15 @@ import pytest
 from ramp.cron.job import CronJob, JobStore, ScheduleError, normalise_schedule
 from ramp.cron.scheduler import CronScheduler
 
+#: A fixed instant well inside its schedule window, for tests that tick twice.
+#:
+#: `datetime.now(UTC)` is not safe here. These tests fire once, advance 30 seconds and
+#: assert the job did not fire again -- which is only true while both ticks fall in the
+#: same window. Run in the last 30 seconds of any hour, the second tick lands in the
+#: next one and the job is legitimately due, so the suite failed for 30 seconds out of
+#: every 3600: 0.83% of runs, on nothing but what time it happened to be.
+MID_WINDOW = datetime(2026, 1, 1, 12, 30, 0, tzinfo=UTC)
+
 
 class TestScheduleParsing:
     @pytest.mark.parametrize(
@@ -158,9 +167,8 @@ class TestScheduler:
             return ""
 
         scheduler = CronScheduler(store, runner)
-        now = datetime.now(UTC)
-        await scheduler.run_due(now)
-        await scheduler.run_due(now + timedelta(seconds=30))
+        await scheduler.run_due(MID_WINDOW)
+        await scheduler.run_due(MID_WINDOW + timedelta(seconds=30))
 
         assert calls == 1, "the second tick is in the same schedule window"
 
@@ -186,11 +194,30 @@ class TestScheduler:
             raise RuntimeError("boom")
 
         scheduler = CronScheduler(store, runner)
-        now = datetime.now(UTC)
-        await scheduler.run_due(now)
-        outcomes = await scheduler.run_due(now + timedelta(seconds=30))
+        await scheduler.run_due(MID_WINDOW)
+        outcomes = await scheduler.run_due(MID_WINDOW + timedelta(seconds=30))
 
         assert outcomes == []
+
+    async def test_a_job_fires_again_once_the_window_turns_over(
+        self, tmp_path: Path
+    ) -> None:
+        """The other half of the contract, and the boundary the wall-clock version used
+        to cross by accident: a new window means genuinely due again."""
+        store = JobStore(tmp_path / "jobs.json")
+        store.add(CronJob(name="j", prompt="p", schedule="hourly"))
+        calls = 0
+
+        async def runner(job: CronJob) -> str:
+            nonlocal calls
+            calls += 1
+            return ""
+
+        scheduler = CronScheduler(store, runner)
+        await scheduler.run_due(MID_WINDOW)
+        await scheduler.run_due(MID_WINDOW + timedelta(hours=1))
+
+        assert calls == 2
 
     async def test_disabled_jobs_are_skipped(self, tmp_path: Path) -> None:
         store = JobStore(tmp_path / "jobs.json")

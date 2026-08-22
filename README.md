@@ -119,7 +119,7 @@ guarantee. Keep the remote private.
 ```bash
 uv venv && uv pip install -e ".[dev]"     # the venv the tests run in
 
-uv run pytest tests/ -q       # ~1350 tests, hermetic
+uv run pytest tests/          # 1838 tests, hermetic, random order
 uv run pytest -m live         # against a real endpoint
 uv run ruff check ramp/ tests/ scripts/ evals/
 uv run mypy ramp/

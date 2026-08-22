@@ -13,7 +13,14 @@ from pathlib import Path
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.session.message import Role
-from tests.scripted import ScriptedProvider, chunk, run_turn, text_turn, tool_turn
+from tests.scripted import (
+    ScriptedProvider,
+    chunk,
+    run_turn,
+    text_turn,
+    tool_turn,
+    until,
+)
 
 
 class TestBasicTurn:
@@ -188,8 +195,10 @@ class TestCancellation:
         task = asyncio.create_task(drain())
         await actor.prompt("go")
 
-        # Let a couple of iterations begin, then cancel mid-flight.
-        await asyncio.sleep(1.5)
+        # Wait for work to actually be under way, rather than sleeping a guessed
+        # duration: tuned on an idle machine, that fails on a busy one, and a real
+        # failure then looks exactly like a loaded box.
+        await until(lambda: provider.turns >= 1)
         await actor.request_cancel()
 
         await asyncio.wait_for(task, timeout=15)
@@ -217,7 +226,7 @@ class TestCancellation:
 
         task = asyncio.create_task(drain())
         await actor.prompt("go")
-        await asyncio.sleep(1.5)
+        await until(lambda: provider.turns >= 1)
         await actor.request_cancel()
         await asyncio.wait_for(task, timeout=15)
         await actor.stop()
