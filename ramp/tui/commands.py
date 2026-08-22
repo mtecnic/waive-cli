@@ -102,10 +102,86 @@ async def _model(app: RampApp, rest: str) -> None:
         await app.write_block(lines)
         return
 
-    app.model_ref = rest
-    # Takes effect on the next turn: the loop is rebuilt per prompt, and changing it
-    # mid-turn would swap models underneath a response already streaming.
+    if _looks_like_address(rest):
+        await _model_from_address(app, rest)
+        return
+
+    _use_model(app, rest)
     await app.write(f"[$ramp-success]model set to {rest}[/] [$ramp-faint](next turn)[/]")
+    app.refresh_status()
+
+
+def _looks_like_address(text: str) -> bool:
+    """Whether `rest` names a host rather than a `provider/model` reference.
+
+    A ref always contains a slash -- `resolve_model_ref` splits on the first one and
+    rejects anything without it -- so the slash is the whole test. `192.0.2.42` and
+    `192.0.2.42:8001` and `workstation.lan` are addresses; `lan/Qwen3.8` is not.
+    """
+    return "/" not in text.strip()
+
+
+def _use_model(app: RampApp, ref: str) -> None:
+    """Point this session at ``ref`` from the next turn.
+
+    Both places, and that is the point. Setting only `app.model_ref` updated the status
+    bar while the loop kept sampling the old model -- the loop is built once at mount,
+    not rebuilt per prompt as the comment here used to claim, so the switch looked like
+    it had worked and had not.
+    """
+    app.model_ref = ref
+    # Not mid-turn: swapping the model underneath a response already streaming would
+    # finish someone else's sentence.
+    if app.loop is not None:
+        app.loop.model_ref = ref
+
+
+async def _model_from_address(app: RampApp, address: str) -> None:
+    """Scan one address, offer what it serves, and borrow the chosen model."""
+    from ramp.provider.assign import name_for
+    from ramp.provider.discovery import normalise_address
+
+    host, _, port = address.strip().partition(":")
+    ports = [int(port)] if port.isdigit() else None
+    where = f"{host}:{port}" if ports else host
+    await app.write(f"[$ramp-faint]scanning {where}…[/]")
+
+    try:
+        found = await app.runtime.providers.probe_host(host, ports)
+    except OSError as exc:
+        await app.write(f"[$ramp-error]could not reach {host}:[/] {exc}")
+        return
+
+    choices: list[tuple[str, str, str]] = []
+    configured = {p.name: p.url for p in app.runtime.config.providers}
+    for result in found:
+        name = name_for(result.address, configured)
+        for info in result.models:
+            choices.append((f"{name}/{info.short_name}", name, result.address))
+
+    if not choices:
+        scanned = ports or app.runtime.config.discovery.scan_ports
+        await app.write(
+            f"[$ramp-warning]nothing serving models at {host}[/] "
+            f"[$ramp-faint](tried {len(scanned)} port(s))[/]"
+        )
+        return
+
+    refs = tuple(ref for ref, _, _ in choices)
+    picked = refs[0] if len(refs) == 1 else await app._pick_model(
+        "main", refs, current=refs[0], detail=f"found on {host}"
+    )
+    if not picked:
+        await app.write("[$ramp-faint]cancelled[/]")
+        return
+
+    name, url = next((n, u) for ref, n, u in choices if ref == picked)
+    app.runtime.providers.adopt(name, normalise_address(url))
+    _use_model(app, picked)
+    await app.write_block([
+        f"[$ramp-success]borrowed {picked}[/] [$ramp-faint](next turn)[/]",
+        f"  [$ramp-faint]{url} — this session only; restart or /model to go back[/]",
+    ])
     app.refresh_status()
 
 
@@ -730,7 +806,12 @@ async def _approve(app: RampApp, rest: str) -> None:
 COMMANDS = Registry()
 for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
-    Command("model", "List models, or switch", _model, usage="/model [ref]"),
+    Command(
+        "model",
+        "List models, switch, or borrow one from an address",
+        _model,
+        usage="/model [ref | host[:port]]",
+    ),
     Command("models", "Assign a model to each role", _models, usage="/models"),
     Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off]"),
     Command(
