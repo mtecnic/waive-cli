@@ -12,8 +12,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-uv run pytest tests/ -q              # unit + integration (hermetic, ~10s)
-uv run pytest -m live                # tests that hit a real LLM endpoint
+uv run pytest tests/                 # unit + integration, hermetic, random order (~2m)
+uv run pytest -m live                # the 10 that hit a real endpoint, opt-in
 uv run pytest tests/test_patch.py -q # one file
 uv run ruff check ramp/ tests/ scripts/ evals/
 uv run mypy ramp/
@@ -350,6 +350,21 @@ until `archive.remote` and `archive.push` are both set.
 
 ## Working here
 
+- **The suite is hermetic and randomly ordered by default.** `-m "not live"` is in
+  `addopts`, because the default run used to include ten tests against a real network
+  service and an outage elsewhere turned the suite red. `pytest-randomly` shuffles every
+  run, so order-dependence surfaces immediately instead of waiting to be noticed; the
+  seed is printed and replays with `--randomly-seed=N`.
+- **Never sleep a guessed duration to let something happen.** `tests/scripted.py`'s
+  `until()` waits on the condition. A duration is tuned on an idle machine, fails on a
+  busy one, and then a real failure and a loaded box look identical.
+- **Never read the wall clock in a test whose result depends on it.** Two cron tests
+  fired a job, advanced 30 seconds and asserted it did not fire again -- true only while
+  both ticks fall in the same hourly window, so the suite failed for 30 seconds out of
+  every 3600 depending on nothing but what time it was.
+- **An unraisable exception fails the test that leaked it.** `PytestUnraisableExceptionWarning`
+  is an error, which is what turns invariant 10's `RuntimeError: Event loop is closed`
+  from a traceback printed after a green run into a named failure.
 - Every module needs a *behavioural* test — one that exercises what the module is for, not that objects construct.
 - `scripts/deadcode.py` must stay clean. Speculative code is deleted, not committed.
 - `scripts/duplication.py` must stay clean too. `deadcode` finds what nothing calls;

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 
 import httpx
 
@@ -112,3 +113,23 @@ async def run_turn(
     await asyncio.wait_for(task, timeout=30)
     await actor.stop()
     return collected
+
+
+async def until(
+    condition: Callable[[], bool], *, timeout: float = 10.0, poll: float = 0.01
+) -> None:
+    """Wait for ``condition``, or fail saying it never held.
+
+    Sleeping for a fixed duration and hoping enough happened is the commonest way a
+    suite becomes untrustworthy: the number is tuned on an idle machine and the test
+    fails on a busy one, so a real failure and a loaded CI box look identical. Waiting
+    on the condition itself is both deterministic and faster -- it returns as soon as
+    the thing is true rather than always paying the worst case.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if condition():
+            return
+        await asyncio.sleep(poll)
+    raise AssertionError(f"condition never held within {timeout}s")

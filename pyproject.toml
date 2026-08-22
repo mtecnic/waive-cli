@@ -40,6 +40,11 @@ dependencies = [
 dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
+    # Randomises test order every run. A suite that only passes in file order has
+    # order-dependence in it, and the way that gets found is by shuffling on every run
+    # rather than by someone eventually noticing. The seed is printed and can be
+    # replayed with `-p randomly --randomly-seed=N`.
+    "pytest-randomly==4.0.1",
     "ruff==0.16.3",
     "mypy==2.3.1",
     "types-PyYAML",
@@ -55,9 +60,27 @@ packages = ["ramp"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "-q --strict-markers"
+# `-m "not live"` by default so the plain invocation is hermetic, which is what the
+# README and CLAUDE.md have always claimed it was. It was not: the default run included
+# ten tests that reach a real network service, so an outage anywhere else in the world
+# turned the suite red and said nothing about this code. `-m live` on the command line
+# still selects them -- pytest takes the last `-m` given, and addopts come first.
+addopts = "-q --strict-markers --strict-config -m 'not live'"
 markers = [
     "live: exercises a real LLM endpoint over the network (deselect with '-m \"not live\"')",
+]
+filterwarnings = [
+    # An exception raised where nothing can catch it -- a __del__, a GC'd task, a
+    # transport finalised after its loop closed -- is printed and ignored by default.
+    # That is precisely the failure this repo has most scar tissue about: a subprocess
+    # transport still open at shutdown prints `RuntimeError: Event loop is closed` with
+    # a traceback, after the program has finished, and a green suite says nothing.
+    # As an error, the test that leaked it fails and names itself.
+    "error::pytest.PytestUnraisableExceptionWarning",
+    # A coroutine created and never awaited is always a bug, and one that otherwise
+    # surfaces as a warning nobody reads. It cost an hour in this session: a benchmark
+    # that never ran because its coroutine was passed where a task was wanted.
+    "error:coroutine .* was never awaited:RuntimeWarning",
 ]
 
 [tool.ruff]
