@@ -8,6 +8,7 @@ endpoint code, the real SSE parser and the real delta assembler.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from ramp.session import events as ev
@@ -21,6 +22,10 @@ from tests.scripted import (
     tool_turn,
     until,
 )
+
+#: `HH:MM:SS` anywhere in a line. Asserting on the shape rather than a frozen value:
+#: what matters is that a reader can see when the boundary was crossed.
+_CLOCK = re.compile(r"\b([01]\d|2[0-3]):[0-5]\d:[0-5]\d\b")
 
 
 class TestBasicTurn:
@@ -351,6 +356,34 @@ class TestIterationLimit:
         assert complete.iterations == 4
         assert complete.hit_iteration_limit
         assert "Stopped after 4 iterations" in complete.text
+        assert _CLOCK.search(complete.text), (
+            f"no local time in the stop message: {complete.text!r}"
+        )
+
+    async def test_the_extension_line_carries_the_local_time(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """A long turn extends itself repeatedly and leaves one of these each time.
+        Without a clock there is no lining a boundary up against anything else that was
+        happening on the machine when it happened."""
+        store, build, workspace = harness
+        for index in range(12):
+            (workspace / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            *[tool_turn((f"c{i}", "read_file", {"path": f"f{i}.txt"})) for i in range(12)]
+        )
+        events = await run_turn(
+            store,
+            build(provider, max_iterations=2, max_extensions=3),
+            "read everything",
+        )
+
+        notices = [
+            e.text for e in events
+            if isinstance(e, ev.StatusEvent) and "iterations in" in e.text
+        ]
+        assert notices, "the turn should have extended at least once"
+        for line in notices:
+            assert _CLOCK.match(line), f"no local time on the extension line: {line!r}"
 
     async def test_by_default_it_extends_rather_than_stopping(self, harness) -> None:  # type: ignore[no-untyped-def]
         """The ceiling is not the default experience any more -- that was the change."""

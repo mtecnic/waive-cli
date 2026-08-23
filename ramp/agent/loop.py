@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,16 @@ READ_ONLY_TOOLS = frozenset(
 
 class Cancelled(Exception):
     """Raised internally to unwind a turn that the user cancelled."""
+
+
+def _clock() -> str:
+    """Local wall-clock time, for the lines that mark a boundary in a long run.
+
+    A turn that extends itself six times over an afternoon leaves six of these in the
+    transcript, and what the reader wants from them is *when* -- to line the boundary up
+    against a log, a build, or whatever else was happening on the machine at the time.
+    """
+    return datetime.now().strftime("%H:%M:%S")
 
 
 @dataclass(slots=True)
@@ -222,7 +233,8 @@ class AgentLoop:
                 if not self._may_extend(stats):
                     hit_limit = True
                     final_text = (
-                        f"Stopped after {stats.iterations} iterations without finishing. "
+                        f"Stopped after {stats.iterations} iterations without finishing "
+                        f"at {_clock()}. "
                         "Ask me to continue if this was close, or narrow the task."
                     )
                     break
@@ -233,7 +245,8 @@ class AgentLoop:
                 stats.extensions += 1
                 await actor.publish(
                     ev.StatusEvent(
-                        f"{stats.iterations} iterations in; continuing", "warning"
+                        f"{_clock()} · {stats.iterations} iterations in; continuing",
+                        "warning",
                     )
                 )
 
