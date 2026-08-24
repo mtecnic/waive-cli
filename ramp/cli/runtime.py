@@ -440,10 +440,20 @@ class Runtime:
                     return outcome
                 # Landing the work happens here, not after returning: the worktree is
                 # removed in the finally below, so there is no later.
+                #
+                # The diff is read *before* applying, and applying is the last thing that
+                # can fail. It used to run after, on a tree that had already been
+                # modified: three more git subprocesses whose failure -- or a
+                # cancellation arriving during them -- reached `Delegator.delegate`'s
+                # `except Exception`, reported `ok=False`, and deleted the worktree,
+                # while the subagent's edits sat in the user's working tree. The model
+                # was told nothing had happened.
+                patch = await worktree.diff(tree)
+                changed = await worktree.apply_to(tree, self.workdir, patch)
                 return SubagentOutcome(
                     summary=outcome.summary,
-                    files_changed=await worktree.apply_to(tree, self.workdir),
-                    diff=await worktree.diff(tree),
+                    files_changed=changed,
+                    diff=patch,
                     workdir=str(tree.path),
                 )
             finally:

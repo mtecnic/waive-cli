@@ -225,7 +225,9 @@ async def changed_files(worktree: Worktree) -> list[str]:
     return kept
 
 
-async def apply_to(worktree: Worktree, target: Path) -> list[str]:
+async def apply_to(
+    worktree: Worktree, target: Path, patch: str | None = None
+) -> list[str]:
     """Land a subagent's work in ``target``, or raise without touching anything.
 
     Plain ``git apply``: no ``--index``, so the user's staged changes are untouched, and
@@ -237,7 +239,10 @@ async def apply_to(worktree: Worktree, target: Path) -> list[str]:
     The parent is expected to partition the work so two subagents never touch the same
     file. When it gets that wrong, this is where it finds out.
     """
-    patch = await diff(worktree)
+    # A caller that has already read the patch passes it back, so the same six git
+    # subprocesses are not run twice -- and, more importantly, so applying can be the
+    # last fallible step it performs. See `Runtime.subagent_runner`.
+    patch = await diff(worktree) if patch is None else patch
     if not patch.strip():
         return []
 

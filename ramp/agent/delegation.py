@@ -17,7 +17,6 @@ Constraints that keep it from becoming a liability:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -183,8 +182,18 @@ class Delegator:
             done, _ = await asyncio.wait(
                 {work, watch}, return_when=asyncio.FIRST_COMPLETED
             )
+        except asyncio.CancelledError:
+            # `asyncio.wait` does not cancel what it is waiting on, so a cancellation
+            # arriving here left the subagent running detached -- holding a git worktree
+            # that nothing would await the removal of. A worktree left behind makes every
+            # later delegation of the same name fail, and the administrative entry keeps
+            # the name reserved even once the directory is gone.
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+            raise
         finally:
             watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
 
         if work in done:
             return await work
@@ -192,8 +201,18 @@ class Delegator:
         # The token fired first. Cancel the subagent and let its own `finally` remove the
         # worktree -- that path exists and is tested, it was simply never reached.
         work.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
+        try:
             await work
+        except asyncio.CancelledError:
+            # The subagent's own cancellation, expected. A cancellation aimed at *this*
+            # coroutine arrives as a second one and must not be turned into an ordinary
+            # `DelegationResult(ok=False)`, which is what suppressing everything did --
+            # the parent loop then carried on as though nothing had been cancelled.
+            if cancel.is_set():
+                raise _Abandoned from None
+            raise
+        except Exception:
+            log.debug("subagent failed while being abandoned: %.60s", task.goal)
         raise _Abandoned
 
     async def delegate_all(
