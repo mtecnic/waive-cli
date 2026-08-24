@@ -139,9 +139,11 @@ class AgentLoop:
     reasoning: Reasoning = Reasoning.HYBRID
     #: How hard to think when thinking. Sent as a chat-template variable.
     effort: Effort = Effort.DEFAULT
-    #: Ceiling on one response, reasoning included, and the room the budget
-    #: sets aside for it. The two must agree or the accounting is fiction.
-    max_response_tokens: int = 8192
+    #: Ceiling on one response, reasoning included, and the room the budget sets aside
+    #: for it. The two must agree or the accounting is fiction. 0 derives it from the
+    #: endpoint's window, which is the only way one setting can serve a 65k box and a
+    #: 262k one.
+    max_response_tokens: int = 0
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
@@ -416,7 +418,7 @@ class AgentLoop:
             # the request never requested it, so the server applied its own default --
             # the entire remaining window. At high effort that is an invitation to spend
             # tens of thousands of tokens reasoning and then be cut off mid-answer.
-            max_tokens=self.max_response_tokens,
+            max_tokens=self._response_ceiling(resolved),
             extra=extra,
         )
 
@@ -444,6 +446,17 @@ class AgentLoop:
 
         return completion
 
+    def _response_ceiling(self, resolved: ResolvedModel) -> int:
+        """What one response may spend here: the configured number, or a derived one.
+
+        Derived per endpoint rather than fixed, because the same session can fail over
+        from a 262,144-token box to a 65,536-token one and a ceiling that fits the first
+        leaves no conversation on the second.
+        """
+        if self.max_response_tokens > 0:
+            return self.max_response_tokens
+        return budgeting.response_ceiling(resolved.context_window)
+
     async def _measure(
         self,
         history: list[Message],
@@ -463,7 +476,7 @@ class AgentLoop:
             return await resolved.endpoint.count_tokens(text, resolved.model_id)
 
         return await budgeting.measure(
-            reserve=self.max_response_tokens,
+            reserve=self._response_ceiling(resolved),
             window=resolved.context_window,
             messages=history,
             system=system,

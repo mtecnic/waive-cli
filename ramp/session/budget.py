@@ -51,6 +51,34 @@ TEMPLATE_OVERHEAD = 512
 #: is not worth sending -- compact instead.
 MIN_RESPONSE = 2048
 
+#: Floor, share and cap for a derived response ceiling.
+#:
+#: Measured over 5,949 recorded tool calls: the largest `write_file` payload was 38,762
+#: characters of arguments, about 12,113 tokens, and the largest stored reasoning was
+#: 86,066 characters, about 26,896. Those two come out of the *same* completion budget, so
+#: a substantial file written with reasoning on can legitimately want tens of thousands of
+#: tokens in one response.
+#:
+#: A fixed number cannot serve both a 65,536-token box and a 262,144-token one, so this is
+#: a share of the window. The asymmetry is deliberate: a ceiling set too high costs some
+#: conversation capacity, while one set too low truncates a tool call mid-JSON -- which
+#: this repo has already had once, and which the model cannot recover from because the
+#: malformed arguments are replayed on every later request.
+RESPONSE_FLOOR = 16384
+RESPONSE_SHARE = 4
+RESPONSE_CAP = 65536
+
+
+def response_ceiling(window: int) -> int:
+    """How many tokens one response may use, derived from the window.
+
+    A quarter of it, never below `RESPONSE_FLOOR` and never above `RESPONSE_CAP`, so
+    three quarters of any window is always left for the conversation.
+    """
+    if window <= 0:
+        return RESPONSE_FLOOR
+    return min(max(RESPONSE_FLOOR, window // RESPONSE_SHARE), RESPONSE_CAP)
+
 
 @dataclass(slots=True)
 class Budget:

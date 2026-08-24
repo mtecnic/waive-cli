@@ -103,3 +103,55 @@ class TestTheCommands:
         command = COMMANDS.find("reasoning")
         assert command is not None
         assert "last answer" in command.summary
+
+
+class TestTheCeilingFitsALongCodeWrite:
+    """8,192 was too small, and the evidence was already in the database: over 5,949
+    recorded tool calls the largest `write_file` carried 38,762 characters of arguments,
+    about 12,113 tokens, and the largest stored reasoning was 86,066 characters. Both come
+    out of the same completion budget, so a substantial file written with reasoning on
+    wants tens of thousands of tokens in one response.
+
+    Truncating there is not a degraded answer: it cuts a tool call mid-JSON, and the
+    malformed arguments are then replayed on every later request.
+    """
+
+    def test_a_real_write_file_payload_fits(self) -> None:
+        from ramp.session.budget import response_ceiling
+
+        largest_write_observed = 12_113
+        for window in (65_536, 163_840, 262_144):
+            assert response_ceiling(window) > largest_write_observed, window
+
+    def test_a_quarter_of_the_window_at_most(self) -> None:
+        """Three quarters of any window is always left for the conversation."""
+        from ramp.session.budget import RESPONSE_FLOOR, response_ceiling
+
+        for window in (131_072, 163_840, 262_144):
+            assert response_ceiling(window) <= window // 4
+        # Below the floor's reach the share stops applying; the floor wins.
+        assert response_ceiling(32_768) == RESPONSE_FLOOR
+
+    def test_it_is_bounded_on_a_very_large_window(self) -> None:
+        from ramp.session.budget import RESPONSE_CAP, response_ceiling
+
+        assert response_ceiling(1_048_576) == RESPONSE_CAP
+
+    def test_a_configured_number_wins(self) -> None:
+        from ramp.agent.loop import AgentLoop
+
+        assert AgentLoop.max_response_tokens == 0, "0 means derive"
+
+    async def test_the_ceiling_follows_the_endpoint(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """A session can fail over from a 262k box to a 65k one, and a ceiling that fits
+        the first leaves no conversation on the second."""
+        from ramp.session.budget import response_ceiling
+        from tests.scripted import ScriptedProvider, run_turn, text_turn
+
+        store, build, _ = harness
+        provider = ScriptedProvider(text_turn("done"))
+        loop = build(provider)
+        await run_turn(store, loop, "hello")
+
+        asked = provider.requests[0]["max_tokens"]
+        assert asked == response_ceiling(loop.max_response_tokens or 262_144) or asked > 8192

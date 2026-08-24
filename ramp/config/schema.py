@@ -95,7 +95,13 @@ class ModelConfig(BaseModel):
     # primary box. At high effort this model will happily spend tens of thousands of them
     # reasoning and then be cut off mid-answer, which is the truncation risk that has to
     # be bounded per request because only the client knows what it can afford.
-    max_response_tokens: int = 8192
+    #
+    # 0 derives it from the window: a quarter, at least 16,384 and at most 65,536. A fixed
+    # number cannot serve a 65,536-token endpoint and a 262,144-token one at once, and
+    # long code writes are the case that breaks a small ceiling -- the largest recorded
+    # `write_file` here needed about 12,113 tokens of arguments, and reasoning comes out
+    # of the same budget. Set a number to override.
+    max_response_tokens: int = 0
     # Ordered refs per role -- first is the primary, the rest are that role's own
     # fallbacks. Written by `ramp scan --auto`, editable by hand.
     #
