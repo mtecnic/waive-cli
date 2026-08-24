@@ -28,7 +28,7 @@ from ramp.agent.delegation import (
     SubagentRunner,
 )
 from ramp.agent.loop import AgentLoop
-from ramp.agent.reasoning import Reasoning
+from ramp.agent.reasoning import Effort, Reasoning
 from ramp.agent.suggest import suggest_next
 from ramp.agent.worktree import Worktree
 from ramp.archive import Archiver, ArchiveResult
@@ -637,6 +637,8 @@ class Runtime:
             max_iterations=self.config.agent.max_iterations,
             max_extensions=self.config.agent.max_extensions,
             reasoning=Reasoning(self.config.model.reasoning),
+            effort=Effort(self.config.model.reasoning_effort),
+            max_response_tokens=self.config.model.max_response_tokens,
             # With nobody watching, only extend if the config says so. Interactively the
             # user sees each grant in the status line and can interrupt.
             auto_extend=not self.non_interactive or self.config.agent.auto_extend,

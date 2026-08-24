@@ -37,7 +37,13 @@ from ramp.agent.compaction import (
 )
 from ramp.agent.doom_loop import DEFAULT_THRESHOLDS, DoomLoopDetector
 from ramp.agent.notes import doom_message
-from ramp.agent.reasoning import Reasoning, Step, thinking_kwargs, wants_thinking
+from ramp.agent.reasoning import (
+    Effort,
+    Reasoning,
+    Step,
+    thinking_kwargs,
+    wants_thinking,
+)
 from ramp.context.builder import ContextBuilder
 from ramp.error.types import LLMError, LLMErrorKind, ToolError
 from ramp.provider.endpoint import ChatRequest
@@ -131,6 +137,11 @@ class AgentLoop:
     max_extensions: int = 2
     auto_extend: bool = True
     reasoning: Reasoning = Reasoning.HYBRID
+    #: How hard to think when thinking. Sent as a chat-template variable.
+    effort: Effort = Effort.DEFAULT
+    #: Ceiling on one response, reasoning included, and the room the budget
+    #: sets aside for it. The two must agree or the accounting is fiction.
+    max_response_tokens: int = 8192
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
@@ -385,7 +396,7 @@ class AgentLoop:
         # silently produce nothing. Looking at an image is perception, not deliberation,
         # so a vision turn is never allowed to think whatever the mode says.
         thinking = wants_thinking(self.reasoning, step) and not images
-        extra: dict[str, Any] = dict(thinking_kwargs(thinking))
+        extra: dict[str, Any] = dict(thinking_kwargs(thinking, self.effort))
         schemas = self.registry.schemas(self.tool_context) if with_tools else None
 
         # Recorded here rather than re-derived by the caller: `step` has been advanced
@@ -393,6 +404,7 @@ class AgentLoop:
         # outside this function would sometimes be wrong.
         self._last_facts = {
             "thinking": "on" if thinking else "off",
+            "effort": self.effort.value,
             "tools": schema_digest(schemas),
         }
 
@@ -400,6 +412,11 @@ class AgentLoop:
             model=resolved.model_id,
             messages=messages,
             tools=schemas or None,
+            # Asked for, not merely reserved. The budget has always set this much aside;
+            # the request never requested it, so the server applied its own default --
+            # the entire remaining window. At high effort that is an invitation to spend
+            # tens of thousands of tokens reasoning and then be cut off mid-answer.
+            max_tokens=self.max_response_tokens,
             extra=extra,
         )
 
@@ -446,6 +463,7 @@ class AgentLoop:
             return await resolved.endpoint.count_tokens(text, resolved.model_id)
 
         return await budgeting.measure(
+            reserve=self.max_response_tokens,
             window=resolved.context_window,
             messages=history,
             system=system,

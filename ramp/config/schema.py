@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 # Config is a leaf: it cannot import from `ramp.agent` without a cycle, so the
 # levels live here as strings and `Runtime` converts to `agent.reasoning.Reasoning`.
 ReasoningMode = Literal["off", "low", "hybrid", "high"]
+EffortLevel = Literal["default", "low", "medium", "high"]
 PermissionPolicy = Literal["auto", "ask", "deny"]
 PermissionMode = Literal["safe", "dev", "auto"]
 
@@ -74,13 +75,27 @@ class ModelConfig(BaseModel):
     subagent: str | None = None
     # Compaction summaries, prompt suggestions -- throwaway text, not reasoning.
     mechanical: str | None = None
-    # How often the model is allowed to think: off | low | hybrid | high.
-    #
-    # Grades *frequency*, not depth, because depth is not available here: measured
-    # against the LAN endpoint, `reasoning_effort` low and high differ by 4% while the
-    # baseline alone spreads 26% -- vLLM accepts the parameter and ignores it.
-    # `enable_thinking` is absolute, so that is what these levels drive.
+    # How *often* the model is allowed to think: off | low | hybrid | high.
+    # Drives `enable_thinking`, which is absolute.
     reasoning: ReasoningMode = "hybrid"
+    # How *hard* it thinks when it does: default | low | medium | high.
+    #
+    # Sent as `chat_template_kwargs.reasoning_effort` -- a Jinja template variable, not a
+    # sampling parameter, and it does nothing at the top level of the request body.
+    # Measured on Qwen3.8-27B at temperature 0: low produces 3,433 characters of
+    # reasoning against a 9,425-character baseline, medium 5,284, high 9,216. `low` is
+    # not a nudge; it removes about three quarters of it.
+    #
+    # `default` sends nothing, which on this model is the same as `high` but keeps ramp
+    # out of the way of a template that spells the levels differently.
+    reasoning_effort: EffortLevel = "default"
+    # Ceiling on one response, reasoning included, and the room the context budget sets
+    # aside for it. The request used to carry no `max_tokens` at all, so the server
+    # applied its own default -- the whole remaining window, 262,144 tokens on the
+    # primary box. At high effort this model will happily spend tens of thousands of them
+    # reasoning and then be cut off mid-answer, which is the truncation risk that has to
+    # be bounded per request because only the client knows what it can afford.
+    max_response_tokens: int = 8192
     # Ordered refs per role -- first is the primary, the rest are that role's own
     # fallbacks. Written by `ramp scan --auto`, editable by hand.
     #
