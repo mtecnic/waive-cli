@@ -38,7 +38,6 @@ class ToolErrorKind(StrEnum):
     CONTEXT_OVERFLOW = "context_overflow"
     AUTH_ERROR = "authentication_error"
     PROVIDER_ERROR = "provider_error"
-    BEHAVIOR_UNSUPPORTED = "behavior_version_unsupported"
     CUSTOM = "custom"
 
     @property

@@ -20,6 +20,7 @@ DESCRIPTIONS: dict[str, str] = {
     # model
     "model.default": "Model to use, as provider/name. `ramp models` lists them.",
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
+    "model.retry_attempts": "Times the provider chain is retried before giving up.",
     "model.reasoning": "How often the model thinks: off | low | hybrid | high.",
     "model.subagent": "Where subagents run. Empty keeps them on the main model.",
     "model.mechanical": "Model for summaries and suggestions. Empty uses the default.",

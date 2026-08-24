@@ -209,11 +209,3 @@ class ProcessManager:
                 await process.release()
         self._processes.clear()
 
-    def reap(self) -> list[BackgroundProcess]:
-        """Poll all processes, returning those that have exited since the last check."""
-        exited = []
-        for process in self._processes.values():
-            before = process.state
-            if process.poll() is not before and process.state is ProcessState.EXITED:
-                exited.append(process)
-        return exited

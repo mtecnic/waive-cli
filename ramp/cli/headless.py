@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 from rich.console import Console
 from rich.markup import escape
 
-from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
@@ -207,20 +206,6 @@ def make_confirm_handler(console: Console, assume_yes: bool = False):  # type: i
         return answer.startswith("y"), False
 
     return confirm
-
-
-def make_escalation_handler(console: Console):  # type: ignore[no-untyped-def]
-    async def escalate(escalation: Escalation) -> EscalationChoice:
-        console.print()
-        console.print(f"[yellow]{escalation.summary}[/]")
-        answer = await _ask(console, "  [c]ontinue anyway / [a]bort: ")
-        return (
-            EscalationChoice.CONTINUE
-            if answer.strip().lower().startswith("c")
-            else EscalationChoice.ABORT
-        )
-
-    return escalate
 
 
 async def _ask(console: Console, prompt: str) -> str:

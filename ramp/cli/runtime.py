@@ -39,7 +39,6 @@ from ramp.config.schema import Config
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.skills import SkillManager
-from ramp.error.escalation import Escalator
 from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
@@ -150,7 +149,6 @@ class Runtime:
     registry: ToolRegistry
     providers: ProviderRegistry
     permission: PermissionManager
-    escalator: Escalator
     memory: MemoryStore
     skills: SkillManager
     workdir: Path
@@ -252,7 +250,6 @@ class Runtime:
             registry=registry,
             providers=providers,
             permission=permission,
-            escalator=Escalator(),
             memory=MemoryStore(directory=paths.memory_dir),
             skills=skills,
             workdir=workdir,
@@ -368,11 +365,6 @@ class Runtime:
         """
         self.permission.set_handler(handler)
 
-    def set_escalation_handler(
-        self, handler: Callable[..., Awaitable[object]]
-    ) -> None:
-        self.escalator.set_handler(handler)  # type: ignore[arg-type]
-
     def set_event_sink(self, sink: Callable[[str, object], None] | None) -> None:
         """Watch what subagents are doing.
 
@@ -482,10 +474,6 @@ class Runtime:
             providers=self.providers,
             context_builder=self.subagent_context_builder(write=tree is not None),
             tool_context=context,
-            # Its own escalator, never the user's. A subagent that gets stuck
-            # returns what it has; it must not raise a prompt the user did not
-            # ask for, and two subagents must not race to ask at once.
-            escalator=Escalator(),
             model_ref=self._role_model("subagent"),
             role="subagent",
             # Deliberately no checkpointer, even for a writing subagent. Its checkpoints
@@ -644,7 +632,6 @@ class Runtime:
             checkpointer=(
                 GitCheckpointer(self.workdir) if self.config.agent.checkpoint_enabled else None
             ),
-            escalator=self.escalator,
             model_ref=model_ref or self._role_model("main"),
             role="main",
             max_iterations=self.config.agent.max_iterations,

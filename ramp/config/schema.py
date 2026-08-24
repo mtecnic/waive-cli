@@ -61,6 +61,11 @@ class ModelConfig(BaseModel):
     fallback_chain: list[str] = Field(default_factory=list)
     # Smaller/faster model used for compaction summaries; None -> use default.
     # Superseded by `mechanical`, and still read when that is unset.
+    # How many times the whole provider chain is tried before a turn gives up. Each
+    # extra pass waits with exponential backoff and jitter, and only happens when every
+    # endpoint failed for a reason that might pass -- so on a healthy machine this costs
+    # nothing. 1 disables retrying.
+    retry_attempts: int = 3
     compaction_model: str | None = None
     # Where investigation runs. On a single-GPU box, subagents queue behind the agent you
     # are talking to; pointing them at a second endpoint gives real parallelism instead.

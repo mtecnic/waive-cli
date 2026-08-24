@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.config.schema import Config, ProviderConfig
+from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryResult
 from ramp.provider.discovery import AutoDiscovery
@@ -121,20 +122,30 @@ class ProviderRegistry:
     # --- discovery -----------------------------------------------------------------
 
     async def discover_all(self, *, force: bool = False) -> dict[str, DiscoveryResult]:
-        """Probe every configured provider, recording model lists and context windows."""
-        for name, endpoint in self._endpoints.items():
-            result = await self._discovery.discover(endpoint.url, force=force)
+        """Probe every configured provider, recording model lists and context windows.
+
+        Concurrently. `discover_many` has existed since discovery was written and was
+        called from nowhere, so this walked the endpoints one at a time -- each paying a
+        full probe timeout before the next was tried, which on a machine with a box
+        switched off is seconds of nothing.
+        """
+        names = list(self._endpoints)
+        results = await self._discovery.discover_many(
+            [self._endpoints[name].url for name in names], force=force
+        )
+        for name, result in zip(names, results, strict=True):
             self._discovered[name] = result
             if result.healthy:
                 log.info(
-                    "discovered %s at %s: %d model(s)", name, endpoint.url, len(result.models)
+                    "discovered %s at %s: %d model(s)",
+                    name, self._endpoints[name].url, len(result.models),
                 )
             else:
-                log.warning("provider %s at %s is down: %s", name, endpoint.url, result.error)
+                log.warning(
+                    "provider %s at %s is down: %s",
+                    name, self._endpoints[name].url, result.error,
+                )
         return dict(self._discovered)
-
-    def discovery_for(self, name: str) -> DiscoveryResult | None:
-        return self._discovered.get(name)
 
     async def models_for(self, name: str) -> list[ModelInfo]:
         result = self._discovered.get(name)
@@ -259,7 +270,12 @@ class ProviderRegistry:
                     models[endpoint.name] = self._served_id(provider_name, model_id)
         for endpoint in ordered:
             self._health.setdefault(endpoint.name, EndpointHealth())
-        return FallbackChain(ordered, models, self._health)
+        return FallbackChain(
+            ordered,
+            models,
+            self._health,
+            RetryPolicy(max_attempts=self.config.model.retry_attempts),
+        )
 
     def _served_id(self, provider_name: str, model_id: str) -> str:
         """The id ``provider_name`` actually answers to, given a ref's model half.

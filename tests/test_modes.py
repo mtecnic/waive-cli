@@ -414,27 +414,6 @@ class TestConcurrentQuestions:
 
 
 class TestSubagentIsolation:
-    async def test_a_subagent_never_prompts_the_user(self, runtime: Runtime) -> None:
-        """The user did not ask for the subagent, and several can be in flight."""
-        asked: list[str] = []
-
-        async def handler(escalation: object) -> object:
-            from ramp.error.escalation import EscalationChoice
-
-            asked.append("prompted")
-            return EscalationChoice.ABORT
-
-        runtime.set_escalation_handler(handler)
-
-        # The parent's escalator has the handler; the subagent's must not.
-        parent = runtime.build_loop("s1")
-        assert parent.escalator is runtime.escalator
-
-        from ramp.error.escalation import Escalation, EscalationKind
-
-        await runtime.escalator.ask(Escalation(EscalationKind.DOOM_LOOP, "x"))
-        assert asked == ["prompted"]
-
     def test_subagent_limits_are_configurable(self, runtime: Runtime) -> None:
         assert runtime.config.agent.subagent_max_iterations >= 20
         assert runtime.config.agent.max_subagents >= 1
@@ -520,34 +499,6 @@ class TestPermissionDialog:
             text = notices(app)
             assert "uv run pytest" in text
             assert "yes" in text
-
-    async def test_an_escalation_offers_every_choice_it_carries(
-        self, runtime: Runtime
-    ) -> None:
-        """RETRY is in the default choice set and was never on offer: the old prompt
-        hardcoded continue/abort, so a recoverable failure could not be retried."""
-        import asyncio
-
-        from ramp.error.escalation import Escalation, EscalationChoice, EscalationKind
-        from ramp.tui.dialogs import ChoiceDialog
-
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            asking = asyncio.create_task(
-                app._escalate(
-                    Escalation(EscalationKind.RETRY_EXHAUSTED, "two attempts failed")
-                )
-            )
-            await pilot.pause()
-
-            assert isinstance(app.screen, ChoiceDialog)
-            offered = {c.value for c in app.screen.choices}
-            assert offered == {"retry", "continue", "abort"}
-
-            await pilot.press("r")
-            assert await asyncio.wait_for(asking, timeout=2) is EscalationChoice.RETRY
-
 
 class TestAutoModeFromTheDialog:
     """The dialog can turn asking off for the rest of the session. It is the most
@@ -640,28 +591,6 @@ class TestAutoModeFromTheDialog:
 
             assert await asyncio.wait_for(asking, timeout=2) == (False, False)
             assert app.mode is not Mode.AUTO
-
-    async def test_an_escalation_never_offers_it(self, runtime: Runtime) -> None:
-        """A question about retrying has no business turning off permission prompts."""
-        import asyncio
-
-        from ramp.error.escalation import Escalation, EscalationKind
-        from ramp.tui.dialogs import ChoiceDialog
-
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            asking = asyncio.create_task(
-                app._escalate(Escalation(EscalationKind.DOOM_LOOP, "stuck"))
-            )
-            await pilot.pause()
-
-            assert isinstance(app.screen, ChoiceDialog)
-            assert "auto" not in {c.value for c in app.screen.choices}
-
-            await pilot.press("a")
-            await asyncio.wait_for(asking, timeout=2)
-
 
 class TestPlanModeReachesTheLiveLoop:
     """Plan mode shipped inert, and every existing test passed on the broken code.

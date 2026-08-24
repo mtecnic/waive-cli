@@ -12,10 +12,12 @@ commits to whichever endpoint produced it.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.endpoint import ChatRequest, Endpoint
 from ramp.provider.stream import StreamEvent
@@ -66,6 +68,7 @@ class FallbackChain:
         endpoints: list[Endpoint],
         models: dict[str, str] | None = None,
         health: dict[str, EndpointHealth] | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         """``models`` maps endpoint name to the model id that endpoint actually serves.
 
@@ -87,6 +90,8 @@ class FallbackChain:
             raise ValueError("a fallback chain needs at least one endpoint")
         self._endpoints = list(endpoints)
         self._models = dict(models or {})
+        #: How many times the whole chain is tried before giving up. See `stream`.
+        self.retry = retry or RetryPolicy()
         self._health: dict[str, EndpointHealth] = (
             health if health is not None else {e.name: EndpointHealth() for e in endpoints}
         )
@@ -121,9 +126,56 @@ class FallbackChain:
         return list(self._endpoints)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
-        """Stream a turn, failing over only before the first event is emitted."""
+        """Stream a turn, failing over only before the first event is emitted.
+
+        Failover is the first answer; retrying is the second. Trying the next endpoint
+        costs nothing and usually works, so a rate-limited primary must not make the
+        caller wait. Only when *every* endpoint has refused, and at least one refused for
+        a reason that might pass, is it worth backing off and going round again.
+
+        On a single-endpoint machine -- the ordinary local setup -- that second pass is
+        the only retry there is. Without it `RATE_LIMIT`, `NETWORK` and `TIMEOUT` were
+        classified as retryable, logged as retryable, and then ended the turn, because
+        `RetryPolicy` was written, tested and called from nowhere.
+
+        Retrying is safe for the same reason failover is: it happens only when nothing
+        has been yielded. Once `served` is set the error is raised and never retried --
+        splicing a second attempt onto delivered output is the bug `RetryPolicy`'s
+        factory signature exists to prevent.
+        """
         errors: list[tuple[str, LLMError]] = []
 
+        for attempt in range(max(1, self.retry.max_attempts)):
+            if attempt:
+                delay = self.retry.delay_for(attempt - 1)
+                log.warning(
+                    "every endpoint failed; retrying the chain in %.1fs (attempt %d of %d)",
+                    delay, attempt + 1, self.retry.max_attempts,
+                )
+                await asyncio.sleep(delay)
+
+            errors = []
+            served = [False]
+            async for event in self._attempt(request, errors, served):
+                yield event
+            if served[0]:
+                return
+            if not any(exc.is_retryable for _, exc in errors):
+                break
+
+        raise _combined_error(errors)
+
+    async def _attempt(
+        self,
+        request: ChatRequest,
+        errors: list[tuple[str, LLMError]],
+        served: list[bool],
+    ) -> AsyncIterator[StreamEvent]:
+        """One pass over the chain, recording failures instead of raising them.
+
+        Sets ``served[0]`` when an endpoint completed, so the caller can tell "nothing
+        worked" from "it worked and produced no events".
+        """
         for endpoint in self._candidates():
             health = self.health_for(endpoint.name)
             committed = False
@@ -135,6 +187,7 @@ class FallbackChain:
                         committed = True
                         health.record_success()
                     yield event
+                served[0] = True
                 return
 
             except LLMError as exc:
@@ -155,8 +208,6 @@ class FallbackChain:
 
                 if not exc.should_failover:
                     raise
-
-        raise _combined_error(errors)
 
     async def complete(self, request: ChatRequest):  # type: ignore[no-untyped-def]
         """Non-streaming variant with the same failover semantics."""

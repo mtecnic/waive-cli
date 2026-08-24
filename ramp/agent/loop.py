@@ -39,9 +39,6 @@ from ramp.agent.doom_loop import DEFAULT_THRESHOLDS, DoomLoopDetector
 from ramp.agent.notes import doom_message
 from ramp.agent.reasoning import Reasoning, Step, thinking_kwargs, wants_thinking
 from ramp.context.builder import ContextBuilder
-from ramp.error.escalation import (
-    Escalator,
-)
 from ramp.error.types import LLMError, LLMErrorKind, ToolError
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry, ResolvedModel
@@ -125,7 +122,6 @@ class AgentLoop:
     tool_context: ToolContext
     compaction: CompactionEngine | None = None
     checkpointer: GitCheckpointer | None = None
-    escalator: Escalator = field(default_factory=Escalator)
     model_ref: str | None = None
     #: Which role's fallback chain this loop fails over along. A subagent whose endpoint
     #: dies should land on a box other than the orchestrator's, and that is decided here
@@ -325,12 +321,9 @@ class AgentLoop:
                     final_text += "\n\n[response was cut off by the token limit]"
                 break
 
-            stopped = await self._execute_calls(
+            await self._execute_calls(
                 actor, session_id, completion.tool_calls, doom, cancel, stats
             )
-            if stopped:
-                final_text = completion.text
-                break
 
             if self._recovering:
                 step = Step.RECOVERING
@@ -471,10 +464,16 @@ class AgentLoop:
         doom: DoomLoopDetector,
         cancel: asyncio.Event,
         stats: TurnStats,
-    ) -> bool:
-        """Run this turn's tool calls. Returns True if the turn should stop.
+    ) -> None:
+        """Run this turn's tool calls.
 
         Sets `_recovering` so the next sample can decide whether to think.
+
+        Returns nothing. It used to promise "True if the turn should stop", and the only
+        `return True` went with the doom-loop veto when that was replaced by an advisory.
+        The remaining answer was always False, so the caller's `if stopped:` branch could
+        not be reached -- a documented contract that no longer had any way to be
+        exercised, which is worse than none.
         """
         _check_cancel(cancel)
 
@@ -569,7 +568,6 @@ class AgentLoop:
         # A failure is the one moment worth thinking about: the next request has to work
         # out what went wrong rather than carry on executing.
         self._recovering = failed
-        return False
 
     async def _run_call(
         self,

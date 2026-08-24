@@ -615,12 +615,6 @@ class SessionStore:
         )
         await self.db.commit()
 
-    async def request_facts(self, message_id: int) -> dict[str, str]:
-        cursor = await self.db.execute(
-            "SELECT key, value FROM request_facts WHERE message_id = ?", (message_id,)
-        )
-        return {str(k): str(v) for k, v in await cursor.fetchall()}
-
     async def begin_compaction(self, session_id: str, trigger: str) -> int:
         """Open a compaction record and return its id. Committed before the work starts."""
         cursor = await self.db.execute(

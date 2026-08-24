@@ -37,7 +37,6 @@ from ramp.agent.goal import GoalTurn, TurnResult
 from ramp.agent.loop import AgentLoop
 from ramp.cli.runtime import Runtime
 from ramp.context.references import expand
-from ramp.error.escalation import Escalation, EscalationChoice
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
@@ -430,7 +429,6 @@ class RampApp(App[None]):
         self.sub_title = str(self.runtime.workdir)
 
         self.runtime.set_confirm_handler(self._confirm)
-        self.runtime.set_escalation_handler(self._escalate)
         self.runtime.set_event_sink(self._relay_subagent)
 
         session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
@@ -685,39 +683,6 @@ class RampApp(App[None]):
         if answer == "always":
             return True, True
         return answer == "yes", False
-
-    async def _escalate(self, escalation: Escalation) -> EscalationChoice:
-        # Rendered from escalation.choices rather than a hardcoded pair. RETRY is in
-        # the default set and was never on offer, so a recoverable failure could only
-        # be continued past or aborted.
-        letters: dict[EscalationChoice, str] = {
-            EscalationChoice.RETRY: "r",
-            EscalationChoice.CONTINUE: "c",
-            EscalationChoice.ABORT: "a",
-        }
-        choices = tuple(
-            Choice(
-                letters[c],
-                c.value.capitalize(),
-                c.value,
-                variant="error" if c is EscalationChoice.ABORT else "default",
-            )
-            for c in escalation.choices
-            if c in letters
-        )
-        answer = await self._choose(
-            styled("warning", safe(escalation.summary)),
-            # Never fall back to the permission choices: they now include the button
-            # that stops all asking, which has no business appearing on a question
-            # about whether to retry.
-            choices or (Choice("a", "Abort", "abort", variant="error"),),
-            detail=escalation.detail,
-            escape_value=EscalationChoice.ABORT.value,
-        )
-        try:
-            return EscalationChoice(answer)
-        except ValueError:
-            return EscalationChoice.ABORT
 
     async def _choose(
         self,

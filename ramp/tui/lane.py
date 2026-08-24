@@ -136,13 +136,6 @@ class ActivityLane(Static):
         if self._kind is not None:
             self._repaint()
 
-    def relay_clear(self) -> None:
-        """Retire every subagent line -- the delegation is over."""
-        if self._relay:
-            self._relay.clear()
-            if self._kind is not None:
-                self._repaint()
-
     def detail(self, text: str) -> None:
         """Fill in what the running activity is working on, without restarting it."""
         if self._kind is None or not text or self._count > 1:

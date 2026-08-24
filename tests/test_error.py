@@ -14,7 +14,6 @@ import httpx
 import pytest
 
 from ramp.error.classifier import classify_exception, classify_status, classify_tool_exception
-from ramp.error.escalation import Escalation, EscalationChoice, EscalationKind, Escalator
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind, ToolError, ToolErrorKind
 
@@ -196,26 +195,70 @@ class TestRetryPolicy:
         assert policy.delay_for(10) == 10.0
 
 
-class TestEscalator:
-    async def test_defaults_to_abort_when_no_handler_wired(self) -> None:
-        """An unattended agent must stop, not push past a doom loop."""
-        choice = await Escalator().ask(
-            Escalation(EscalationKind.DOOM_LOOP, "same call 3x")
+
+
+class TestTheGateThatWouldHaveCaughtThis:
+    """`deadcode.py` finds symbols nothing *references*, which is not the same as nothing
+    *calling* them. `RetryPolicy` was imported and re-exported, so it read as live while
+    `execute` was invoked from nowhere; `Escalator` was constructed at four sites and
+    `ask` was never called; `prune_inbox` was documented as running and was not."""
+
+    def test_the_package_has_no_wired_but_uncalled_methods(self) -> None:
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "uncalled.py")],
+            capture_output=True, text=True, cwd=root, check=False,
         )
-        assert choice is EscalationChoice.ABORT
+        assert result.returncode == 0, result.stdout
 
-    async def test_routes_to_installed_handler(self) -> None:
-        seen: list[Escalation] = []
+    def test_an_uncalled_method_is_reported(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        import sys
+        from pathlib import Path
 
-        async def handler(esc: Escalation) -> EscalationChoice:
-            seen.append(esc)
-            return EscalationChoice.CONTINUE
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        from uncalled import _methods, _used
 
-        escalator = Escalator()
-        escalator.set_handler(handler)
-
-        choice = await escalator.ask(
-            Escalation(EscalationKind.MAX_ITERATIONS, "hit 50 iterations")
+        (tmp_path / "a.py").write_text(
+            "class Thing:\n"
+            "    def wired_but_never_called(self):\n"
+            "        return 1\n"
+            "    def used(self):\n"
+            "        return 2\n",
+            encoding="utf-8",
         )
-        assert choice is EscalationChoice.CONTINUE
-        assert seen[0].kind is EscalationKind.MAX_ITERATIONS
+        (tmp_path / "b.py").write_text(
+            "def caller(t):\n    return t.used()\n", encoding="utf-8"
+        )
+        paths = [tmp_path / "a.py", tmp_path / "b.py"]
+        defined, used = _methods(paths), _used(paths)
+
+        assert "wired_but_never_called" in defined
+        assert "wired_but_never_called" not in used
+        assert "used" in used
+
+    def test_a_framework_dispatched_name_is_not_reported(self) -> None:
+        """Textual names `action_undo` in a BINDINGS tuple and finds `on_resize` by
+        event type, so neither appears in call position anywhere."""
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        from uncalled import _interesting
+
+        assert not _interesting("action_undo")
+        assert not _interesting("on_resize")
+        assert not _interesting("watch_highlighted")
+        assert _interesting("prune_inbox")
+
+    def test_every_allowed_entry_states_a_reason(self) -> None:
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        from uncalled import ALLOWED
+
+        assert all(reason.strip() for reason in ALLOWED.values())

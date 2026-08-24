@@ -1,4 +1,4 @@
-"""Modal questions: permission prompts and escalations.
+"""Modal questions: permission prompts and model choices.
 
 These used to be a warning line in the transcript plus an instruction to type `y`,
 `n` or `a` into the prompt. Three things were wrong with that. The question scrolled

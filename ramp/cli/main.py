@@ -18,7 +18,6 @@ from ramp import __version__
 from ramp.cli.headless import (
     HeadlessRenderer,
     make_confirm_handler,
-    make_escalation_handler,
 )
 from ramp.cli.runtime import Runtime
 from ramp.config.loader import default_home, global_config_path, load_config
@@ -217,7 +216,6 @@ async def _run_agent(
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
-    runtime.set_escalation_handler(make_escalation_handler(console))
 
     try:
         expansion = expand(prompt, runtime.workdir)
@@ -816,7 +814,6 @@ async def _goal(
 
     runtime = await Runtime.create(workdir=workdir)
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
-    runtime.set_escalation_handler(make_escalation_handler(console))
 
     try:
         _, actor, _ = await runtime.start_session(model_ref=model)
@@ -941,7 +938,6 @@ async def _init(notes: str, model: str | None, workdir: Path | None, assume_yes:
 
     runtime = await Runtime.create(workdir=workdir)
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=True))
-    runtime.set_escalation_handler(make_escalation_handler(console))
     try:
         path, existing = init_prompt.target(runtime.workdir)
         console.print(
@@ -1344,7 +1340,6 @@ async def _watch(
 
     runtime = await Runtime.create(workdir=workdir)
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
-    runtime.set_escalation_handler(make_escalation_handler(console))
 
     try:
         state = WatchState(
