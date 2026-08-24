@@ -31,6 +31,10 @@ log = get_logger(__name__)
 
 SCHEMA_VERSION = 1
 
+#: Ceiling on `pending_archive_count`. Past this the exact figure tells a reader nothing
+#: they would act on, and reaching it costs a scan of every message in the profile.
+PENDING_ARCHIVE_CAP = 5000
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -566,20 +570,31 @@ class SessionStore:
             rows = await cursor.fetchall()
         return [_row_to_session(row) for row in rows]
 
-    async def pending_archive_count(self, profile: str | None = None) -> int:
-        """How many messages are waiting to be archived. One query, for the session card."""
-        sql = (
-            "SELECT COUNT(*) AS n FROM messages m"
+    async def pending_archive_count(
+        self, profile: str | None = None, cap: int = PENDING_ARCHIVE_CAP
+    ) -> int:
+        """How many messages are waiting to be archived, counted up to ``cap``.
+
+        The number exists to fill a line on the session card, and this ran at every
+        session open: a count across every message of every session in the profile,
+        which is O(everything ever said) and grows forever because nothing prunes
+        `messages`. Stopping at a cap bounds it, and a reader deciding whether to sync
+        does not need the difference between five thousand and twelve.
+        """
+        inner = (
+            "SELECT 1 FROM messages m"
             " JOIN sessions s ON s.id = m.session_id"
             " LEFT JOIN archive_state a ON a.session_id = s.id"
             " WHERE m.id > COALESCE(a.last_message_id, 0)"
         )
         params: list[Any] = []
         if profile is not None:
-            sql += " AND s.profile = ?"
+            inner += " AND s.profile = ?"
             params.append(profile)
+        inner += " LIMIT ?"
+        params.append(cap)
 
-        async with self.db.execute(sql, params) as cursor:
+        async with self.db.execute(f"SELECT COUNT(*) AS n FROM ({inner})", params) as cursor:
             row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
