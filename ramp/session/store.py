@@ -460,11 +460,30 @@ class SessionStore:
     async def get_messages(
         self, session_id: str, offset: int = 0, limit: int = 1000
     ) -> list[Message]:
+        """The most recent ``limit`` messages, oldest first.
+
+        **The newest, not the oldest.** This selected `ORDER BY m.id LIMIT 1000 OFFSET 0`,
+        so once a session passed a thousand rows the agent loop was handed the *first*
+        thousand on every iteration, for the rest of the session: never the current
+        prompt, never the latest tool results, never the compaction summary. Compaction
+        hides rows rather than deleting them, so hidden messages consumed the budget too
+        and brought the cliff closer. One real session reached 5,323 messages, which
+        means 4,323 of them were invisible to the model that was supposedly reading them.
+
+        At roughly two messages an iteration the wall arrived around iteration 500 --
+        precisely the length of run this harness exists to do.
+
+        ``offset`` skips that many of the newest, so paging walks backwards through the
+        transcript. No caller passes it; the parameter is kept because the signature is
+        public.
+        """
         async with self.db.execute(
-            "SELECT m.*, f.flag IS NOT NULL AS synthetic FROM messages m"
-            " LEFT JOIN message_flags f"
-            " ON f.message_id = m.id AND f.flag = 'synthetic'"
-            " WHERE m.session_id = ? ORDER BY m.id LIMIT ? OFFSET ?",
+            "SELECT * FROM ("
+            "  SELECT m.*, f.flag IS NOT NULL AS synthetic FROM messages m"
+            "  LEFT JOIN message_flags f"
+            "  ON f.message_id = m.id AND f.flag = 'synthetic'"
+            "  WHERE m.session_id = ? ORDER BY m.id DESC LIMIT ? OFFSET ?"
+            ") ORDER BY id",
             (session_id, limit, offset),
         ) as cursor:
             rows = await cursor.fetchall()
