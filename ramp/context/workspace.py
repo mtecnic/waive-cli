@@ -100,6 +100,7 @@ async def _run_git(root: Path, *args: str) -> str | None:
             "git", "-C", str(root), *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
         )
     except (OSError, FileNotFoundError):
         return None

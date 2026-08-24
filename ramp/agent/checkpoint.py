@@ -179,6 +179,7 @@ class GitCheckpointer:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, **(env or {})},
+                start_new_session=True,
             )
         except (OSError, FileNotFoundError) as exc:
             log.debug("git unavailable: %s", exc)

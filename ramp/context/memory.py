@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ramp.util.fs import atomic_write_bytes
+
 DEFAULT_BUDGET = 4000
 
 
@@ -38,7 +40,11 @@ class MemoryStore:
 
     def write(self, scope: str, content: str) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.path_for(scope).write_text(content.strip() + "\n", encoding="utf-8")
+        # Atomic: a torn write here is not a recoverable cache but the user's own memory,
+        # and a half-written file is lost permanently.
+        atomic_write_bytes(
+            self.path_for(scope), (content.strip() + "\n").encode("utf-8")
+        )
 
     def append(self, scope: str, entry: str) -> None:
         existing = self.read(scope)

@@ -1038,7 +1038,9 @@ async def _gh_create_repo(root: Path) -> str:
         try:
             process = await asyncio.create_subprocess_exec(
                 "gh", *args, cwd=str(root),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
             )
         except (OSError, FileNotFoundError):
             return 127, "gh is not installed"

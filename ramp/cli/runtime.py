@@ -335,7 +335,11 @@ class Runtime:
         # cli/main._graceful cancels rather than raising.
         if self._archive_task is not None:
             self._archive_task.cancel()
-            await asyncio.gather(self._archive_task, return_exceptions=True)
+            await _shutting_down(
+                "archive task",
+                asyncio.gather(self._archive_task, return_exceptions=True),
+                10.0,
+            )
             self._archive_task = None
         if self.config.archive.enabled and self.config.archive.auto:
             await _shutting_down("archive flush", self.archive_now(), 30.0)
@@ -765,6 +769,12 @@ class Runtime:
                 # Detached: `git init` and a push take seconds, and opening a session
                 # must not wait on either. This also flushes whatever an earlier crash
                 # left behind, which is what makes the archive self-healing.
+                # One archiver per runtime. `/new` starts a second session in the same
+                # process, and overwriting the handle orphaned the first loop: still
+                # committing every fifteen minutes, no longer cancellable by anything.
+                if self._archive_task is not None and not self._archive_task.done():
+                    self._archive_task.cancel()
+                    await asyncio.gather(self._archive_task, return_exceptions=True)
                 self._archive_task = asyncio.create_task(
                     self._archive_in_background(), name="archive"
                 )
@@ -781,7 +791,14 @@ class Runtime:
         session: without it, a session that runs for hours is missing from the archive
         until it closes cleanly, and missing permanently if it never does.
         """
-        with contextlib.suppress(asyncio.CancelledError, Exception):
+        # `Exception`, deliberately not `CancelledError`. Suppressing the cancellation
+        # here let a ctrl-c during the very first flush -- a `git init`, commit and push,
+        # which is seconds long and starts the instant a session opens -- fall straight
+        # through into the loop below and sleep for the full interval. `aclose()` gathers
+        # this task with no timeout, so shutdown waited fifteen minutes and then archived
+        # again. The comment forty lines down promising every step is bounded described
+        # the opposite of what happened.
+        with contextlib.suppress(Exception):
             await self.archive_now()
 
         interval = self.config.archive.interval_seconds

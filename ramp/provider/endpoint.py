@@ -10,6 +10,7 @@ what makes the parser testable against recorded traffic.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
@@ -239,6 +240,21 @@ class Endpoint:
             raise
         except httpx.HTTPError as exc:
             raise classify_exception(exc, self.name) from exc
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Everything else, classified rather than allowed to escape. This is the
+            # class of bug CLAUDE.md already records once: `response.json()` raises
+            # `JSONDecodeError`, which is a `ValueError`, and a `ValueError` passed
+            # straight through every `httpx.HTTPError` and `LLMError` handler between
+            # here and the top of the caller. `FallbackChain.stream` catches only
+            # `LLMError`, so an unclassified failure meant no health recording, no
+            # failover, and a raw traceback where a typed error belonged.
+            raise LLMError(
+                LLMErrorKind.MALFORMED_RESPONSE,
+                f"{type(exc).__name__}: {exc}",
+                self.name,
+            ) from exc
 
     async def complete(self, request: ChatRequest) -> Completion:
         """Stream a turn and return only the assembled completion."""

@@ -501,7 +501,30 @@ class AgentLoop:
 
         # gather preserves input order, which matters: providers require each
         # tool-result message to correspond to its call.
-        results = await asyncio.gather(*(run_one(call) for call in calls))
+        #
+        # `return_exceptions`, because three awaits in `registry.execute` sit outside its
+        # own guard -- the permission check and both hook phases. Without it, one of
+        # those raising aborted the round while the other three calls ran on to
+        # completion unwatched: a `write_file` landing after the turn had given up, its
+        # `durable_inbox` row stuck at `executing` forever, and no result recorded.
+        settled = await asyncio.gather(
+            *(run_one(call) for call in calls), return_exceptions=True
+        )
+        results: list[tuple[ToolCall, ToolResult, float]] = []
+        for call, outcome in zip(calls, settled, strict=True):
+            if isinstance(outcome, BaseException):
+                if isinstance(outcome, asyncio.CancelledError):
+                    raise outcome
+                log.exception(
+                    "tool %s failed outside its guard", call.name, exc_info=outcome
+                )
+                results.append((
+                    call,
+                    ToolResult(content=f"{call.name} failed: {outcome}", is_error=True),
+                    0.0,
+                ))
+            else:
+                results.append(outcome)
 
         if len(calls) == 1 and calls[0].name in BATCHABLE:
             stats.solo_rounds += 1

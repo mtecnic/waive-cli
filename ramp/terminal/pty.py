@@ -79,6 +79,12 @@ async def run_in_pty(
         os.close(primary)
         os.close(secondary)
         return PtyResult(output=f"could not start: {exc}", exit_code=-1)
+    except BaseException:
+        # Anything else -- a cancellation delivered during the spawn -- leaked both
+        # descriptors, since only OSError was handled.
+        os.close(primary)
+        os.close(secondary)
+        raise
 
     # The child owns its end now; holding it open would stop us seeing EOF.
     os.close(secondary)
@@ -87,19 +93,28 @@ async def run_in_pty(
     timed_out = False
 
     try:
-        await asyncio.wait_for(
-            _drain(primary, collected, max_output), timeout=timeout
-        )
-    except TimeoutError:
-        timed_out = True
-        await _terminate(process)
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(primary)
+        try:
+            await asyncio.wait_for(
+                _drain(primary, collected, max_output), timeout=timeout
+            )
+        except TimeoutError:
+            timed_out = True
+            await _terminate(process)
+        except asyncio.CancelledError:
+            # Only TimeoutError was handled here, so a cancelled PTY call closed the
+            # primary descriptor in the `finally` and re-raised without ever killing the
+            # child -- leaving it alive with its terminal gone, and its transport
+            # unreleased because `release` sat below the re-raise.
+            await _terminate(process)
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(primary)
 
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(process.wait(), timeout=5.0)
-    release(process)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), timeout=5.0)
+    finally:
+        release(process)
 
     return PtyResult(
         output=collected.decode("utf-8", "replace"),

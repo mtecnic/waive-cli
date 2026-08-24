@@ -10,6 +10,7 @@ from pathlib import Path
 
 from croniter import croniter
 
+from ramp.util.fs import atomic_write_bytes
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -140,8 +141,11 @@ class JobStore:
 
     def save(self, jobs: list[CronJob]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps([job.to_dict() for job in jobs], indent=2), encoding="utf-8"
+        # Atomic: a torn write here is not a recoverable cache but the schedule itself,
+        # and a half-written file is lost permanently.
+        atomic_write_bytes(
+            self.path,
+            json.dumps([job.to_dict() for job in jobs], indent=2).encode("utf-8"),
         )
 
     def add(self, job: CronJob) -> CronJob:

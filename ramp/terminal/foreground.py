@@ -172,29 +172,36 @@ async def run_command(
 
         timed_out = False
         try:
-            await asyncio.wait_for(
-                _read_bounded(process, max_output, out_chunks, err_chunks),
-                timeout=timeout,
-            )
-        except TimeoutError:
-            timed_out = True
-            await _terminate(process)
-        except asyncio.CancelledError:
-            await _terminate(process)
-            raise
-
-        stdout_raw = b"".join(out_chunks)[:max_output]
-        stderr_raw = b"".join(err_chunks)[:max_output]
-
-        duration = (loop.time() - started) * 1000
-
-        if not timed_out and dump_path.is_file():
-            with contextlib.suppress(OSError):
-                state.update_from_dump(
-                    dump_path.read_text(encoding="utf-8", errors="replace"), workdir
+            try:
+                await asyncio.wait_for(
+                    _read_bounded(process, max_output, out_chunks, err_chunks),
+                    timeout=timeout,
                 )
+            except TimeoutError:
+                timed_out = True
+                await _terminate(process)
+            except asyncio.CancelledError:
+                await _terminate(process)
+                raise
 
-    release(process)
+            stdout_raw = b"".join(out_chunks)[:max_output]
+            stderr_raw = b"".join(err_chunks)[:max_output]
+
+            duration = (loop.time() - started) * 1000
+
+            if not timed_out and dump_path.is_file():
+                with contextlib.suppress(OSError):
+                    state.update_from_dump(
+                        dump_path.read_text(encoding="utf-8", errors="replace"), workdir
+                    )
+        finally:
+            # In a `finally`, per invariant 10 -- and this is the site the invariant was
+            # written for. It was a bare statement below the `with`, so the `raise` in
+            # the cancellation handler jumped straight past it: a ctrl-c during any
+            # `terminal` call left the transport open, and the loop then printed
+            # `RuntimeError: Event loop is closed` with a traceback after the program
+            # had finished.
+            release(process)
 
     stdout = stdout_raw.decode("utf-8", "replace")
     stderr = stderr_raw.decode("utf-8", "replace")

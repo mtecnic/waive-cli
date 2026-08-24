@@ -31,6 +31,9 @@ log = get_logger(__name__)
 
 CONNECT_TIMEOUT = 30.0
 CALL_TIMEOUT = 120.0
+#: Per-line ceiling for a server's stdout. One JSON-RPC response is one line, and a tool
+#: returning a file easily passes asyncio's 64 KiB default.
+MAX_LINE_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -69,6 +72,10 @@ class MCPClient:
                 stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, **self.config.env},
                 start_new_session=True,  # never share the agent's process group
+                # asyncio's StreamReader defaults to 64 KiB per line, and one JSON-RPC
+                # response is one line. An MCP tool returning a file or a rendered page
+                # routinely exceeds that, and the reader died on it -- see `_read_loop`.
+                limit=MAX_LINE_BYTES,
             )
         except (OSError, FileNotFoundError) as exc:
             detail = f"could not start MCP server {self.config.name!r}: {exc}"
@@ -199,7 +206,19 @@ class MCPClient:
             return
 
         while True:
-            line = await process.stdout.readline()
+            try:
+                line = await process.stdout.readline()
+            except (ValueError, asyncio.LimitOverrunError) as exc:
+                # A line past the buffer limit. This used to escape the loop entirely, so
+                # the cleanup below never ran: `_connected` stayed True, `connected` kept
+                # reporting healthy, and every later call sat out the full 120-second
+                # timeout against a reader that no longer existed. Treated as a closed
+                # connection, which is what it is.
+                log.warning(
+                    "MCP server %r sent a line larger than %d bytes: %s",
+                    self.config.name, MAX_LINE_BYTES, exc,
+                )
+                break
             if not line:
                 break
 

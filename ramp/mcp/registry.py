@@ -18,6 +18,7 @@ from ramp.mcp.client import MCPClient, MCPServerConfig
 from ramp.mcp.protocol import MCPToolSpec
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import ToolRegistry
+from ramp.util.fs import atomic_write_bytes
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -169,4 +170,6 @@ def save_server_configs(path: Path, configs: list[MCPServerConfig]) -> None:
             for c in configs
         ]
     }
-    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    # Atomic: a torn write makes the server list unparseable, and an unparseable
+    # server list is loaded on every start.
+    atomic_write_bytes(path, yaml.safe_dump(payload, sort_keys=False).encode("utf-8"))

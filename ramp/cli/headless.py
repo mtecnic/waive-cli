@@ -42,16 +42,32 @@ class HeadlessRenderer:
         done = asyncio.Event()
 
         async def consume() -> None:
-            async for event in actor.events():
-                self.handle(event)
-                if isinstance(event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)):
-                    done.set()
-                    return
+            # `finally`, because the stream can end without a terminal event. `events()`
+            # also returns on the sentinel `_close_events` pushes when the actor shuts
+            # down, and `_publish_bounded` drops an event outright if nothing has drained
+            # the queue within two seconds. Either way `consume` returned, nothing set
+            # the flag, and `await done.wait()` below blocked forever -- an unattended
+            # `ramp run` or cron job hung with no output and no error.
+            try:
+                async for event in actor.events():
+                    self.handle(event)
+                    if isinstance(
+                        event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)
+                    ):
+                        return
+            finally:
+                done.set()
 
         task = asyncio.create_task(consume())
-        await actor.prompt(prompt)
-        await done.wait()
-        await asyncio.wait_for(task, timeout=5)
+        try:
+            await actor.prompt(prompt)
+            await done.wait()
+        finally:
+            # The consumer outlives an exception here -- a cancelled prompt still leaves
+            # a task reading a queue nobody will close.
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         return self._final_text
 
     def handle(self, event: ev.SessionEvent) -> None:

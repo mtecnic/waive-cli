@@ -63,6 +63,11 @@ async def run_git(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env={**os.environ, **NO_PROMPT, **(env or {})},
+            # Invariant 5, and this is the site where its absence bit: `run_git`
+            # kills only on TimeoutError, so a cancelled `git apply -` was neither
+            # killed nor group-killed. It ran to completion and landed a patch for
+            # a delegation the user had just abandoned.
+            start_new_session=True,
         )
     except (OSError, FileNotFoundError) as exc:
         raise GitError(install.missing_program("git", "this operation")) from exc
