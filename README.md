@@ -18,6 +18,26 @@ missing — a package, a program, a shell command that came back `command not fo
 ramp says which install command fixes *this* environment, so the agent can act on it
 instead of guessing.
 
+## Acknowledgements
+
+ramp is an independent implementation, not a fork: no code was copied from any of
+these projects. What it took was ideas — studied, adapted, and rebuilt for a
+local-first, fleet-first use case.
+
+- [Hermes Agent](https://hermes-agent.nousresearch.com) (Nous Research) — the
+  narrow-waist tool model, skills, memory, cron, delegation, and the
+  prompt-cache-as-invariant discipline.
+- [OpenCode](https://opencode.ai) (anomalyco, MIT) — route decomposition, the
+  durable-session model, and optimistic file concurrency.
+- [Grok Build](https://x.ai) (xAI) — the actor-isolated session design and
+  MCP-native tooling.
+- [Model Context Protocol](https://modelcontextprotocol.io) (Anthropic) — the
+  standard ramp speaks for external tools via its MCP client.
+- [Playwright](https://playwright.dev) — the browser tool runs on its Chromium.
+
+`COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by
+feature, and `ARCH.md` credits each design principle to its source.
+
 ## What it does
 
 **Writes code, and checks its own work.** 17 built-in tools: `read_file`, `write_file`,
@@ -145,3 +165,7 @@ asyncio's subprocess behaviour differs, and a bug has hidden in that gap before.
 
 See `ARCH.md` for the architecture, `COMPARATIVE_ANALYSIS.md` for the research behind
 it, and `CLAUDE.md` for the invariants worth not breaking.
+
+---
+
+MIT licensed — see [LICENSE](LICENSE).
