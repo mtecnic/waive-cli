@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,21 @@ MAX_ATTACHED = 2
 
 # Keyed by (path, mtime_ns, size) so an edited image re-encodes and an unchanged one is
 # encoded once per process rather than once per loop iteration.
-_cache: dict[tuple[str, int, int], str] = {}
+#
+# Bounded, and small. Entries are up to MAX_BYTES before base64 and about a third larger
+# after, so an unbounded cache is roughly 11 MB per distinct screenshot held for the life
+# of the process -- and a session that screenshots in a loop is exactly the one that hits
+# it. Four is more than MAX_ATTACHED needs and keeps the cost under ~45 MB in the worst
+# case; the eviction is oldest-first because a screenshot is rarely wanted twice.
+CACHE_ENTRIES = 4
+_cache: OrderedDict[tuple[str, int, int], str] = OrderedDict()
+
+
+def _remember(key: tuple[str, int, int], value: str) -> None:
+    _cache[key] = value
+    _cache.move_to_end(key)
+    while len(_cache) > CACHE_ENTRIES:
+        _cache.popitem(last=False)
 
 
 def is_image(path: Path) -> bool:
@@ -113,7 +128,7 @@ def _data_url(path: Path) -> str | None:
 
     mime = SUFFIXES.get(path.suffix.lower(), "image/png")
     url = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
-    _cache[key] = url
+    _remember(key, url)
     return url
 
 

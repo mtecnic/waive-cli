@@ -202,20 +202,30 @@ async def run_diagnostics(
         specs = [s for s in specs if s.name in wanted]
 
     report = DiagnosticsReport()
+    runnable = []
     for spec in CHECKERS:
         if spec not in specs:
             if checkers is None or spec.name in (checkers or []):
                 report.skipped.append(spec.name)
             continue
+        runnable.append(spec)
 
-        try:
-            found = await _run_checker(spec, root, targets, timeout)
-        except Exception as exc:
-            report.failed[spec.name] = str(exc)[:200]
+    # Concurrently: ruff, mypy, pyright and tsc are independent subprocesses over the
+    # same targets, so running them in sequence made the wall time their sum rather than
+    # their maximum. On a real project mypy or tsc alone is 5-30 seconds, and this is
+    # called after every edit. Each checker already owns its own timeout.
+    settled = await asyncio.gather(
+        *(_run_checker(spec, root, targets, timeout) for spec in runnable),
+        return_exceptions=True,
+    )
+    for spec, outcome in zip(runnable, settled, strict=True):
+        if isinstance(outcome, BaseException):
+            if isinstance(outcome, asyncio.CancelledError):
+                raise outcome
+            report.failed[spec.name] = str(outcome)[:200]
             continue
-
         report.ran.append(spec.name)
-        report.diagnostics.extend(found)
+        report.diagnostics.extend(outcome)
 
     return report
 

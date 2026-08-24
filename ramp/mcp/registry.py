@@ -7,13 +7,13 @@ with the server name so two servers offering ``search`` do not collide.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, create_model
 
-from ramp.error.types import ToolError
 from ramp.mcp.client import MCPClient, MCPServerConfig
 from ramp.mcp.protocol import MCPToolSpec
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
@@ -98,18 +98,37 @@ class MCPManager:
         is an optional extension, not a startup dependency.
         """
         counts: dict[str, int] = {}
+        enabled = [c for c in configs if c.enabled]
+        if not enabled:
+            return counts
 
-        for config in configs:
-            if not config.enabled:
-                continue
+        Started = tuple[MCPClient, list[MCPToolSpec]]
+
+        async def start(
+            config: MCPServerConfig,
+        ) -> tuple[MCPServerConfig, Started | BaseException]:
             client = MCPClient(config)
             try:
-                specs = await client.connect()
-            except ToolError as exc:
-                log.error("MCP server %s unavailable: %s", config.name, exc.detail)
+                return config, (client, await client.connect())
+            except Exception as exc:
+                # Every failure, not just ToolError. `connect` re-raises whatever escapes
+                # -- a BrokenPipeError writing the handshake, a ValueError decoding an
+                # oversized line -- and that propagated out of `Runtime.create`, taking
+                # startup down with it and leaking the servers that had already connected.
+                # The docstring above has always promised otherwise.
                 await client.disconnect()
-                continue
+                return config, exc
 
+        # Concurrently: each connect spawns a process and waits up to CONNECT_TIMEOUT for
+        # a handshake, and this sits on the startup critical path. Three servers in
+        # sequence meant three node startups back to back, and one hung server delayed
+        # the next before it was even tried.
+        for config, outcome in await asyncio.gather(*(start(c) for c in enabled)):
+            if isinstance(outcome, BaseException):
+                detail = getattr(outcome, "detail", str(outcome))
+                log.error("MCP server %s unavailable: %s", config.name, detail)
+                continue
+            client, specs = outcome
             self.clients[config.name] = client
             for spec in specs:
                 self.registry.register(MCPTool(client, spec))

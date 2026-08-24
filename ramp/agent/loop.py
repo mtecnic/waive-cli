@@ -264,7 +264,7 @@ class AgentLoop:
                 history = await self.store.get_messages(session_id)
                 usage = await self._measure(history, system, resolved, note=note)
             elif self.compaction is not None:
-                self.compaction.schedule_prefix_summary(history)
+                self.compaction.schedule_prefix_summary(history, usage)
 
             # Last resort. Compaction can fail, or succeed and still not free enough;
             # either way, sending a request already known not to fit buys a round-trip

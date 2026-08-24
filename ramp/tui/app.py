@@ -983,7 +983,7 @@ class RampApp(App[None]):
                 if iteration == 1:
                     self._turn_started = time.monotonic()
                 self._busy = True
-                self._assistant = None
+                await self._finish_assistant()
                 self.refresh_status()
 
             case ev.SessionReady() as ready:
@@ -1021,7 +1021,7 @@ class RampApp(App[None]):
                     return
                 self._started_calls.add(call_id)
                 await self._clear_thinking()
-                self._assistant = None
+                await self._finish_assistant()
                 # The lane narrates in the present tense while the call runs. Nothing
                 # reaches the transcript until it finishes, so the scroll position
                 # stays where the user left it.
@@ -1191,7 +1191,7 @@ class RampApp(App[None]):
             self._reasoning = ""
         await self._clear_thinking()
         self._busy = False
-        self._assistant = None
+        await self._finish_assistant()
         self.refresh_status()
 
     def _resolve_turn(self, result: TurnResult) -> None:
@@ -1202,6 +1202,17 @@ class RampApp(App[None]):
         """
         if self._turn_done is not None and not self._turn_done.done():
             self._turn_done.set_result(result)
+
+    async def _finish_assistant(self) -> None:
+        """Render whatever the streaming debounce held back, then let the message go.
+
+        `AssistantMessage.add_text` renders at most every RENDER_INTERVAL, so the last
+        few tokens of a reply are usually still unrendered when it ends. Without this the
+        message would sit in the transcript missing its final words.
+        """
+        if self._assistant is not None:
+            await self._assistant.flush()
+        self._assistant = None
 
     async def _clear_thinking(self) -> None:
         if self._thinking is not None:

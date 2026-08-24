@@ -17,6 +17,7 @@ per role.
 from __future__ import annotations
 
 import time
+from time import monotonic
 
 from rich.text import Text
 from textual.widgets import Collapsible, Markdown, Static
@@ -27,6 +28,11 @@ from ramp.tui.theme import styled
 
 # Tool output longer than this starts collapsed; short output is always visible,
 # because collapsing three lines costs a keystroke and saves nothing.
+#: Fastest a streamed markdown document is re-rendered. 20 fps reads as continuous and
+#: bounds the O(n^2) above at something a long reply can afford. A newline renders
+#: immediately regardless, so a finished paragraph never waits.
+RENDER_INTERVAL = 0.05
+
 COLLAPSE_OVER_LINES = 6
 
 # Below this, how long a call took is telemetry rather than information.
@@ -52,20 +58,43 @@ class AssistantMessage(Markdown):
     def __init__(self) -> None:
         super().__init__("", classes="assistant-message")
         self._source = ""
+        self._rendered_at = 0.0
+        self._pending_render = False
 
     @property
     def source(self) -> str:
         return self._source
 
     async def add_text(self, text: str) -> None:
-        """Append streamed text and re-render.
+        """Append streamed text, re-rendering at most every `RENDER_INTERVAL`.
 
         Named add_text because Markdown already defines append() with a different
         contract; overriding it with an incompatible return type would break any
         Textual internals that call it.
+
+        `Markdown.update` re-parses the whole source and rebuilds its child widget tree,
+        so calling it once per delta is O(n^2) in the length of the reply -- and the
+        rebuild mounts widgets, which costs far more than the parse. A four-thousand
+        token answer meant roughly two thousand full re-parses of a growing document.
+        The symptom was not a visible stall: the actor's 64-slot event queue drops
+        `TextDeltaEvent`s when the consumer falls behind, so what the user saw was text
+        going *missing* from the transcript.
         """
         self._source += text
+        now = monotonic()
+        if now - self._rendered_at < RENDER_INTERVAL and not text.endswith("\n"):
+            self._pending_render = True
+            return
+        self._pending_render = False
+        self._rendered_at = now
         await self.update(self._source)
+
+    async def flush(self) -> None:
+        """Render whatever the interval held back. Called when the stream ends."""
+        if self._pending_render:
+            self._pending_render = False
+            self._rendered_at = monotonic()
+            await self.update(self._source)
 
     @property
     def is_empty(self) -> bool:

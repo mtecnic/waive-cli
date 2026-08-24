@@ -115,6 +115,8 @@ class Endpoint:
         #: the same assembler, so callers see the same events either way -- just all at
         #: once, which costs the live rendering and nothing else.
         self.streaming = streaming
+        #: Cleared the first time `/tokenize` answers "no such endpoint".
+        self._can_tokenize = True
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -171,7 +173,14 @@ class Endpoint:
 
         Callers fall back to an estimate. Returning None rather than a guess keeps the
         distinction between "measured" and "approximated" visible upstream.
+
+        A "no" is remembered. Not every server implements `/tokenize` -- Ollama does not
+        -- and without this every measurement on such an endpoint paid a doomed POST,
+        twice per iteration, for the life of the process. One failed probe is enough to
+        know.
         """
+        if not self._can_tokenize:
+            return None
         try:
             response = await self._client.post(
                 f"{self.url}{TOKENIZE_PATH}",
@@ -181,6 +190,12 @@ class Endpoint:
         except httpx.HTTPError:
             return None
 
+        if response.status_code in (404, 405, 501):
+            # A routing answer, not a transient one: this server does not have the
+            # endpoint and will not grow one. Anything else -- 500, a timeout -- might be
+            # temporary and is worth asking again.
+            self._can_tokenize = False
+            return None
         if response.status_code != 200:
             return None
         try:

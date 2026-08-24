@@ -12,6 +12,8 @@ schemas.
 
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel
@@ -20,8 +22,8 @@ from pydantic import BaseModel
 _STRIP_KEYS = frozenset({"title", "additionalProperties"})
 
 
-def model_to_json_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """Render a Pydantic model as a clean JSON Schema object."""
+@cache
+def _build(model: type[BaseModel]) -> dict[str, Any]:
     raw = model.model_json_schema(ref_template="#/$defs/{model}")
     defs = raw.pop("$defs", {})
     schema = _clean(raw, defs)
@@ -30,6 +32,18 @@ def model_to_json_schema(model: type[BaseModel]) -> dict[str, Any]:
     schema.setdefault("type", "object")
     schema.setdefault("properties", {})
     return schema
+
+
+def model_to_json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Render a Pydantic model as a clean JSON Schema object.
+
+    Cached per class, and deep-copied on the way out. A model's schema cannot change
+    once the class exists, but this was rebuilt from Pydantic on every call --
+    `model_json_schema()` plus a full recursive clean, measured at 4.63 ms for ramp's 17
+    tools, two to four times an iteration. The copy is what keeps the cache safe from a
+    caller that edits the result, which `TerminalTool.json_schema` now does.
+    """
+    return deepcopy(_build(model))
 
 
 def _clean(node: Any, defs: dict[str, Any], depth: int = 0) -> Any:

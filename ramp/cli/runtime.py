@@ -775,6 +775,13 @@ class Runtime:
         pending = -1
         if self.config.archive.enabled:
             pending = await self.store.pending_archive_count(self.config.profile)
+            # `prune_inbox` was written, documented as running, and called from
+            # nowhere -- so durable_inbox held every tool call ramp had ever made, and
+            # the timings query scanned all of them. Best-effort: a session that cannot
+            # tidy up is still a session.
+            with contextlib.suppress(Exception):
+                await self.store.prune_inbox(session.id)
+
             if self.config.archive.auto:
                 # Detached: `git init` and a push take seconds, and opening a session
                 # must not wait on either. This also flushes whatever an earlier crash

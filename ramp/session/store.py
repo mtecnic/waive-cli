@@ -104,6 +104,12 @@ CREATE TABLE IF NOT EXISTS durable_inbox (
 CREATE INDEX IF NOT EXISTS idx_inbox_pending
     ON durable_inbox(session_id, status, id);
 
+-- `command_timings` searches by kind and status across every session, which the index
+-- above cannot serve -- it led with session_id, so the query fell back to a full reverse
+-- scan of a table that grows by one row per tool call and is never smaller tomorrow.
+CREATE INDEX IF NOT EXISTS idx_inbox_kind
+    ON durable_inbox(kind, status, id DESC);
+
 -- Git tree snapshots taken before a turn's first mutating tool call. Persisted
 -- rather than held in memory so `ramp undo` still works in a later process.
 CREATE TABLE IF NOT EXISTS checkpoints (
@@ -870,6 +876,11 @@ class SessionStore:
             " JOIN sessions s ON s.id = i.session_id"
             " WHERE i.kind = ? AND s.workdir = ? AND i.completed_at IS NOT NULL"
             " AND i.status = ?"
+            # The tool name lives in the payload, and filtering it in Python happened
+            # *after* LIMIT -- so a busy session returned 500 rows containing almost no
+            # terminal calls, and the timing cache never reached MIN_SAMPLES on the one
+            # tool it exists for.
+            " AND json_extract(i.payload, '$.name') = 'terminal'"
             " ORDER BY i.id DESC LIMIT ?",
             (InboxKind.TOOL_CALL.value, workdir, InboxStatus.COMPLETED.value, limit),
         ) as cursor:
@@ -878,7 +889,7 @@ class SessionStore:
                     payload = json.loads(row["payload"])
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(payload, dict) or payload.get("name") != "terminal":
+                if not isinstance(payload, dict):
                     continue
                 command = (payload.get("arguments") or {}).get("command")
                 if not isinstance(command, str):

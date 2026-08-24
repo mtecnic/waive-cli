@@ -59,6 +59,20 @@ KEEP_RECENT = 8
 #: Floor on the tail an aggressive compaction may leave. Below this the model loses the
 #: exchange it is answering and replies to a question nobody asked.
 MIN_KEEP_RECENT = 4
+
+#: New messages that must accumulate before the settled prefix is summarised again.
+#:
+#: The guard used to be "have these ids already been covered", which can never be true:
+#: the candidate set is everything but the recent tail, and every iteration appends to it.
+#: So a full-prefix completion was started on *every* iteration of *every* turn -- on the
+#: mechanical model, competing for the same GPU as the turn the user is waiting on -- and
+#: `run_turn`'s `finally` then cancelled most of them unfinished. Hundreds of discarded
+#: completions in a long session.
+PREFIX_GROWTH = 12
+
+#: Pressure below which pre-summarising is pure waste: compaction is not close, and by the
+#: time it is the summary will have been superseded several times over.
+PREFIX_PRESSURE = 0.5
 # Below this there is nothing worth summarising.
 MIN_MESSAGES_TO_COMPACT = 12
 
@@ -118,13 +132,18 @@ class CompactionEngine:
 
     # --- pass 1: background prefix summarisation -----------------------------------
 
-    def schedule_prefix_summary(self, messages: list[Message]) -> None:
+    def schedule_prefix_summary(
+        self, messages: list[Message], usage: TokenUsage | Budget | None = None
+    ) -> None:
         """Kick off background summarisation of the settled prefix, if worthwhile.
 
         Fire-and-forget by design: if it does not finish before compaction is needed,
-        pass 2 simply summarises more itself.
+        pass 2 simply summarises more itself. "Worthwhile" is the load-bearing word --
+        see `PREFIX_GROWTH`.
         """
         if self._background is not None and not self._background.done():
+            return
+        if usage is not None and not usage.over(PREFIX_PRESSURE):
             return
 
         candidates = self._prefix_candidates(messages)
@@ -134,6 +153,9 @@ class CompactionEngine:
         if ids and ids <= self._prefix_covers:
             return
         if ids and ids == self._prefix_failed:
+            return
+        # Enough new material to be worth re-reading the whole prefix for.
+        if self._prefix_covers and len(ids - self._prefix_covers) < PREFIX_GROWTH:
             return
 
         self._background = asyncio.create_task(
