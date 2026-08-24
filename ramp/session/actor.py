@@ -87,6 +87,10 @@ class SessionActor:
         except TimeoutError:
             log.warning("session %s did not shut down cleanly; cancelling", self.session_id)
             self._task.cancel()
+            # Awaited, not just cancelled. Dropping the reference to a task that has not
+            # finished unwinding leaves it pending when the loop closes -- "Task was
+            # destroyed but it is pending" -- and any cleanup it still owed never runs.
+            await asyncio.gather(self._task, return_exceptions=True)
         finally:
             self._task = None
             self._running = False
@@ -222,6 +226,18 @@ class SessionActor:
         try:
             await task
         except asyncio.CancelledError:
+            # Whose cancellation was it? Awaiting a task cancels that task when the
+            # waiter is cancelled, so the turn stops either way and `task.done()` cannot
+            # tell the two apart. The token can: `_cancel_turn` sets it before cancelling,
+            # and nothing else does.
+            #
+            # Treating both as "the turn was cancelled" meant the actor swallowed its own
+            # cancellation and went back to `await self._commands.get()` -- alive, in
+            # state `cancelling`, never exiting. `stop()` then timed out after ten
+            # seconds on every shutdown, and `Runtime.aclose()` proceeded to close the
+            # database with the actor still holding it.
+            if not self._turn.cancel.is_set():
+                raise
             await self._publish_bounded(TurnCancelled(self.session_id))
         except Exception as exc:
             log.exception("turn failed in session %s", self.session_id)
@@ -244,8 +260,15 @@ class SessionActor:
             task.cancel()
             with_suppress = asyncio.gather(task, return_exceptions=True)
             await with_suppress
-        except (asyncio.CancelledError, Exception):
-            pass
+        except asyncio.CancelledError:
+            # Cancelled while waiting for the turn to notice. `shield` kept `task` alive
+            # through it, so it has to be stopped explicitly and the cancellation passed
+            # on -- otherwise shutdown continues with the turn still running.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        except Exception:
+            log.exception("turn failed while being cancelled in %s", self.session_id)
         finally:
             # Third instance of the same trap: a `finally` on the shutdown path, so the
             # consumer may already be gone and a blocking put would never return.
