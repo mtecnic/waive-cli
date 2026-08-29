@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import re
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,26 @@ MAX_SNAPSHOT_CHARS = 12_000
 
 # file:// would let the model read any file on disk through the browser, sidestepping
 # the ignore rules and the permission system that every file tool goes through.
+#: Renderer strings that mean "software rasteriser, not a GPU".
+_SOFTWARE_GL = re.compile(r"swiftshader|llvmpipe|softpipe|software", re.IGNORECASE)
+
+#: Probed in-page rather than via Chromium flags, because the flags lie less often
+#: than they change. WEBGL_debug_renderer_info gives the unmasked name where allowed.
+_GL_PROBE_JS = """
+() => {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return 'none';
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL)
+                       : gl.getParameter(gl.RENDERER));
+  } catch (e) { return 'unknown'; }
+}
+"""
+
+CONSOLE_RING_SIZE = 200
+
 ALLOWED_SCHEMES = ("http", "https")
 
 
@@ -75,9 +96,13 @@ class PageState:
     title: str
     snapshot: str
     truncated: bool = False
+    #: A one-time environment warning (software WebGL), delivered with the first page.
+    notice: str = ""
 
     def render(self) -> str:
         head = f"{self.title} — {self.url}" if self.title else self.url
+        if self.notice:
+            head = f"{self.notice}\n{head}"
         body = self.snapshot or "[the page has no accessible content]"
         if self.truncated:
             body += f"\n[… snapshot truncated at {MAX_SNAPSHOT_CHARS:,} characters …]"
@@ -103,6 +128,15 @@ class BrowserSession:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        # WebGL renderer, probed once on the first page. On a box with no display
+        # server Chromium falls back to SwiftShader, where canvas content is missing
+        # from screenshots and readPixels can go blank -- an agent that does not know
+        # this diagnoses "the app renders nothing" for 25 minutes straight (measured,
+        # one live session). Telling it once, up front, is the whole fix.
+        self._gl_renderer: str | None = None
+        self._gl_notice_pending = False
+        #: Bounded console/pageerror ring; see `console()`.
+        self._console_ring: deque[str] = deque(maxlen=CONSOLE_RING_SIZE)
         # Playwright is not safe against two coroutines driving one page, and parallel
         # tool calls are normal here.
         self._lock = asyncio.Lock()
@@ -147,6 +181,17 @@ class BrowserSession:
         self._context.set_default_timeout(ACTION_TIMEOUT)
         self._context.set_default_navigation_timeout(NAVIGATE_TIMEOUT)
         self._page = await self._context.new_page()
+        # Console + pageerror land in a bounded ring from the moment the page exists.
+        self._console_ring.clear()
+
+        def _on_console(message: Any) -> None:
+            self._remember_console(f"[{message.type}] {message.text}")
+
+        def _on_pageerror(error: Any) -> None:
+            self._remember_console(f"[pageerror] {error}")
+
+        self._page.on("console", _on_console)
+        self._page.on("pageerror", _on_pageerror)
         log.info("browser started (headless=%s)", self.headless)
 
     async def shutdown(self, timeout: float = SHUTDOWN_TIMEOUT) -> None:
@@ -180,6 +225,7 @@ class BrowserSession:
             )
         async with self._ready() as page:
             await page.goto(url, wait_until="domcontentloaded")
+            await self._probe_gl(page)
             return await self._state(page)
 
     async def snapshot(self) -> PageState:
@@ -206,6 +252,31 @@ class BrowserSession:
                 await target.press("Enter")
                 await self._settle(page)
             return await self._state(page)
+
+    async def press(self, key: str) -> PageState:
+        """One keyboard event at the page level -- W/A/S/D, arrows, Escape, anything
+        `page.keyboard.press` takes. The gap that mattered: an agent testing a game
+        could not steer it, so it EDITED THE GAME'S SOURCE to add a teleport hook
+        instead. Playwright validates the key name; an unknown one surfaces as the
+        error it raises.
+        """
+        async with self._ready() as page:
+            await page.keyboard.press(key)
+            await self._settle(page)
+            return await self._state(page)
+
+    async def console(self, limit: int = 50) -> str:
+        """The last ``limit`` console messages and page errors, oldest first.
+
+        The SwiftShader notice literally advises "verify through the app's state,
+        DOM, or console instead" -- this is the action that makes that advice
+        followable. The ring is bounded and drained non-destructively.
+        """
+        async with self._ready():
+            entries = list(self._console_ring)[-limit:]
+            if not entries:
+                return "[no console output captured since the page opened]"
+            return "\n".join(entries)
 
     async def scroll(self, amount: int = 1) -> PageState:
         """Scroll by whole viewport heights. Negative goes up."""
@@ -264,14 +335,44 @@ class BrowserSession:
         with contextlib.suppress(PlaywrightError):
             await page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT)
 
+    def _remember_console(self, line: str) -> None:
+        self._console_ring.append(line[:500])
+
+    async def _probe_gl(self, page: Any) -> None:
+        """Identify the WebGL renderer, once per session, and queue the warning.
+
+        Failure never propagates: a page with no canvas support, a CSP that blocks
+        evaluate, anything -- the probe is advisory and a page load must not fail
+        because a diagnostic could not run.
+        """
+        if self._gl_renderer is not None:
+            return
+        try:
+            renderer = await page.evaluate(_GL_PROBE_JS)
+        except Exception:
+            renderer = "unknown"
+        self._gl_renderer = str(renderer or "unknown")
+        if _SOFTWARE_GL.search(self._gl_renderer):
+            self._gl_notice_pending = True
+
     async def _state(self, page: Any) -> PageState:
         snapshot = await page.locator("body").aria_snapshot()
         truncated = len(snapshot) > MAX_SNAPSHOT_CHARS
+        notice = ""
+        if self._gl_notice_pending:
+            self._gl_notice_pending = False
+            notice = (
+                f"[note: WebGL on this machine renders in software ({self._gl_renderer}). "
+                "Canvas/WebGL content may be missing from screenshots and blank in "
+                "readPixels. Do not diagnose rendering problems from screenshots here; "
+                "verify through the app's state, DOM, or console instead.]"
+            )
         return PageState(
             url=page.url,
             title=await page.title(),
             snapshot=snapshot[:MAX_SNAPSHOT_CHARS] if truncated else snapshot,
             truncated=truncated,
+            notice=notice,
         )
 
 

@@ -189,6 +189,13 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"done": 2, "total": 5})
         assert describe("todo", result, tmp_path) == "Planned 2 of 5 done"
 
+    def test_exit_plan(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="…",
+            metadata={"title": "Fix the sail physics", "plan_decision": "approved"},
+        )
+        assert describe("exit_plan", result, tmp_path) == "Planned Fix the sail physics · approved"
+
     def test_memory(self, tmp_path: Path) -> None:
         result = ToolResult(content="remembered in project: uses uv")
         assert describe("memory", result, tmp_path) == "Remembered remembered in project: uses uv"

@@ -1,3 +1,9 @@
+> **FROZEN — historical design document (2026-08).** This is the spec ramp was built
+> against, preserved as written: paths say `cliide2`, pins are of their time, and some
+> decisions were deliberately improved on during the build. **What is actually built,
+> where it deviates and why, lives in [`docs/CURRENT.md`](docs/CURRENT.md).** Amend
+> that file, not this one.
+
 # CLIIDE2 Architecture
 
 Local-first, LLM-driven CLI IDE and coding agent.

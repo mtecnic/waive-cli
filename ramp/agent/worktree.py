@@ -227,33 +227,81 @@ async def changed_files(worktree: Worktree) -> list[str]:
 
 async def apply_to(
     worktree: Worktree, target: Path, patch: str | None = None
-) -> list[str]:
-    """Land a subagent's work in ``target``, or raise without touching anything.
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Land a subagent's work in ``target``. Returns ``(applied, skipped)``.
 
     Plain ``git apply``: no ``--index``, so the user's staged changes are untouched, and
     no ``--3way``, so a patch whose context no longer matches fails outright instead of
-    leaving half a merge and a conflict marker in a file nobody asked it to edit. git
-    applies a patch atomically -- it validates every hunk before writing the first --
-    so a failure here really does leave the tree byte-identical.
+    leaving half a merge and a conflict marker in a file nobody asked it to edit.
 
-    The parent is expected to partition the work so two subagents never touch the same
-    file. When it gets that wrong, this is where it finds out.
+    **Whole patch first, then file by file.** git applies a patch atomically, and when
+    everything is clean that is the right shape. But atomicity across *files* turned a
+    guard into a veto: one stray artefact colliding with the parent's tree rejected the
+    ENTIRE diff, valid source edits included (observed live -- a ``.pyc`` took a good
+    one-line edit down with it). So a failed whole-patch apply retries per file: each
+    file's hunks still apply atomically (per-file byte-identical on failure), the clean
+    files land, and the collisions come back as ``(path, reason)`` -- a named fact the
+    parent can react to instead of a silent loss of everyone else's work.
+
+    The parent is still expected to partition the work; a skip is how it finds out
+    precisely where it got that wrong.
     """
     # A caller that has already read the patch passes it back, so the same six git
     # subprocesses are not run twice -- and, more importantly, so applying can be the
     # last fallible step it performs. See `Runtime.subagent_runner`.
     patch = await diff(worktree) if patch is None else patch
     if not patch.strip():
-        return []
+        return [], []
 
     try:
         await _git(target, "apply", "--whitespace=nowarn", "-", stdin=patch.encode())
-    except WorktreeError as exc:
+        return await changed_files(worktree), []
+    except WorktreeError:
+        pass  # fall through to the per-file pass, which reports precisely
+
+    applied: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    for path, piece in _split_patch(patch):
+        try:
+            await _git(target, "apply", "--whitespace=nowarn", "-", stdin=piece.encode())
+            applied.append(path)
+        except WorktreeError as exc:
+            # First line of git's complaint -- the reason, not the essay.
+            reason = str(exc).splitlines()[0][:200] if str(exc) else "did not apply"
+            skipped.append((path, reason))
+    if not applied and skipped:
         raise WorktreeError(
-            f"the subagent's changes did not apply cleanly, so none of them were "
-            f"applied: {exc}"
-        ) from exc
-    return await changed_files(worktree)
+            "none of the subagent's changes applied cleanly: "
+            + "; ".join(f"{p} ({r})" for p, r in skipped[:5])
+        )
+    return applied, skipped
+
+
+def _split_patch(patch: str) -> list[tuple[str, str]]:
+    """One (path, patch-text) per file in a unified diff.
+
+    Split on ``diff --git`` boundaries -- the one marker every entry starts with,
+    binary entries included. The path is taken from the ``b/`` side, which is the name
+    the change lands under (renames and creations both report the destination).
+    """
+    pieces: list[tuple[str, str]] = []
+    current: list[str] = []
+    path = ""
+    for line in patch.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            if current and path:
+                pieces.append((path, "".join(current)))
+            current = [line]
+            # `diff --git a/x b/x` -- the b-side, unquoted form. Quoted paths (spaces,
+            # unicode) keep their quotes; git apply accepts the piece either way and
+            # the path is only used for reporting.
+            parts = line.split(" b/", 1)
+            path = parts[1].strip().strip('"') if len(parts) == 2 else line.strip()
+        elif current:
+            current.append(line)
+    if current and path:
+        pieces.append((path, "".join(current)))
+    return pieces
 
 
 async def diff(worktree: Worktree) -> str:

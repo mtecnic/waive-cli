@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
@@ -52,7 +53,7 @@ class TodoInput(BaseModel):
     in_progress: int | None = Field(
         default=None, ge=1, description="1-based index of the task currently being worked on"
     )
-    completed: list[int] | None = Field(
+    completed: list[Annotated[int, Field(ge=1)]] | None = Field(
         default=None,
         description=(
             "1-based indices of finished tasks. With action='complete' these are the "
@@ -81,6 +82,17 @@ class TodoTool(ToolBase[TodoInput]):
         if todos is None:
             raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no task list in this context")
 
+        result = await self._run(args, todos)
+        # Write-through on every mutation, so a resumed session gets its list back.
+        # `show` mutates nothing and skips the write; a missing store (subagents get
+        # none) degrades to today's in-memory behaviour rather than failing the tool.
+        if args.action != "show" and context.session_store is not None:
+            await context.session_store.save_todos(
+                context.session_id, [(text, str(state)) for text, state in todos.items]
+            )
+        return result
+
+    async def _run(self, args: TodoInput, todos: TodoList) -> ToolResult:
         if args.action == "clear" or (args.action == "set" and args.tasks == []):
             # There was no way out of a finished list: 'set' rejected both an empty
             # list and null, so the last five completed items stayed pinned on screen

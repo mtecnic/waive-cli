@@ -83,7 +83,10 @@ class TestSlashCommands:
             await dispatch(app, "plan", "")
             assert runtime.plan_mode
             names = {t.name for t in runtime.registry.available(app.current_context())}
-            assert "write_file" not in names, "plan mode must withhold editing tools"
+            assert "browser" not in names, "plan mode must withhold unguarded mutators"
+            # write_file survives for note files only; the per-call refusal is proven in
+            # tests/test_plan_notes.py. /plan must also set the plan preset, not just the flag.
+            assert runtime.permission.mode == "plan"
 
             await dispatch(app, "plan", "off")
             assert not runtime.plan_mode

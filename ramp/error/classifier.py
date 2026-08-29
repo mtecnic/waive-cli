@@ -73,7 +73,7 @@ def classify_exception(exc: BaseException, provider: str | None = None) -> LLMEr
             LLMErrorKind.MALFORMED_RESPONSE, f"unparseable response: {exc}", provider, source=exc
         )
     return LLMError(
-        LLMErrorKind.PROVIDER_ERROR, f"{exc.__class__.__name__}: {exc}", provider, source=exc
+        LLMErrorKind.PROVIDER_ERROR, (str(exc) and f"{exc.__class__.__name__}: {exc}") or exc.__class__.__name__, provider, source=exc
     )
 
 
@@ -103,9 +103,10 @@ def classify_tool_exception(exc: BaseException) -> ToolError:
         return ToolError(ToolErrorKind.TIMEOUT, str(exc) or "operation timed out", source=exc)
     if isinstance(exc, NotImplementedError):
         return ToolError(ToolErrorKind.NOT_IMPLEMENTED, str(exc) or "not implemented", source=exc)
-    return ToolError(
-        ToolErrorKind.EXECUTION_ERROR, f"{exc.__class__.__name__}: {exc}", source=exc
-    )
+    # `str(exc) or name`: an exception with an empty message ("ProcessLookupError: ")
+    # told the model nothing -- the siblings above already carry this fallback.
+    detail = f"{exc.__class__.__name__}: {exc}" if str(exc) else exc.__class__.__name__
+    return ToolError(ToolErrorKind.EXECUTION_ERROR, detail, source=exc)
 
 
 def _extract_message(body: str) -> str:

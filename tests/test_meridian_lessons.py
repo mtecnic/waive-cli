@@ -12,7 +12,7 @@ import pytest
 
 from ramp.file.output_store import OutputStore, prune_directory
 from ramp.session.images import MAX_ATTACHED, attach, marker_for
-from ramp.terminal.foreground import backgrounds_a_job, run_command
+from ramp.terminal.foreground import run_command
 from ramp.tool.builtin.todo import TodoList, TodoState, TodoTool
 from ramp.util.fs import PathEscapeError, resolve_in_workspace
 from tests.scripted import until
@@ -212,20 +212,30 @@ class TestTheTerminal:
         assert result.timed_out
         assert "server ready on 5173" in result.render()
 
-    @pytest.mark.parametrize(
-        "command,refused",
-        [
-            ("nohup npx vite > /tmp/v.log 2>&1 & sleep 3; tail -5 /tmp/v.log", True),
-            ("sleep 1 &", True),
-            ("ls && echo hi", False),
-            ("echo a 2>&1", False),
-            ("cmd >&2", False),
-            ("echo 'a & b'", False),
-            ("(while true; do echo x; sleep 0.1; done) & wait", False),
-        ],
-    )
-    def test_backgrounding_is_recognised(self, command: str, refused: bool) -> None:
-        assert backgrounds_a_job(command) is refused
+    async def test_an_ampersand_command_just_works_now(self, tmp_path: Path) -> None:
+        """The `&` refusal is gone, on the strength of two kinds of evidence: the hang
+        it guarded against was fixed at the root (`_read_until_exit` returns the moment
+        the shell exits), and a live session then paid two failed round trips to the
+        refusal for commands that would simply have worked. The original Meridian
+        repro now completes in the time its real work takes."""
+        log = tmp_path / "v.log"
+        result = await run_command(
+            f"nohup bash -c 'echo ready; sleep 30' > {log} 2>&1 & echo $!; sleep 0.2; cat {log}",
+            tmp_path,
+            timeout=30,
+        )
+        try:
+            assert not result.timed_out
+            assert result.exit_code == 0
+            assert "ready" in result.stdout
+            assert result.duration_ms < 10_000
+        finally:
+            import contextlib as _ctx
+            import os as _os
+            import signal as _signal
+
+            with _ctx.suppress(ProcessLookupError, ValueError):
+                _os.kill(int(result.stdout.split()[0]), _signal.SIGKILL)
 
 
 class TestTickingItemsOff:

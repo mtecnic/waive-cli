@@ -94,8 +94,17 @@ def install_crash_logging() -> None:
 
     Each still does what it did before as well, so a traceback the user could already
     see is not swallowed by being logged.
+
+    And a fourth door for the failure that raises nothing: `kill -USR1 <pid>` dumps
+    every thread's stack to the crash log. A ramp that looks hung -- terminal restored
+    but the shell never handed back, a TUI that stopped painting -- currently cannot be
+    diagnosed at all on a box without sudo: `py-spy` needs ptrace, and by the time
+    anyone asks what it was doing, killing it has destroyed the answer. One signal,
+    one stack per thread, no restart needed.
     """
     log = logging.getLogger("ramp.crash")
+
+    _install_stack_dump(log)
 
     previous_hook = sys.excepthook
 
@@ -151,3 +160,31 @@ def _install_loop_handler(handler: Any) -> None:
         return loop
 
     policy.new_event_loop = new_event_loop  # type: ignore[method-assign]
+
+
+def _install_stack_dump(log: logging.Logger) -> None:
+    """`kill -USR1` logs every thread's current stack. Best-effort by design.
+
+    Not `faulthandler.register` -- that writes to a raw fd, and the crash log is the
+    one place a hung ramp is guaranteed to be watchable from another terminal. Failure
+    to install (no signals on this platform, non-main thread) is logged and ignored:
+    a diagnostic must never take the program down with it.
+    """
+    import signal
+    import traceback
+
+    def dump(_signum: int, _frame: object) -> None:
+        lines = ["stack dump (SIGUSR1):"]
+        for thread_id, frame in sys._current_frames().items():
+            name = next(
+                (t.name for t in threading.enumerate() if t.ident == thread_id),
+                str(thread_id),
+            )
+            lines.append(f"--- thread {name} ---")
+            lines.extend(line.rstrip() for line in traceback.format_stack(frame))
+        log.critical("%s", "\n".join(lines))
+
+    try:
+        signal.signal(signal.SIGUSR1, dump)
+    except (ValueError, OSError, AttributeError) as exc:
+        log.debug("stack-dump signal not installed: %s", exc)

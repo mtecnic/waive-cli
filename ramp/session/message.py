@@ -29,11 +29,30 @@ class ToolCallRecord:
     name: str
     arguments: str
 
-    def to_openai(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
+        """The lossless form -- storage and archive. Raw string preserved verbatim."""
         return {
             "id": self.id,
             "type": "function",
             "function": {"name": self.name, "arguments": self.arguments},
+        }
+
+    def to_openai(self) -> dict[str, Any]:
+        # The WIRE form must be valid JSON even when the stored form is not. A
+        # 10-character malformed call ('{"limit": ') was once persisted verbatim and
+        # replayed to every endpoint on every later request -- HTTP 400 from all five
+        # boxes, forever; the session was unrecoverable. Storage stays lossless (the
+        # archive round-trip keeps the raw string, and the error tool-result already
+        # showed it to the model per invariant 1); only the wire is repaired.
+        arguments = self.arguments
+        try:
+            json.loads(arguments or "{}")
+        except (TypeError, ValueError):
+            arguments = "{}"
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": arguments},
         }
 
     @classmethod
@@ -131,7 +150,7 @@ class Message:
             {
                 "session_id": self.session_id,
                 "reasoning": self.reasoning,
-                "tool_calls": [c.to_openai() for c in self.tool_calls],
+                "tool_calls": [c.to_dict() for c in self.tool_calls],
                 "tool_call_id": self.tool_call_id,
                 "is_error": self.is_error,
                 "model": self.model,
@@ -164,9 +183,11 @@ class Message:
         )
 
     def encode_tool_calls(self) -> str | None:
+        """Storage form -- lossless, so a malformed raw string survives the round
+        trip (the wire repair happens only in `to_openai`)."""
         if not self.tool_calls:
             return None
-        return json.dumps([c.to_openai() for c in self.tool_calls])
+        return json.dumps([c.to_dict() for c in self.tool_calls])
 
     @staticmethod
     def decode_tool_calls(raw: str | None) -> list[ToolCallRecord]:

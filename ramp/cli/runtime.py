@@ -17,6 +17,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ramp.agent import worktree
 from ramp.agent.checkpoint import GitCheckpointer
@@ -45,6 +46,7 @@ from ramp.file.ignore import IgnoreRules
 from ramp.file.output_store import OutputStore, prune_directory
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission.manager import ConfirmHandler, PermissionManager
+from ramp.permission.notes import note_patterns
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
@@ -53,7 +55,7 @@ from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnCom
 from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
 from ramp.tool.base import ToolContext
-from ramp.tool.builtin.todo import TodoList
+from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
@@ -157,6 +159,15 @@ class Runtime:
     ignore: IgnoreRules
     output_store: OutputStore
     plan_mode: bool = False
+    #: The permission preset to land on when a plan is approved (or plan mode is
+    #: simply left) -- recorded on entry so a MANUAL user who plans does not exit
+    #: into NORMAL's auto-apply edits. A preset string, not a tui Mode: the core
+    #: must not deepen the cli<->tui dependency.
+    pre_plan_preset: str | None = None
+    _plan_handler: Any = None
+    _closed: bool = False
+    #: The background MCP connect started by `create`; settled or cancelled in aclose.
+    _mcp_task: Any = None
     # Nobody is watching this run: cron, evals, or a piped `ramp run`. Until now this
     # was passed to PermissionManager and dropped, so the only thing it changed was
     # how an unhandled "ask" was refused. It also decides what the prompt says to do
@@ -239,11 +250,24 @@ class Runtime:
         prune_directory(paths.cache_dir / "screenshots", "*.png")
 
         mcp = MCPManager(registry)
-        connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
-        if connected:
-            log.info("MCP servers: %s", ", ".join(f"{k}({v})" for k, v in connected.items()))
 
-        return cls(
+        # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
+        # optional extension, not a startup dependency", and awaiting it here made it
+        # one anyway: a dead server held the whole TUI black for its full initialize
+        # timeout on every launch (measured: 30.2 of a 30.4-second startup). Tool
+        # schemas are re-read every iteration, so late-connecting servers simply
+        # appear when ready.
+        async def connect_mcp() -> None:
+            connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
+            if connected:
+                log.info(
+                    "MCP servers: %s",
+                    ", ".join(f"{k}({v})" for k, v in connected.items()),
+                )
+
+        mcp_task = asyncio.create_task(connect_mcp(), name="mcp-connect")
+
+        runtime = cls(
             config=config,
             paths=paths,
             store=store,
@@ -259,6 +283,8 @@ class Runtime:
             output_store=output_store,
             non_interactive=non_interactive,
         )
+        runtime._mcp_task = mcp_task
+        return runtime
 
     def _role_model(self, role: str) -> str | None:
         """The primary ref for ``role``.
@@ -327,6 +353,9 @@ class Runtime:
         return self._browser
 
     async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         # Before the store closes. This is the whole story for a headless `ramp run`,
         # whose process lifetime is one turn -- and it runs on ctrl-c too, because
         # cli/main._graceful cancels rather than raising.
@@ -348,6 +377,10 @@ class Runtime:
         # rather than raises precisely so this code gets to run -- it has to finish.
         if self._browser is not None:
             await _shutting_down("browser", self._browser.shutdown(), 15.0)
+        if self._mcp_task is not None and not self._mcp_task.done():
+            # A connect still in flight at shutdown is a connect nobody needs.
+            self._mcp_task.cancel()
+            await asyncio.gather(self._mcp_task, return_exceptions=True)
         await _shutting_down("MCP servers", self.mcp.disconnect_all(), 20.0)
         for terminal in self._terminals.values():
             await _shutting_down("terminal", terminal.shutdown(), 10.0)
@@ -355,6 +388,34 @@ class Runtime:
         await _shutting_down("session store", self.store.close(), 10.0)
 
     # --- wiring the interactive surfaces --------------------------------------------
+
+    def set_plan_handler(self, handler: Any) -> None:
+        """Install the plan-approval callback (`agent.plan.PlanHandler`).
+
+        Same contract as the permission handler: wired at the composition root, and
+        without one the `exit_plan` tool is simply never offered -- the registry's
+        `plan_only` gate checks for it, so an unwired handler cannot silently deny.
+        """
+        self._plan_handler = handler
+
+    def resume_preset(self) -> str:
+        """Where leaving plan mode lands: the remembered preset, else the config's."""
+        if self.pre_plan_preset:
+            return self.pre_plan_preset
+        configured = self.config.permission.mode
+        return configured if configured != "plan" else "dev"
+
+    def enter_plan(self, landing: str | None, loop: AgentLoop | None = None) -> None:
+        """Enter plan mode, remembering where approval should land.
+
+        The one entry path for CLI and TUI alike -- `ramp tui --plan` used to set the
+        flag without the preset, running plan mode over `dev` (delete: ask instead of
+        deny). Going through here makes the flag and the preset one decision.
+        """
+        current = self.permission.mode
+        self.pre_plan_preset = landing or (current if current != "plan" else None) or "dev"
+        self.permission.mode = "plan"
+        self.set_plan_mode(True, loop)
 
     def set_confirm_handler(self, handler: ConfirmHandler) -> None:
         """Install the permission prompt.
@@ -441,10 +502,11 @@ class Runtime:
                 # while the subagent's edits sat in the user's working tree. The model
                 # was told nothing had happened.
                 patch = await worktree.diff(tree)
-                changed = await worktree.apply_to(tree, self.workdir, patch)
+                applied, skipped = await worktree.apply_to(tree, self.workdir, patch)
                 return SubagentOutcome(
                     summary=outcome.summary,
-                    files_changed=changed,
+                    files_changed=applied,
+                    skipped=skipped,
                     diff=patch,
                     workdir=str(tree.path),
                 )
@@ -466,7 +528,8 @@ class Runtime:
 
         workdir = tree.path if tree is not None else self.workdir
         context = self.tool_context(
-            session.id, read_only=tree is None, delegate=False, workdir=workdir
+            session.id, read_only=tree is None, delegate=False, workdir=workdir,
+            plan_handler=None,
         )
         loop = AgentLoop(
             store=self.store,
@@ -483,8 +546,11 @@ class Runtime:
             # parent takes a checkpoint before the `delegate` call itself, which undoes
             # the whole delegation, and that is the granularity a user wants anyway.
             checkpointer=None,
-            # Long enough to run tests, so it needs compaction like anything else.
-            compaction=self._build_compaction() if tree is not None else None,
+            # EVERY subagent gets compaction. The old condition gave it only to
+            # writers ("long enough to run tests") -- but read-only explorers fill a
+            # window fastest of anyone, and one was measured at 123% of its window,
+            # re-trimming the same messages every single iteration with no relief.
+            compaction=self._build_compaction(),
             # Bounded harder than the parent, but not so hard that exploring a
             # large codebase always ends on the cap.
             max_iterations=min(
@@ -509,21 +575,30 @@ class Runtime:
         actor.start()
 
         async def drain() -> None:
+            # Consumed to the generator's natural end (actor.stop() closes it), not
+            # returned-from at the first terminal event: an abandoned consumer left
+            # the bounded queue unread during teardown, and actor.stop() then paid
+            # its full 10s timeout while the inbox row stayed pending.
             async for event in actor.events():
                 self._forward(label, event)
                 if isinstance(event, TurnComplete):
                     collected.append(event.text)
-                    return
-                if isinstance(event, (TurnCancelled, ErrorEvent)):
-                    return
+                    done.set()
+                elif isinstance(event, (TurnCancelled, ErrorEvent)):
+                    done.set()
 
+        done = asyncio.Event()
         drainer = asyncio.create_task(drain())
         try:
             await actor.prompt(task.to_prompt())
-            await drainer
+            await done.wait()
         finally:
-            drainer.cancel()
+            # stop() closes the event stream; the drainer then ends at the sentinel,
+            # having consumed everything -- so the queue can never back up against a
+            # departed consumer while the actor is still trying to finish.
             await actor.stop()
+            drainer.cancel()
+            await asyncio.gather(drainer, return_exceptions=True)
             # Its terminal goes with it. `tool_context` creates one per session id and
             # `_terminals` was never pruned, so every delegation left a `TerminalSession`
             # -- and its background processes -- alive until the whole runtime closed.
@@ -574,6 +649,7 @@ class Runtime:
         read_only: bool | None = None,
         delegate: bool = True,
         workdir: Path | None = None,
+        plan_handler: Any | str = "inherit",
     ) -> ToolContext:
         """Assemble one tool context.
 
@@ -581,7 +657,9 @@ class Runtime:
         it and ``terminal`` spawns with ``cwd=context.workdir``, so pointing it at a
         subagent's worktree confines that subagent without a single tool changing.
         """
+        handler = self._plan_handler if plan_handler == "inherit" else plan_handler
         return ToolContext(
+            plan_handler=handler,
             config=self.config,
             session_id=session_id,
             workdir=workdir or self.workdir,
@@ -624,6 +702,7 @@ class Runtime:
                 memory=self.memory,
                 skills=self.skills,
                 plan_mode=self.plan_mode,
+                plan_notes=note_patterns(self.config),
                 non_interactive=self.non_interactive,
                 model_ref=model_ref or self._role_model("main"),
             ),
@@ -680,7 +759,8 @@ class Runtime:
                 return completion.text
 
             return await suggest_next(
-                complete, task=task, answer=answer, files_changed=files_changed
+                complete, task=task, answer=answer, files_changed=files_changed,
+                plan_mode=self.plan_mode,
             )
 
         return run
@@ -754,6 +834,19 @@ class Runtime:
             )
 
         loop = self.build_loop(session.id, model_ref)
+        # A resumed session gets its task list back. Loaded onto the loop's live
+        # ToolContext -- the one the agent actually mutates -- not a fresh one.
+        stored_todos = await self.store.load_todos(session.id)
+        if stored_todos:
+            loop.tool_context.todos.items = [
+                (text, TodoState(state)) for text, state in stored_todos
+            ]
+        # And the plan those todos came from, so a resumed mid-execution session keeps
+        # both halves of plan memory: the note re-injects until the list completes.
+        if (restored := await self.store.active_plan(session.id)) is not None:
+            plan_id, title, body = restored
+            loop.active_plan = f"# {title}\n\n{body}"
+            loop.active_plan_id = plan_id
 
         interrupted = await loop.recover(session.id)
         if interrupted:

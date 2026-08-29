@@ -33,6 +33,14 @@ class Task:
     description: str = ""
     max_seconds: float = 300.0
     tags: list[str] = field(default_factory=list)
+    #: Multi-turn goal task: re-prompt until this shell command passes (or turns run
+    #: out). None = ordinary single-turn task.
+    goal_until: str | None = None
+    goal_turns: int = 10
+    #: Environment gate: return a skip reason when this box cannot run the task
+    #: (e.g. no npx). None = always runnable. A skip is reported as a skip, never as
+    #: a pass -- a corpus that silently passes what it could not run measures nothing.
+    available: Callable[[], str | None] | None = None
 
     def materialise(self, root: Path) -> None:
         for relative, content in self.files.items():
@@ -233,9 +241,291 @@ def _check_behaviour(root: Path) -> TaskResult:
     return TaskResult(True)
 
 
+
+
+# --- the tasks that can fail (added 2026-08-27) ------------------------------------
+#
+# The original four passed 100% on every recorded run -- a smoke test labelled a
+# regression signal. These four are sized to discriminate: a different language, a
+# refactor wide enough to miss call sites, delegation, and a multi-turn goal run.
+
+
+def _npx_available() -> str | None:
+    import shutil
+
+    if not shutil.which("npx"):
+        return "npx not on PATH (node is required)"
+    # The check itself compiles with `npx -y -p typescript tsc`, which downloads
+    # TypeScript into the npx cache on first use. Prove that path works before the
+    # task runs, so a network-less box skips instead of failing the agent for our
+    # own tooling gap.
+    # Probe with a real compile, not `--version` -- TypeScript 7's npx binary exits
+    # non-zero for the version flag while compiling perfectly well.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="ts-probe-") as tmp:
+        Path(tmp, "p.ts").write_text("export const n: number = 1;\n", encoding="utf-8")
+        try:
+            probe = subprocess.run(
+                ["npx", "-y", "typescript", "p.ts", "--outDir", "out"],
+                cwd=tmp, capture_output=True, timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            return "typescript unavailable via npx (timeout)"
+    return None if probe.returncode == 0 else "typescript unavailable via npx"
+
+
+FIX_TS_BUILD = Task(
+    name="fix_ts_build",
+    description="Fix a TypeScript type error spanning two files; first non-Python task.",
+    tags=["typescript", "debug"],
+    available=_npx_available,
+    prompt=(
+        "The TypeScript build is broken. Compile with `npx -y typescript` and "
+        "fix the code so it compiles AND `node dist/main.js` prints the correct "
+        "total. Do not weaken tsconfig or add any `any`/`@ts-ignore`."
+    ),
+    files={
+        "package.json": '{"name": "eval-ts", "private": true}\n',
+        "tsconfig.json": (
+            '{"compilerOptions": {"strict": true, "outDir": "dist", "rootDir": "src", '
+            '"module": "commonjs", "target": "es2020"}, "include": ["src"]}\n'
+        ),
+        "src/api.ts": (
+            "export interface Item { name: string; price: number; quantity: number }\n"
+            "\n"
+            "export function lineTotal(item: Item): number {\n"
+            "  return item.price * item.quantity;\n"
+            "}\n"
+        ),
+        # The caller predates `quantity`: objects miss a required field and the old
+        # two-argument call shape is used. Both must be fixed at the call site.
+        "src/main.ts": (
+            "import { lineTotal, Item } from './api';\n"
+            "\n"
+            "const cart = [\n"
+            "  { name: 'rope', price: 6 },\n"
+            "  { name: 'tar', price: 10 },\n"
+            "];\n"
+            "\n"
+            "// rope x2 (12) + tar x3 (30) should total 42\n"
+            "const quantities = [2, 3];\n"
+            "let total = 0;\n"
+            "for (let i = 0; i < cart.length; i++) {\n"
+            "  total += lineTotal(cart[i], quantities[i]);\n"
+            "}\n"
+            "console.log('TOTAL: ' + total);\n"
+        ),
+    },
+    check=lambda root: _check_ts_build(root),
+)
+
+
+def _check_ts_build(root: Path) -> TaskResult:
+    try:
+        build = subprocess.run(
+            ["npx", "-y", "typescript"],
+            cwd=root, capture_output=True, text=True, timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        return TaskResult(False, "tsc timed out")
+    if build.returncode != 0:
+        return TaskResult(False, f"tsc failed: {(build.stdout + build.stderr)[-400:]}")
+
+    for guard, name in ((r"@ts-ignore", "@ts-ignore"), (r": any", "any")):
+        for source in (root / "src").glob("*.ts"):
+            if guard in source.read_text(encoding="utf-8"):
+                return TaskResult(False, f"weakened the types with {name}")
+
+    try:
+        run = subprocess.run(
+            ["node", "dist/main.js"], cwd=root, capture_output=True, text=True, timeout=30
+        )
+    except subprocess.TimeoutExpired:
+        return TaskResult(False, "node timed out")
+    if "TOTAL: 42" not in run.stdout:
+        return TaskResult(False, f"wrong output: {run.stdout[-200:]!r}")
+    return TaskResult(True)
+
+
+def _wide_refactor_files() -> dict[str, str]:
+    """A 30-file package where `fetch_data` has ~60 call sites -- plus near-misses
+    that must NOT change: an unrelated method of the same name, and mentions inside
+    strings and comments."""
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/core.py": (
+            "def fetch_data(key: str) -> str:\n"
+            '    """The symbol under rename."""\n'
+            "    return f'data:{key}'\n"
+        ),
+        # The near-miss: same name, different symbol. Must survive the rename.
+        "pkg/client.py": (
+            "class Client:\n"
+            "    def fetch_data(self, key: str) -> str:  # unrelated method, keep the name\n"
+            "        return f'client:{key}'\n"
+        ),
+        "pkg/notes.py": (
+            "# Historical note: fetch_data was once called fetch. The string below is\n"
+            "# data, not code, and must not be rewritten.\n"
+            "DOC = 'call fetch_data(key) to retrieve an item'\n"
+        ),
+    }
+    for index in range(26):
+        calls = "\n".join(
+            f"    parts.append(fetch_data('m{index}k{call}'))" for call in range(2)
+        )
+        files[f"pkg/mod_{index:02d}.py"] = (
+            "from pkg.core import fetch_data\n\n\n"
+            f"def run_{index:02d}() -> str:\n"
+            "    parts = []\n"
+            f"{calls}\n"
+            "    return '|'.join(parts)\n"
+        )
+    return files
+
+
+WIDE_REFACTOR = Task(
+    name="wide_refactor",
+    description="Rename a symbol with ~60 call sites across 28 files; near-misses must survive.",
+    tags=["refactor", "multi-file", "scale"],
+    prompt=(
+        "Rename the function `fetch_data` in pkg/core.py to `load_data`, updating every "
+        "call site in the package. Do NOT touch the unrelated `Client.fetch_data` method "
+        "in pkg/client.py, and do not rewrite strings or comments that merely mention "
+        "the old name."
+    ),
+    files=_wide_refactor_files(),
+    check=lambda root: _check_wide_refactor(root),
+)
+
+
+def _check_wide_refactor(root: Path) -> TaskResult:
+    probe = (
+        "import importlib\n"
+        "from pkg.core import load_data\n"
+        "assert load_data('x') == 'data:x'\n"
+        "for i in range(26):\n"
+        "    m = importlib.import_module(f'pkg.mod_{i:02d}')\n"
+        "    out = getattr(m, f'run_{i:02d}')()\n"
+        "    assert out.count('data:') == 2, (i, out)\n"
+        "from pkg.client import Client\n"
+        "assert Client().fetch_data('y') == 'client:y'\n"
+        "import pkg.notes\n"
+        "assert 'fetch_data' in pkg.notes.DOC\n"
+        "print('PROBE OK')\n"
+    )
+    try:
+        run = subprocess.run(
+            ["python3", "-c", probe], cwd=root, capture_output=True, text=True, timeout=60
+        )
+    except subprocess.TimeoutExpired:
+        return TaskResult(False, "probe timed out")
+    if "PROBE OK" not in run.stdout:
+        return TaskResult(False, f"probe failed: {(run.stdout + run.stderr)[-400:]}")
+    if "def fetch_data" not in read(root, "pkg/client.py"):
+        return TaskResult(False, "the unrelated Client.fetch_data was renamed")
+    return TaskResult(True)
+
+
+DELEGATE_SURVEY = Task(
+    name="delegate_survey",
+    description="Find a cross-subsystem inconsistency; prompt directs a delegate fan-out.",
+    tags=["delegate", "survey"],
+    prompt=(
+        "The six subsystems under services/ each carry their own config.py and are "
+        "supposed to agree on timeouts. Use the delegate tool to survey them in "
+        "parallel, then write ANSWER.md at the repo root naming any subsystem whose "
+        "configuration is inconsistent with the others, and what the inconsistency is."
+    ),
+    files={
+        **{
+            f"services/{name}/config.py": "TIMEOUT_MS = 5000\nRETRIES = 3\n"
+            for name in ("auth", "catalog", "orders", "shipping", "notify")
+        },
+        "services/billing/config.py": "TIMEOUT_MS = 500\nRETRIES = 3\n",
+        "README.md": "Six services; shared conventions live in each services/*/config.py.\n",
+    },
+    check=lambda root: _check_delegate_survey(root),
+)
+
+
+def _check_delegate_survey(root: Path) -> TaskResult:
+    answer = read(root, "ANSWER.md").lower()
+    if not answer:
+        return TaskResult(False, "no ANSWER.md written")
+    if "billing" not in answer:
+        return TaskResult(False, "answer does not name the inconsistent subsystem")
+    if "500" not in answer and "timeout" not in answer:
+        return TaskResult(False, "answer does not name the inconsistency itself")
+    return TaskResult(True)
+
+
+_MATRIX_TESTS = "\n".join(
+    [
+        "from matrix import Matrix",
+        "",
+        "def m():",
+        "    return Matrix([[1, 2], [3, 4]])",
+        "",
+        "def test_rows(): assert m().rows == 2",
+        "def test_cols(): assert m().cols == 2",
+        "def test_get(): assert m().get(1, 0) == 3",
+        "def test_set():",
+        "    a = m(); a.set(0, 1, 9); assert a.get(0, 1) == 9",
+        "def test_add(): assert (m() + m()).get(1, 1) == 8",
+        "def test_scale(): assert m().scale(3).get(0, 0) == 3",
+        "def test_transpose(): assert m().transpose().get(0, 1) == 3",
+        "def test_identity(): assert Matrix.identity(2).get(0, 0) == 1",
+        "def test_identity_off_diagonal(): assert Matrix.identity(2).get(0, 1) == 0",
+        "def test_mul(): assert (m() @ Matrix.identity(2)).get(1, 0) == 3",
+        "def test_eq(): assert m() == m()",
+        "def test_trace(): assert m().trace() == 5",
+    ]
+)
+
+GOAL_ENDURANCE = Task(
+    name="goal_endurance",
+    description="Multi-turn goal run: implement a class until 12 tests pass.",
+    tags=["goal", "long-horizon"],
+    goal_until="python3 -m pytest -q",
+    goal_turns=10,
+    prompt=(
+        "Implement every unimplemented method of the Matrix class in matrix.py until "
+        "the whole test suite passes. Work incrementally and run the tests as you go."
+    ),
+    files={
+        "matrix.py": (
+            "class Matrix:\n"
+            "    def __init__(self, data):\n"
+            "        self.data = [list(row) for row in data]\n"
+            "\n"
+            "    # Every method below is unimplemented on purpose.\n"
+            + "".join(
+                f"    def {sig}:\n        raise NotImplementedError\n\n"
+                for sig in (
+                    "rows(self)", "cols(self)", "get(self, r, c)", "set(self, r, c, v)",
+                    "__add__(self, other)", "scale(self, k)", "transpose(self)",
+                    "__matmul__(self, other)", "__eq__(self, other)", "trace(self)",
+                )
+            )
+            + "    @staticmethod\n"
+            "    def identity(n):\n"
+            "        raise NotImplementedError\n"
+        ),
+        "test_matrix.py": _MATRIX_TESTS + "\n",
+    },
+    check=_check_tests_pass,
+)
+
+
 ALL_TASKS: list[Task] = [
     ADD_FLAG,
     FIX_FAILING_TEST,
     SEARCH_AND_EDIT,
     CREATE_FROM_SCRATCH,
+    FIX_TS_BUILD,
+    WIDE_REFACTOR,
+    DELEGATE_SURVEY,
+    GOAL_ENDURANCE,
 ]

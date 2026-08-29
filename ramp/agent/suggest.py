@@ -52,12 +52,22 @@ def _clean(text: str) -> str:
     return line.removesuffix(".").strip()
 
 
+PLAN_SUGGEST_PROMPT = """\
+You are suggesting the single reply a developer is most likely to send about the plan \
+their coding agent just proposed.
+
+Reply with that one sentence and nothing else -- a refinement ("also cover the error \
+path"), a scope cut, or an approval-shaped nudge. No preamble, no quotes, under 90 \
+characters. If nothing sensible follows, reply with exactly: NONE"""
+
+
 async def suggest_next(
     complete: Completer,
     *,
     task: str,
     answer: str,
     files_changed: list[str] | None = None,
+    plan_mode: bool = False,
 ) -> str:
     """One suggested next prompt, or "" if there is nothing worth offering.
 
@@ -82,7 +92,10 @@ async def suggest_next(
         raw = await asyncio.wait_for(
             complete(
                 [
-                    {"role": "system", "content": SUGGEST_PROMPT},
+                    {
+                        "role": "system",
+                        "content": PLAN_SUGGEST_PROMPT if plan_mode else SUGGEST_PROMPT,
+                    },
                     {"role": "user", "content": context},
                 ]
             ),

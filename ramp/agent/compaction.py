@@ -80,6 +80,9 @@ SUMMARY_PROMPT = """\
 Summarise this portion of a coding session so that work can continue without the \
 original messages.
 
+Your reply MUST begin with the marker `**Goal:**` followed by the user's goal. A \
+reply that does not begin with it will be discarded.
+
 Preserve, in this order of priority:
 1. The user's goal and any explicit constraints or preferences they stated.
 2. Files examined or modified, with their paths, and what was changed in each.
@@ -91,8 +94,66 @@ Omit conversational filler entirely. Write compact prose or a terse list. Do not
 invent anything that is not in the transcript. Do not address the user.
 """
 
+UPDATE_PROMPT = """\
+Below is the summary of a coding session so far, followed by newer messages. Produce \
+ONE updated summary that covers both -- fold the new material into the old summary, \
+keeping the same priorities (goal, files touched, decisions, command results, what \
+remains). Drop nothing that is still relevant; drop everything that is superseded.
 
-Summarizer = Callable[[str], Awaitable[str]]
+Your reply MUST begin with the marker `**Goal:**`. A reply that does not begin with \
+it will be discarded.
+"""
+
+#: Restated AFTER the transcript. Five real compactions produced first-person
+#: continuation sentences instead of summaries -- the model read hundreds of messages
+#: and simply carried on. That is a recency failure, so the instruction is repeated at
+#: the position with the most recency.
+TRANSCRIPT_TRAILER = "\n\n[End of transcript. Write the summary now, beginning with **Goal:**]"
+
+SUMMARY_RETRY_NUDGE = (
+    "\n\n[Your previous reply was not a summary. Reply ONLY with the summary, "
+    "beginning with **Goal:**]"
+)
+
+#: The structural marker every acceptable summary starts with (within the window,
+#: so a "Here is the summary:" preamble does not fail an otherwise good reply).
+SUMMARY_MARKER = "**Goal:**"
+SUMMARY_MARKER_WINDOW = 100
+
+#: The plausibility floor: a summary of N messages under 4 chars each is not a
+#: summary. Capped so very long sessions do not demand essays -- the two good
+#: real-world summaries ran 8-10 chars/message; the five bad ones ran 0.2.
+SUMMARY_MIN_CHARS_PER_MESSAGE = 4
+SUMMARY_FLOOR_CAP = 600
+
+
+class SummaryRejected(Exception):
+    """The summariser's reply failed validation twice; the reason is the message."""
+
+
+def validate_summary(summary: str, messages_covered: int) -> str | None:
+    """Why this is not an acceptable summary, or None when it is.
+
+    The acceptance test used to be `if summary.strip()` -- and five real compactions
+    replaced 237-388 messages with a 64-103 character first-person sentence ("Let me
+    verify the final state of the code and run the full gate."), one of them nine
+    minutes before a user wrote that they wanted to quit. The checks here are the
+    smallest pair that rejects all five and passes both genuine summaries with 4x
+    margin: the structural marker the prompt demands, and a length floor scaled to
+    what the summary claims to cover.
+    """
+    text = summary.strip()
+    if SUMMARY_MARKER not in text[:SUMMARY_MARKER_WINDOW]:
+        return f"missing the {SUMMARY_MARKER} marker (got {text[:60]!r})"
+    floor = min(SUMMARY_FLOOR_CAP, SUMMARY_MIN_CHARS_PER_MESSAGE * max(1, messages_covered))
+    if len(text) < floor:
+        return f"{len(text)} chars for {messages_covered} messages (floor {floor})"
+    return None
+
+
+#: (instructions, payload) -> summary text. The instructions vary (full vs update);
+#: the payload always ends with TRANSCRIPT_TRAILER by the time it is sent.
+Summarizer = Callable[[str, str], Awaitable[str]]
 
 
 @dataclass(slots=True)
@@ -130,6 +191,29 @@ class CompactionEngine:
         self._prefix_failed: set[int] = set()
         self._background: asyncio.Task[None] | None = None
 
+    async def _checked_summary(
+        self, instructions: str, payload: str, covered: int
+    ) -> str:
+        """One validated summariser call, with a single nudged retry.
+
+        At temperature 0 an unmodified retry is deterministic, so the retry input
+        must change: the nudge is appended to the payload. Two rejections raise
+        `SummaryRejected` -- the caller decides what that costs (a skipped cache
+        update, or a compaction that reports itself unperformed).
+        """
+        summary = await self.summarizer(instructions, payload + TRANSCRIPT_TRAILER)
+        reason = validate_summary(summary, covered)
+        if reason is None:
+            return summary.strip()
+        log.warning("summary rejected (%s); retrying with nudge", reason)
+        summary = await self.summarizer(
+            instructions, payload + TRANSCRIPT_TRAILER + SUMMARY_RETRY_NUDGE
+        )
+        reason = validate_summary(summary, covered)
+        if reason is None:
+            return summary.strip()
+        raise SummaryRejected(reason)
+
     # --- pass 1: background prefix summarisation -----------------------------------
 
     def schedule_prefix_summary(
@@ -152,10 +236,14 @@ class CompactionEngine:
         ids = {m.id for m in candidates if m.id is not None}
         if ids and ids <= self._prefix_covers:
             return
-        if ids and ids == self._prefix_failed:
-            return
-        # Enough new material to be worth re-reading the whole prefix for.
-        if self._prefix_covers and len(ids - self._prefix_covers) < PREFIX_GROWTH:
+        # A real growth gate, measured against everything already covered OR already
+        # failed. The old guard compared equality against the failed set -- defeated
+        # by the ~2 messages every iteration appends, so a failing summariser was
+        # retried per-iteration, which is the 273-attempt storm the comment above
+        # exists to prevent. Failure now blocks retries until genuinely new material
+        # accumulates, exactly like success does.
+        known = self._prefix_covers | self._prefix_failed
+        if known and len(ids - known) < PREFIX_GROWTH:
             return
 
         self._background = asyncio.create_task(
@@ -163,12 +251,35 @@ class CompactionEngine:
         )
 
     async def _summarise_prefix(self, messages: list[Message]) -> None:
+        """Summarise the prefix -- incrementally when a validated cache exists.
+
+        The whole-prefix version re-read everything every `PREFIX_GROWTH` messages:
+        ten full completions in eleven minutes on a live session, nine of them
+        immediately superseded, cost growing with session length. The rolling update
+        summarises only the delta against the cached summary -- bounded input (one
+        summary + ~12 messages), bounded output, one completion per fire, forever.
+        A rejected or failed update keeps the previous validated cache: the old
+        summary is still good, and the failure gate blocks retries until growth.
+        """
+        ids = {m.id for m in messages if m.id is not None}
         try:
-            summary = await self.summarizer(render_transcript(messages))
+            if self._prefix_summary:
+                delta = [
+                    m for m in messages if m.id is None or m.id not in self._prefix_covers
+                ]
+                summary = await self._checked_summary(
+                    UPDATE_PROMPT,
+                    render_update(self._prefix_summary, delta),
+                    covered=len(ids),
+                )
+            else:
+                summary = await self._checked_summary(
+                    SUMMARY_PROMPT, render_transcript(messages), covered=len(messages)
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._prefix_failed = {m.id for m in messages if m.id is not None}
+            self._prefix_failed = ids
             log.warning(
                 "background prefix summarisation failed over %d messages: %s",
                 len(messages), exc,
@@ -176,10 +287,9 @@ class CompactionEngine:
             return
 
         self._prefix_failed = set()
-        if summary.strip():
-            self._prefix_summary = summary.strip()
-            self._prefix_covers = {m.id for m in messages if m.id is not None}
-            log.info("cached prefix summary covering %d messages", len(self._prefix_covers))
+        self._prefix_summary = summary
+        self._prefix_covers = ids
+        log.info("cached prefix summary covering %d messages", len(self._prefix_covers))
 
     def _prefix_candidates(self, messages: list[Message]) -> list[Message]:
         visible = [m for m in messages if not m.hidden]
@@ -242,27 +352,54 @@ class CompactionEngine:
         if not older:
             return CompactionOutcome(performed=False, reason="nothing outside the kept tail")
 
-        # Reuse the cached prefix summary when pass 1 got there first.
+        # Reuse the cached prefix summary when pass 1 got there first: one UPDATE
+        # call folds the uncovered tail into it (zero calls when there is no tail --
+        # the cache was validated when it was made). The old path merged an
+        # UNVALIDATED cache with a "Continuing:" seam; five real compactions shipped
+        # a first-person sentence through that seam as the entire session history.
         covered = [m for m in older if m.id is not None and m.id in self._prefix_covers]
         uncovered = [m for m in older if m.id is None or m.id not in self._prefix_covers]
 
         try:
             if self._prefix_summary and covered:
-                tail_summary = (
-                    await self.summarizer(render_transcript(uncovered)) if uncovered else ""
-                )
-                summary = merge_summaries(self._prefix_summary, tail_summary)
+                if uncovered:
+                    summary = await self._checked_summary(
+                        UPDATE_PROMPT,
+                        render_update(self._prefix_summary, uncovered),
+                        covered=len(older),
+                    )
+                else:
+                    summary = self._prefix_summary
             else:
-                summary = await self.summarizer(render_transcript(older))
+                summary = await self._checked_summary(
+                    SUMMARY_PROMPT, render_transcript(older), covered=len(older)
+                )
+        except SummaryRejected as first_reason:
+            # The cache (or the wholesale attempt) produced garbage. Drop the cache
+            # and try once from the raw messages; if that is garbage too, report an
+            # honest non-performance -- the loop records it, and trim_to_fit relieves
+            # the pressure losslessly-labelled instead of a poisoned summary.
+            self._prefix_summary = ""
+            self._prefix_covers = set()
+            try:
+                summary = await self._checked_summary(
+                    SUMMARY_PROMPT, render_transcript(older), covered=len(older)
+                )
+            except SummaryRejected as second_reason:
+                log.error("compaction summary rejected twice: %s", second_reason)
+                return CompactionOutcome(
+                    performed=False,
+                    reason=f"summary rejected: {first_reason}; retry: {second_reason}",
+                )
+            except Exception as exc:
+                log.error("compaction summarisation failed: %s", exc)
+                return CompactionOutcome(
+                    performed=False, reason=f"could not summarise the conversation: {exc}"
+                )
         except Exception as exc:
             log.error("compaction summarisation failed: %s", exc)
             return CompactionOutcome(
                 performed=False, reason=f"could not summarise the conversation: {exc}"
-            )
-
-        if not summary.strip():
-            return CompactionOutcome(
-                performed=False, reason="the summariser returned nothing"
             )
 
         # The new summary supersedes the cached prefix.
@@ -276,6 +413,16 @@ class CompactionEngine:
             hidden_ids=[m.id for m in older if m.id is not None],
             summary=summary.strip(),
         )
+
+
+def render_update(summary: str, delta: list[Message]) -> str:
+    """The payload for a rolling summary update: the old summary, then the news."""
+    return (
+        "Summary of the session so far:\n\n"
+        f"{summary}\n\n"
+        "Newer messages to fold in:\n\n"
+        f"{render_transcript(delta)}"
+    )
 
 
 def render_transcript(messages: list[Message]) -> str:
@@ -299,12 +446,6 @@ def render_transcript(messages: list[Message]) -> str:
     return "\n\n".join(lines)
 
 
-def merge_summaries(prefix: str, tail: str) -> str:
-    if not tail.strip():
-        return prefix
-    return f"{prefix}\n\nContinuing:\n{tail}"
-
-
 def summary_message(summary: str) -> Message:
     """The message that replaces the compacted history.
 
@@ -326,13 +467,17 @@ def summary_message(summary: str) -> Message:
 
 
 def build_summarizer(complete: Callable[[list[dict[str, str]]], Awaitable[str]]) -> Summarizer:
-    """Adapt a chat-completion callable into a summariser."""
+    """Adapt a chat-completion callable into a summariser.
 
-    async def summarize(transcript: str) -> str:
+    The engine picks the instructions per call (full summary vs rolling update), so
+    the adapter takes both halves instead of baking one prompt in.
+    """
+
+    async def summarize(instructions: str, payload: str) -> str:
         return await complete(
             [
-                {"role": "system", "content": SUMMARY_PROMPT},
-                {"role": "user", "content": transcript},
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": payload},
             ]
         )
 

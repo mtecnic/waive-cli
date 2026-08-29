@@ -12,6 +12,7 @@ SIGKILL, which ``tests/test_durability.py`` does.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -30,6 +31,9 @@ from ramp.util.log import get_logger
 log = get_logger(__name__)
 
 SCHEMA_VERSION = 1
+
+#: Why a hidden row was hidden without a summary: it was trimmed to fit the window.
+TRIMMED_FLAG = "trimmed"
 
 #: Ceiling on `pending_archive_count`. Past this the exact figure tells a reader nothing
 #: they would act on, and reaching it costs a scan of every message in the profile.
@@ -174,7 +178,7 @@ CREATE TABLE IF NOT EXISTS compaction_runs (
 -- "Model-visible means logged": anything reaching a model request should be
 -- reconstructable afterwards. Three things were not. Whether thinking was disabled is a
 -- per-request decision with a large effect on the reply and was unrecoverable. The tool
--- schemas ride on every request and are 3,415 tokens against this tool set, and the
+-- schemas ride on every request and measure ~3,400 tokens against the tool set, and the
 -- offered set is *not* stable within a session -- `registry.available()` filters on
 -- service-probe TTLs and live permission policy -- so a digest says when it changed.
 --
@@ -197,6 +201,35 @@ CREATE TABLE IF NOT EXISTS request_facts (
 -- there is no ALTER TABLE path anywhere and SCHEMA_VERSION is written but never read,
 -- so a column addition works on a fresh database and silently does nothing on a real
 -- one. See tests/test_archive.py::test_a_new_table_appears_in_an_existing_database.
+-- One session's task list, replaced whole on every change. The in-memory TodoList
+-- stayed authoritative for a turn; this exists because a resumed session used to come
+-- back with an empty list -- for a build spanning days, the task list restarted from
+-- nothing each morning. Replaced-whole, not row-diffed: the list is small (a handful
+-- of lines), ordering is the content, and partial updates would be a sync protocol
+-- for a grocery list.
+CREATE TABLE IF NOT EXISTS todos (
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    position        INTEGER NOT NULL,
+    text            TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('pending','in_progress','completed')),
+    PRIMARY KEY (session_id, position)
+);
+
+-- The plan → action handoff's durable record. One row per exit_plan proposal;
+-- `approved` rows carry the preset execution landed on, and the newest approved row
+-- is restored onto the live loop at session start so the per-turn plan note survives
+-- a resume. Status `done` when the seeded task list completed or /plan done cleared it.
+CREATE TABLE IF NOT EXISTS plans (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK (status IN ('proposed','approved','done')),
+    landed_preset TEXT,
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS archive_state (
     session_id      TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     last_message_id INTEGER NOT NULL DEFAULT 0,
@@ -314,6 +347,7 @@ class SessionStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._db: aiosqlite.Connection | None = None
+        self._was_closed = False
 
     async def open(self) -> SessionStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -324,6 +358,10 @@ class SessionStore:
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.execute("PRAGMA synchronous=NORMAL")
         await self._db.execute("PRAGMA foreign_keys=ON")
+        # WAL allows concurrent readers, not writers. Without a busy_timeout the
+        # archive loop's write races a live turn's and gets SQLITE_BUSY instantly
+        # ("database is locked", observed live); with one, it waits its turn.
+        await self._db.execute("PRAGMA busy_timeout=5000")
         await self._db.executescript(SCHEMA)
         await self._db.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
@@ -336,6 +374,7 @@ class SessionStore:
         if self._db is not None:
             await self._db.close()
             self._db = None
+            self._was_closed = True
 
     async def __aenter__(self) -> SessionStore:
         return await self.open()
@@ -346,6 +385,11 @@ class SessionStore:
     @property
     def db(self) -> aiosqlite.Connection:
         if self._db is None:
+            # Two very different bugs share this symptom; the message must not lie
+            # about which. A double `aclose()` reported "was never awaited" for a
+            # store that had simply been closed -- twice, the day it was diagnosed.
+            if self._was_closed:
+                raise RuntimeError("SessionStore is closed")
             raise RuntimeError("SessionStore.open() was never awaited")
         return self._db
 
@@ -615,6 +659,84 @@ class SessionStore:
         )
         await self.db.commit()
 
+    async def save_todos(self, session_id: str, items: list[tuple[str, str]]) -> None:
+        """Replace the session's task list. Called on every todo mutation.
+
+        Best-effort by design: a context whose session has no row (ad-hoc tool runs,
+        some tests) hits the FOREIGN KEY and there is simply nothing to persist
+        against -- the in-memory list keeps working exactly as it did before
+        persistence existed. Failing the *tool* over bookkeeping would invert the
+        priorities.
+        """
+        try:
+            await self.db.execute("DELETE FROM todos WHERE session_id = ?", (session_id,))
+            await self.db.executemany(
+                "INSERT INTO todos (session_id, position, text, state) VALUES (?, ?, ?, ?)",
+                [(session_id, i, text, state) for i, (text, state) in enumerate(items)],
+            )
+            await self.db.commit()
+        except sqlite3.IntegrityError:
+            log.debug("todos not persisted: no session row for %s", session_id)
+
+    async def load_todos(self, session_id: str) -> list[tuple[str, str]]:
+        """The session's task list, in order. Empty for a fresh session."""
+        cursor = await self.db.execute(
+            "SELECT text, state FROM todos WHERE session_id = ? ORDER BY position",
+            (session_id,),
+        )
+        rows = await cursor.fetchall()
+        return [(row[0], row[1]) for row in rows]
+
+    async def add_plan(
+        self,
+        session_id: str,
+        *,
+        title: str,
+        body: str,
+        status: str = "proposed",
+        landed_preset: str | None = None,
+    ) -> int:
+        """Record a plan proposal or approval. Returns the row id.
+
+        Best-effort like `save_todos`: a session with no row (ad-hoc contexts, some
+        tests) has nothing to record against, and the handoff must not fail over
+        bookkeeping.
+        """
+        now = datetime.now(UTC).isoformat()
+        try:
+            cursor = await self.db.execute(
+                "INSERT INTO plans (session_id, title, body, status, landed_preset, "
+                "created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    session_id, title, body, status, landed_preset, now,
+                    now if status != "proposed" else None,
+                ),
+            )
+            await self.db.commit()
+            return int(cursor.lastrowid or 0)
+        except sqlite3.IntegrityError:
+            log.debug("plan not recorded: no session row for %s", session_id)
+            return 0
+
+    async def set_plan_status(self, plan_id: int, status: str) -> None:
+        if not plan_id:
+            return
+        await self.db.execute(
+            "UPDATE plans SET status = ?, decided_at = ? WHERE id = ?",
+            (status, datetime.now(UTC).isoformat(), plan_id),
+        )
+        await self.db.commit()
+
+    async def active_plan(self, session_id: str) -> tuple[int, str, str] | None:
+        """The newest approved plan as ``(id, title, body)``, or None."""
+        cursor = await self.db.execute(
+            "SELECT id, title, body FROM plans WHERE session_id = ? AND "
+            "status = 'approved' ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        )
+        row = await cursor.fetchone()
+        return (row[0], row[1], row[2]) if row else None
+
     async def begin_compaction(self, session_id: str, trigger: str) -> int:
         """Open a compaction record and return its id. Committed before the work starts."""
         cursor = await self.db.execute(
@@ -657,6 +779,17 @@ class SessionStore:
             (session_id,),
         )
         return [int(row[0]) for row in await cursor.fetchall()]
+
+    async def flag_messages(self, message_ids: list[int], flag: str) -> None:
+        """Record why rows were hidden (e.g. TRIMMED_FLAG) -- new rows in the
+        existing message_flags table, zero schema change."""
+        if not message_ids:
+            return
+        await self.db.executemany(
+            "INSERT OR IGNORE INTO message_flags (message_id, flag) VALUES (?, ?)",
+            [(mid, flag) for mid in message_ids],
+        )
+        await self.db.commit()
 
     async def hide_messages(self, message_ids: list[int]) -> None:
         """Mark messages invisible to the model, keeping them in the transcript.

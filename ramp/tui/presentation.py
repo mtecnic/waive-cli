@@ -261,6 +261,18 @@ def _browser(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> 
     return " · ".join(part for part in (where, did) if part)
 
 
+def _exit_plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    """`{title} · approved` -- the headline is the decision, not the mechanics."""
+    del workdir
+    title = str(meta.get("title") or "").strip()
+    tail = {
+        "approved": " · approved",
+        "tweak": " · awaiting feedback",
+        "recorded": " · recorded",
+    }.get(str(meta.get("plan_decision", "")), "")
+    return f"{title}{tail}" if title else ""
+
+
 def _plan(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     done, total = meta.get("done"), meta.get("total")
     if total:
@@ -328,6 +340,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "process": Presentation(Kind.RUN, _bare),
     "diagnostics": Presentation(Kind.CHECK, _check),
     "todo": Presentation(Kind.PLAN, _plan),
+    "exit_plan": Presentation(Kind.PLAN, _exit_plan),
     "memory": Presentation(Kind.MEMORY, _bare),
     "skill": Presentation(Kind.SKILL, _skill),
     "web_search": Presentation(Kind.WEB, _web),

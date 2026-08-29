@@ -244,22 +244,34 @@ Skip the task list entirely for single-step work; the overhead is not worth it.
 """
 
 
-PLAN_MODE_SECTION = """\
+def plan_mode_section(note_patterns: tuple[str, ...]) -> str:
+    """The plan-mode prompt, rendered from the CONFIGURED note patterns.
+
+    The old constant hardcoded the default globs in prose, so a user who narrowed
+    `permission.plan_notes` got a prompt that lied to the model about what it could
+    write. Config is fixed at load, so this stays frozen-prompt-safe.
+    """
+    notes = ", ".join(note_patterns) if note_patterns else "none configured"
+    return f"""\
 # Plan mode is active
 
-You are investigating, not changing anything. Read, search and run read-only commands \
-as much as you need, then reply with a plan.
+You are investigating, not changing the project. Read, search, fetch from the web and \
+run read-only commands as much as you need, then propose a plan.
 
-You cannot edit files or run commands that change state -- those tools are not \
-available to you in this mode, and that is deliberate.
+You cannot edit project files or run commands that change state -- those tools refuse \
+in this mode, and that is deliberate. Your own bookkeeping is the exception: `memory` \
+works, and `write_file`/`patch` accept your plan and note files ({notes}) so a long \
+investigation can be written down as it goes.
 
-End with a short, concrete plan: which files you would change, what the change is in \
-each, and anything you found that the user should decide before you start. Be specific \
-enough that the plan is worth approving; do not pad it.
+When your plan is ready, call `exit_plan` with a short `title` and the full `plan` in \
+markdown. Write the concrete steps as `- [ ]` checkbox lines -- on approval they \
+become your task list. The user will approve (which ends plan mode and starts \
+execution) or ask for changes; do not describe implementation as if it were already \
+happening, and do not call `exit_plan` with a draft.
 
-Investigating is the whole job here, so `delegate` matters more in this mode, not less: \
-send subagents to answer the questions and keep your own context for the plan you are \
-building. It stays available -- only changing files is withheld.
+Investigating is the whole job here, so `delegate` matters more in this mode, not \
+less: send subagents to answer the questions and keep your own context for the plan \
+you are building. It stays available -- only changing files is withheld.
 
 For an investigation with several strands, keep a task list with the `todo` tool -- it \
 still works here, and it is how the user sees where you have got to. Mark each item \
@@ -380,6 +392,7 @@ def build_base_prompt(
     plan_mode: bool = False,
     non_interactive: bool = False,
     model_ref: str | None = None,
+    plan_notes: tuple[str, ...] = (),
 ) -> str:
     """The prompt for the agent the user is talking to.
 
@@ -400,7 +413,7 @@ def build_base_prompt(
         MEMORY_SECTION,
     ]
     if plan_mode:
-        parts.append(PLAN_MODE_SECTION)
+        parts.append(plan_mode_section(plan_notes))
     elif include_planning:
         parts.append(PLANNING_SECTION)
     if non_interactive:

@@ -426,3 +426,42 @@ class TestSessionActor:
         task = asyncio.create_task(drain())
         await actor.stop()
         assert await asyncio.wait_for(task, timeout=2.0) >= 0
+
+
+class TestMalformedArgumentsStayOffTheWire:
+    """A stored malformed call must not poison every later request.
+
+    Live failure: `'{"limit": '` was persisted verbatim, and every subsequent request
+    replayed it — HTTP 400 from all five endpoints, on every retry, forever; the
+    session's inbox row is the corpus's one `failed`. Storage stays lossless (the
+    archive keeps the raw string; the model already saw it in the error result); the
+    WIRE form is repaired to `{}`.
+    """
+
+    def test_the_wire_form_is_always_valid_json(self) -> None:
+        import json
+
+        from ramp.session.message import ToolCallRecord
+
+        record = ToolCallRecord(id="c1", name="read_file", arguments='{"limit": ')
+        wire = record.to_openai()
+        json.loads(wire["function"]["arguments"])  # must not raise
+        assert wire["function"]["arguments"] == "{}"
+
+    def test_valid_arguments_pass_through_untouched(self) -> None:
+        from ramp.session.message import ToolCallRecord
+
+        record = ToolCallRecord(id="c1", name="read_file", arguments='{"path": "x.py"}')
+        assert record.to_openai()["function"]["arguments"] == '{"path": "x.py"}'
+
+    def test_storage_stays_lossless(self) -> None:
+        """`from_archive(to_archive(m)) == m` — the raw string survives storage."""
+        from ramp.session.message import Message, Role, ToolCallRecord
+
+        message = Message(
+            role=Role.ASSISTANT,
+            content="",
+            tool_calls=[ToolCallRecord(id="c1", name="read_file", arguments='{"limit": ')],
+        )
+        rebuilt = Message.from_archive(message.to_archive())
+        assert rebuilt.tool_calls[0].arguments == '{"limit": '

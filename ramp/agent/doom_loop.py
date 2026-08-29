@@ -22,6 +22,16 @@ finish stays with the model.
 
 Also catches a variant a consecutive-identical check misses: alternating between two
 calls (A, B, A, B, A, B) is just as stuck as repeating one.
+
+**Outcomes are tracked separately from actions, and survive `progressed()`.** The action
+window answers "same request N times in a row"; the miss it shipped with was 8 identical
+failing `browser goto` calls interleaved with edits -- every landed edit cleared the
+window, so no run of 8 ever held 3. The outcome counter is the complement: same call,
+byte-identical result, counted across the whole turn. Survival through `progressed()` is
+the point, not an oversight -- a landed edit invalidates the action history, but the same
+probe returning the same bytes *after* the edit is precisely the "same failure, still not
+fixed" evidence. A changed outcome resets the run, because for a probe that change is the
+true progress signal.
 """
 
 from __future__ import annotations
@@ -30,6 +40,7 @@ import hashlib
 import json
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 #: Run lengths that earn a reminder. The first is a short nudge; every later one repeats
 #: the point in detail, because a model that ignored the short form needs the specifics.
@@ -46,6 +57,10 @@ TRANSPARENT_TOOLS = frozenset({"todo"})
 #: escape detection by being large, nor ride its whole payload into the next request.
 PREVIEW_CHARS = 500
 
+#: Distinct fetches of ONE resource in one turn before it is worth a word. High on
+#: purpose -- see `record_resource`.
+RESOURCE_FETCH_LIMIT = 8
+
 
 def call_signature(name: str, arguments: dict[str, object]) -> str:
     """Stable identity for a tool call. Key order must not matter."""
@@ -54,6 +69,18 @@ def call_signature(name: str, arguments: dict[str, object]) -> str:
     except (TypeError, ValueError):
         payload = repr(sorted(arguments.items()))
     return hashlib.sha256(f"{name}\x00{payload}".encode()).hexdigest()[:16]
+
+
+def outcome_signature(name: str, content: str) -> str:
+    """Stable identity for what a call *returned*.
+
+    First 2000 characters, deliberately: a spilled result's head is a pure sample of the
+    output (INLINE_HEAD is larger), so two identical big outputs still hash identically,
+    while the per-spill path in the trailing summary never reaches the hash. No digit or
+    timestamp normalisation -- error text repeats byte-identically in practice, and
+    speculative normalisation would be guessing; add it only if live runs show near-misses.
+    """
+    return hashlib.sha256(f"{name}\x00{content.strip()[:2000]}".encode()).hexdigest()[:16]
 
 
 def _preview(arguments: dict[str, object], limit: int = PREVIEW_CHARS) -> str:
@@ -88,6 +115,20 @@ class DoomLoopDetector:
     #: Thresholds already announced, per signature, so one run does not re-announce the
     #: same count every round.
     _announced: dict[str, set[int]] = field(default_factory=dict, init=False)
+    #: Per-action outcome runs: action signature -> (last outcome signature, consecutive
+    #: occurrences of that pairing). "Consecutive" counts occurrences of *that action*,
+    #: so interleaving other tools cannot break a run. Never cleared by `progressed()`.
+    _outcome_runs: dict[str, tuple[str, int]] = field(default_factory=dict, init=False)
+    #: Announced thresholds for outcome runs. Separate from `_announced` because
+    #: `progressed()` clears that one and must not touch this.
+    _outcome_announced: dict[str, set[int]] = field(default_factory=dict, init=False)
+    #: Per-turn fetch counts by RESOURCE (absolute path etc.), not by arguments.
+    #: The exact-argument fingerprint is blind to chunk-walking: one real session
+    #: read `src/main.ts` 24 times with 24 different ranges -- and the same file 26
+    #: more times split across an absolute and a relative spelling. Survives
+    #: `progressed()` for the same reason the outcome runs do.
+    _resource_fetches: dict[str, int] = field(default_factory=dict, init=False)
+    _resource_announced: set[str] = field(default_factory=set, init=False)
 
     def __post_init__(self) -> None:
         ordered = sorted({int(t) for t in self.thresholds if int(t) >= 2})
@@ -103,7 +144,9 @@ class DoomLoopDetector:
         """Something changed on disk, so the history before it proves nothing.
 
         A landed edit is the clearest evidence of progress ramp has, so it clears the
-        window rather than merely discounting it.
+        window rather than merely discounting it. The outcome runs deliberately
+        survive: the edit invalidates the *action* history, and whether it changed
+        anything the probes observe is exactly what the outcome counter measures.
         """
         self._recent.clear()
         self._announced.clear()
@@ -136,6 +179,81 @@ class DoomLoopDetector:
             if reached is not None:
                 return self._cycle_reminder(cycle, reached)
         return None
+
+    def record_outcome(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        content: str,
+        *,
+        is_error: bool,
+    ) -> DoomReminder | None:
+        """Record what a call returned; advise when the same call keeps returning it.
+
+        Keyed by the full call signature -- the *call* must be identical, so
+        `read_file a.py` and `read_file b.py` both returning `[file is empty]` never
+        pair up. Errors escalate on the full ladder; identical successes only from the
+        second threshold, because a repeated identical error is the signal while a
+        repeated identical success (`git status`, clean, twice) is much weaker evidence.
+        """
+        if name in self.transparent:
+            return None
+
+        action = call_signature(name, arguments)
+        outcome = outcome_signature(name, content)
+        last, count = self._outcome_runs.get(action, ("", 0))
+        count = count + 1 if outcome == last else 1
+        self._outcome_runs[action] = (outcome, count)
+
+        ladder = self.thresholds if is_error else self.thresholds[1:]
+        crossed = [t for t in ladder if count >= t]
+        if not crossed:
+            return None
+        highest = crossed[-1]
+        seen = self._outcome_announced.setdefault(f"outcome:{action}", set())
+        if highest in seen:
+            return None
+        seen.add(highest)
+
+        if is_error:
+            text = (
+                f"`{name}` has now failed {count} times with the same error, including "
+                "after your intervening changes -- whatever you changed is not reaching "
+                "it. Read the error text again before calling it once more."
+            )
+        else:
+            text = (
+                f"`{name}` has returned byte-identical output {count} times, including "
+                "after your edits. The thing you are changing is not affecting what "
+                "this call observes."
+            )
+        return DoomReminder(text=text, tool_name=name, repeat_count=count, kind="outcome")
+
+    def record_resource(self, name: str, resource: str | None) -> DoomReminder | None:
+        """Count fetches per resource, regardless of arguments.
+
+        Advises once, at a deliberately high threshold: read-heavy workflows are
+        legitimate, and eight visits to one file in one turn is where "thorough"
+        reliably turned into "circling" in the mined sessions.
+        """
+        if name in self.transparent or not resource:
+            return None
+        key = str(Path(resource).resolve()) if not resource.startswith(("http", "role=")) else resource
+        count = self._resource_fetches.get(key, 0) + 1
+        self._resource_fetches[key] = count
+        if count < RESOURCE_FETCH_LIMIT or key in self._resource_announced:
+            return None
+        self._resource_announced.add(key)
+        return DoomReminder(
+            text=(
+                f"You have now fetched {resource} {count} times this turn (different "
+                "ranges or spellings included). If you still need its contents, read "
+                "it once without a range and work from that."
+            ),
+            tool_name=name,
+            repeat_count=count,
+            kind="resource",
+        )
 
     def _reached(self, key: str, count: int) -> int | None:
         """The highest threshold this count has newly crossed, if any."""

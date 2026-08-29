@@ -7,6 +7,7 @@ disagree, and that the cycle cannot silently leave you in the most permissive mo
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -122,7 +123,9 @@ class TestSwitchingInTheApp:
             await app.set_mode(Mode.PLAN)
             assert runtime.plan_mode
 
-    async def test_plan_mode_withholds_editing_tools(self, runtime: Runtime) -> None:
+    async def test_plan_mode_withholds_unguarded_mutators(self, runtime: Runtime) -> None:
+        """write_file survives -- it self-gates to note files (tests/test_plan_notes.py).
+        The tools with no per-call story are the ones that must vanish."""
         app = RampApp(runtime)
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -130,7 +133,8 @@ class TestSwitchingInTheApp:
 
             names = {t.name for t in runtime.registry.available(app.current_context())}
             assert "read_file" in names
-            assert "write_file" not in names
+            assert "browser" not in names
+            assert "skill_write" not in names
 
     async def test_leaving_plan_mode_restores_the_tools(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
@@ -265,7 +269,7 @@ class TestCliModeFlag:
     @pytest.mark.parametrize(
         ("name", "permission", "plan"),
         [
-            ("plan", "safe", True),
+            ("plan", "plan", True),
             ("manual", "safe", False),
             ("normal", "dev", False),
             ("auto", "auto", False),
@@ -279,6 +283,7 @@ class TestCliModeFlag:
         assert _resolve_mode(name, auto=False, safe=False, plan=False) == (
             permission,
             plan,
+            None,
         )
 
     def test_the_shorthand_flags_still_work(self) -> None:
@@ -290,7 +295,18 @@ class TestCliModeFlag:
     def test_no_flags_leaves_the_config_alone(self) -> None:
         from ramp.cli.main import _resolve_mode
 
-        assert _resolve_mode(None, auto=False, safe=False, plan=False) == (None, False)
+        assert _resolve_mode(None, auto=False, safe=False, plan=False) == (None, False, None)
+
+    def test_plan_with_a_landing_mode_remembers_it(self) -> None:
+        """The two fixed skews: `--plan --auto` = plan now, AUTO after approval;
+        `--mode manual --plan` = plan wins, MANUAL remembered (it used to be
+        silently dropped)."""
+        from ramp.cli.main import _resolve_mode
+
+        assert _resolve_mode(None, auto=True, safe=False, plan=True) == ("plan", True, "auto")
+        assert _resolve_mode(None, auto=False, safe=True, plan=True) == ("plan", True, "safe")
+        assert _resolve_mode("manual", auto=False, safe=False, plan=True) == ("plan", True, "safe")
+        assert _resolve_mode("plan", auto=False, safe=False, plan=True) == ("plan", True, None)
 
 
 class TestCommandRegistration:
@@ -618,8 +634,12 @@ class TestPlanModeReachesTheLiveLoop:
             await pilot.pause()
 
             offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
-            assert "write_file" not in offered, "the live loop is still offering it"
+            assert "browser" not in offered, "the live loop is still offering it"
             assert "read_file" in offered
+            # write_file stays offered -- it survives plan mode for note files, and its
+            # per-call refusal of everything else is proven in tests/test_plan_notes.py
+            # and by test_the_running_loop_refuses_to_execute_a_withheld_tool below.
+            assert "write_file" in offered
 
     async def test_the_running_loop_refuses_to_execute_a_withheld_tool(
         self, runtime: Runtime, workspace: Path
@@ -684,7 +704,7 @@ class TestPlanModeReachesTheLiveLoop:
             await pilot.pause()
 
             offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
-            assert "write_file" not in offered
+            assert "browser" not in offered
 
 
 class TestTheShellWhilePlanning:
@@ -705,7 +725,7 @@ class TestTheShellWhilePlanning:
 
             offered = {t["function"]["name"] for t in runtime.registry.schemas(app.loop.tool_context)}
             assert "terminal" in offered
-            assert "write_file" not in offered
+            assert "browser" not in offered
 
     async def test_a_reading_command_runs(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
@@ -762,3 +782,173 @@ class TestTheShellWhilePlanning:
 
             assert not result.is_error
             assert (workspace / "written.txt").exists()
+
+
+class TestTheHandoff:
+    """The graceful exit: exit_plan raises the dialog, approval lands everything."""
+
+    async def test_approve_lands_todos_plan_file_and_mode(self, runtime: Runtime, workspace: Path) -> None:
+        from ramp.agent.plan import PlanRequest
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.PLAN)
+            await pilot.pause()
+
+            handler_task = asyncio.ensure_future(app._approve_plan(
+                PlanRequest(title="Fix the sails", body="- [ ] mend\n- [ ] hoist")
+            ))
+            for _ in range(40):
+                await pilot.pause()
+                if type(app.screen).__name__ == "PlanDialog":
+                    break
+                await asyncio.sleep(0.05)
+            assert type(app.screen).__name__ == "PlanDialog"
+
+            await pilot.press("y")  # approve into the remembered mode
+            decision = await asyncio.wait_for(handler_task, timeout=10)
+
+            assert decision.approved
+            assert app.mode is Mode.NORMAL
+            assert not runtime.plan_mode
+            assert (runtime.workdir / "PLAN.md").read_text().startswith("# Fix the sails")
+            assert app.loop is not None
+            assert [t for t, _ in app.loop.tool_context.todos.items] == ["mend", "hoist"]
+            assert app.loop.active_plan is not None
+
+    async def test_tweak_stays_in_plan_mode(self, runtime: Runtime) -> None:
+        from ramp.agent.plan import PlanRequest
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.PLAN)
+            await pilot.pause()
+
+            handler_task = asyncio.ensure_future(app._approve_plan(
+                PlanRequest(title="Fix the sails", body="- [ ] mend the canvas")
+            ))
+            for _ in range(40):
+                await pilot.pause()
+                if type(app.screen).__name__ == "PlanDialog":
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.press("escape")
+            decision = await asyncio.wait_for(handler_task, timeout=10)
+
+            assert not decision.approved
+            assert app.mode is Mode.PLAN
+            assert runtime.plan_mode
+
+    async def test_approve_into_auto(self, runtime: Runtime) -> None:
+        from ramp.agent.plan import PlanRequest
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.PLAN)
+            await pilot.pause()
+            handler_task = asyncio.ensure_future(app._approve_plan(
+                PlanRequest(title="Fix the sails", body="- [ ] a single seeded step")
+            ))
+            for _ in range(40):
+                await pilot.pause()
+                if type(app.screen).__name__ == "PlanDialog":
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.press("a")
+            decision = await asyncio.wait_for(handler_task, timeout=10)
+            assert decision.approved and decision.preset == "auto"
+            assert app.mode is Mode.AUTO
+
+
+class TestRememberedLanding:
+    async def test_ctrl_p_from_manual_lands_manual(self, runtime: Runtime) -> None:
+        """The one-way trip to NORMAL is over: a MANUAL user who plans exits into
+        MANUAL, never silently gaining auto-apply edits."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.MANUAL)
+            await app.set_mode(Mode.PLAN)
+            assert runtime.pre_plan_preset == "safe"
+            await app.action_toggle_plan()
+            assert app.mode is Mode.MANUAL
+
+    async def test_plan_off_lands_where_you_came_from(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.AUTO)
+            await dispatch(app, "plan", "")
+            assert app.mode is Mode.PLAN
+            await dispatch(app, "plan", "off")
+            assert app.mode is Mode.AUTO
+
+
+class TestMidTurnAdvisory:
+    async def test_a_busy_flip_stores_exactly_one_advisory(self, runtime: Runtime) -> None:
+        """The stale-prompt window, told to the model: tools change immediately, the
+        system prompt only at next turn — the transcript must explain the difference."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.actor is not None
+            app._busy = True
+            before = len(await runtime.store.get_messages(app.actor.session_id))
+            await app.set_mode(Mode.PLAN)
+            after = await runtime.store.get_messages(app.actor.session_id)
+            added = [m for m in after[before:]]
+            advisories = [m for m in added if "switched mode mid-turn" in m.content]
+            assert len(advisories) == 1
+
+    async def test_an_idle_flip_stores_nothing(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.actor is not None
+            before = len(await runtime.store.get_messages(app.actor.session_id))
+            await app.set_mode(Mode.PLAN)
+            after = await runtime.store.get_messages(app.actor.session_id)
+            assert len(after) == before
+
+
+class TestPlanDialogRendered:
+    """Render before believing: the choices and the body on the actual screen."""
+
+    async def test_the_dialog_shows_plan_and_choices(
+        self, runtime: Runtime, tmp_path: Path
+    ) -> None:
+        import re
+        from html import unescape
+
+        from ramp.tui.dialogs import PlanDialog
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            app.push_screen(PlanDialog(
+                "Fix the sails",
+                "- [ ] mend the canvas\n- [ ] hoist it high",
+                "NORMAL",
+            ))
+            await pilot.pause()
+            shot = tmp_path / "plan-dialog.svg"
+            app.save_screenshot(str(shot))
+
+        rows = re.findall(r"<text[^>]*>(.*?)</text>", shot.read_text(), re.S)
+        rendered = " ".join(unescape(r) for r in rows).replace("\xa0", " ")
+        assert "Fix the sails" in rendered
+        assert "mend the canvas" in rendered
+        assert "Approve — back to NORMAL" in rendered
+        assert "Approve into AUTO" in rendered
+        assert "Tweak the plan" in rendered
+        assert "PLAN.md" in rendered
+
+    async def test_the_remembered_mode_entry_dedupes(self, runtime: Runtime) -> None:
+        from ramp.tui.dialogs import PlanDialog
+
+        dialog = PlanDialog("T", "- [ ] step", "AUTO")
+        values = [value for _k, _l, value in dialog._choices()]
+        assert values == ["approve", "manual", "tweak"], "no separate AUTO row when it IS the resume"

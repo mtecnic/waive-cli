@@ -43,13 +43,24 @@ PREFIX = "[ramp, not the user]"
 SOLO_LIMIT = 5
 
 
-def render(todos: Any = None, *, solo_rounds: int = 0) -> str:
+def render(todos: Any = None, *, solo_rounds: int = 0, plan: str | None = None) -> str:
     """The note for this request, or "" when there is nothing worth saying.
 
     Empty is the common case and matters: a note on every request would change the tail
     of every prompt, and an empty string means no message is appended at all.
     """
     blocks: list[str] = []
+
+    if plan:
+        # The approved plan rides every request while its task list is unfinished --
+        # the mechanism that replaces the DEVLOG *convention* the meridian build
+        # survived on. Appended at send time and never stored, so compaction cannot
+        # eat it and it costs its tokens exactly once per request, measured.
+        blocks.append(
+            "The approved plan you are executing:\n"
+            f"{plan}\n"
+            "It stays here until its task list is complete."
+        )
 
     items = getattr(todos, "items", None)
     if items:
@@ -69,6 +80,25 @@ def render(todos: Any = None, *, solo_rounds: int = 0) -> str:
         )
 
     return "\n\n".join(blocks)
+
+
+def mode_change_message(old: str, new: str) -> Message:
+    """The user flipped the mode mid-turn; the prompt is stale until next turn.
+
+    Stored, like the doom reminders, because it explains a transcript that otherwise
+    shows a model getting refusals (or new powers) with no visible cause: the system
+    prompt is built once per turn, while the offered tools follow the live context
+    immediately.
+    """
+    return Message(
+        role=Role.USER,
+        content=(
+            f"{PREFIX} The user switched mode mid-turn: {old} -> {new}. Your system "
+            "prompt still describes the old mode; the tools offered from now on "
+            "follow the new one. Adjust without asking."
+        ),
+        hidden=True,
+    )
 
 
 def doom_message(text: str) -> Message:

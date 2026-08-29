@@ -139,7 +139,11 @@ class WebSearchTool(ToolBase[SearchInput]):
         results = payload.get("results") or []
         if not results:
             return ToolResult(
-                content=f"[no results for {query!r}]",
+                content=(
+                    f"[no results for {query!r} -- the index has no coverage here. "
+                    "The `web-search` skill (ddgs-based) searches the live web; read "
+                    "it with the skill tool.]"
+                ),
                 metadata={"query": query, "results": 0},
             )
 
@@ -182,10 +186,17 @@ class WebFetchTool(ToolBase[FetchInput]):
 
         payload = await _get(context, "/api/page", {"url": url})
         if not payload.get("found"):
+            # The 43%-error tool, measured across real sessions -- and every one of
+            # those errors had a working answer sitting in the skill library. The
+            # refusal's job is to NAME it: "not found" alone taught the model to retry
+            # variations of the same URL, while the `web-fetch` skill (curl-based,
+            # handles arbitrary live URLs including bot-protected ones) succeeded
+            # whenever it was actually consulted.
             raise ToolError(
                 ToolErrorKind.NOT_FOUND,
-                f"{url} is not in the index. Only URLs returned by web_search can be "
-                "fetched; search for the page instead.",
+                f"{url} is not in the index -- this tool only reads pages web_search "
+                "already returned. For an arbitrary live URL, use the `web-fetch` "
+                "skill (read it with the skill tool), which fetches through curl.",
             )
 
         content = str(payload.get("content") or "").strip()

@@ -70,6 +70,12 @@ class CronJob:
     profile: str = "default"
     # Where the result goes: "log", "file:/path", or "command:notify-send ramp".
     deliver: str = "log"
+    # Whether the run may earn extra iteration blocks past the per-turn ceiling.
+    # Off by default: an unattended job that cannot finish in one budget is usually a
+    # job that needs narrowing, and a runaway one costs real GPU-hours with nobody
+    # watching. Per-job, because "this nightly refactor genuinely needs the room" is a
+    # decision about one job, not a machine-wide dial.
+    extend: bool = False
     enabled: bool = True
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     last_run: str | None = None

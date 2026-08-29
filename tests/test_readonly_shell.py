@@ -20,7 +20,13 @@ from __future__ import annotations
 
 import pytest
 
-from ramp.tool.readonly_shell import READ_ONLY_GIT, READ_ONLY_PROGRAMS, is_read_only
+from ramp.tool.readonly_shell import (
+    READ_ONLY_GIT,
+    READ_ONLY_PROGRAMS,
+    check_read_only,
+    is_read_only,
+    refusal,
+)
 
 
 class TestWhatPlanningNeeds:
@@ -149,3 +155,57 @@ class TestTheListItself:
     def test_an_empty_command_is_harmless(self) -> None:
         assert is_read_only("")
         assert is_read_only("   ")
+
+
+class TestTheCorpusFixtures:
+    """The 45%-of-all-errors regression suite.
+
+    Every MUST-ALLOW line below was refused in real sessions (Aug 22-29) by the old
+    substring/regex classifier — 79 refusals across 13 sessions, one of which spent
+    26 attempts trying to learn a Node version. Each is verbatim from the DB.
+    """
+
+    @pytest.mark.parametrize("command", [
+        "ls /usr/local/bin 2>/dev/null",
+        'grep -n "setRainEnabled\\|reducedQuality\\|dispose" src/main.ts',
+        'rg "foo|bar" src/',
+        "cd /repo && git diff",
+        "git -C /home/user/development/meridian diff",
+        "node -v",
+        "git log --oneline 2>&1 | head",
+        "git -c core.pager=cat log -3",
+        "git --git-dir=/r/.git log",
+        "find . -name '*.py' > /dev/null",
+        "cd /home/user/development/meridian && git status --short",
+        "ls -la /usr/bin | grep -iE 'node|npm'",
+        "sha256sum file.bin",
+        "dpkg-query -l",
+        "cat f.txt < /dev/null",
+    ])
+    def test_wrongly_denied_commands_now_allow(self, command: str) -> None:
+        assert is_read_only(command), check_read_only(command)
+
+    @pytest.mark.parametrize("command", [
+        "cd /repo && rm -rf x",
+        "git -C /path push",
+        "cat <<EOF",
+        "ls & rm x",
+        "grep x f > results.txt",
+        "echo hi >> log.txt",
+        'echo "$(rm x)"',
+        "dpkg -i package.deb",
+        "git -C /repo config --global user.name x",
+    ])
+    def test_writes_still_deny(self, command: str) -> None:
+        assert not is_read_only(command)
+
+    def test_the_refusal_names_the_actual_reason(self) -> None:
+        """The old text claimed git/grep/ls were available while denying all three —
+        which taught the model to try 25 evasions instead of one correction."""
+        text = refusal("git log && git push")
+        assert "push" in text
+        assert "are available" not in text
+
+    def test_empty_command_does_not_crash_the_refusal(self) -> None:
+        """The latent IndexError: splitlines()[0] on whitespace."""
+        assert "refused" in refusal("   ")

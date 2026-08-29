@@ -161,8 +161,11 @@ class TestConvertedFilesCannotBeEdited:
 
 class TestUnchangedBehaviour:
     async def test_a_real_binary_still_refuses(self, tmp_path: Path) -> None:
-        path = tmp_path / "image.png"
-        path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00")
+        """Opaque binary refuses. An IMAGE no longer does -- it returns a viewable
+        result with the path vouched in `ToolResult.images` (tests/test_images.py) --
+        so the pin here uses bytes that are binary without being a picture."""
+        path = tmp_path / "blob.bin"
+        path.write_bytes(b"\x7fELF\x00\x00\x00\x00garbage")
 
         with pytest.raises(ToolError) as caught:
             await read(path, tmp_path)

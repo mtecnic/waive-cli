@@ -257,3 +257,51 @@ class TestStaleRefs:
     def test_an_unreachable_endpoint_is_not_accused(self) -> None:
         """It cannot be checked, and "down right now" is not "misconfigured"."""
         assert stale_refs(["lan3/anything"], the_network(), CONFIGURED) == []
+
+
+class TestAllRefsHonoursSupersession:
+    """`_all_refs` feeds `stale_refs`, and it must only name routing that is in force.
+
+    The false alarm this pins: a `roles:` config with a stale ref left in the
+    superseded `fallback_chain` printed `✗ lan2/qwen3.6-27b` on every scan, for a ref
+    the router would never resolve.
+    """
+
+    def _config(self, **model: object):
+        from ramp.config.schema import Config
+
+        return Config(model=model)  # type: ignore[arg-type]
+
+    def _refs(self, config) -> list[str]:
+        from ramp.cli.main import _all_refs
+
+        return _all_refs(config)
+
+    def test_a_superseded_fallback_ref_is_not_reported(self) -> None:
+        config = self._config(
+            roles={
+                "main": ["lan/good"],
+                "subagent": ["lan/good"],
+                "mechanical": ["lan/good"],
+            },
+            fallback_chain=["lan2/qwen3.6-27b"],
+        )
+        assert "lan2/qwen3.6-27b" not in self._refs(config)
+        assert "lan/good" in self._refs(config)
+
+    def test_a_stale_ref_inside_roles_is_still_reported(self) -> None:
+        config = self._config(roles={"main": ["lan/good", "lan2/stale"]})
+        assert "lan2/stale" in self._refs(config)
+
+    def test_a_legacy_config_still_checks_its_fallback_chain(self) -> None:
+        """No `roles:` block -- the old keys ARE the routing, so they are checked."""
+        config = self._config(default="lan/good", fallback_chain=["lan2/old"])
+        refs = self._refs(config)
+        assert "lan/good" in refs
+        assert "lan2/old" in refs
+
+    def test_refs_are_deduplicated(self) -> None:
+        config = self._config(
+            roles={"main": ["lan/a"], "subagent": ["lan/a"], "mechanical": ["lan/a"]}
+        )
+        assert self._refs(config) == ["lan/a"]

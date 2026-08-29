@@ -8,7 +8,7 @@ token over, forever, because the summariser was never budgeted against its own m
 The deeper problem was an accounting one. `count_context` measured the system prompt and
 the messages. A request also carries:
 
-* **the tool schemas** -- 19 of them, measured at **3,415 tokens** against this tool
+* **the tool schemas** -- ~3,400 tokens, measured per session against the live tool
   set, on every single request. That is 5.2% of a 65,536 window, invisible to a
   threshold computed without them.
 * **the per-turn note**, appended after measurement at the send site.
@@ -35,7 +35,7 @@ from ramp.session.context import (
     estimate_tokens,
     message_text,
 )
-from ramp.session.message import Message
+from ramp.session.message import Message, Role
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -220,7 +220,7 @@ def _render(messages: Sequence[Message], system: str) -> str:
 
 def trim_to_fit(
     messages: Sequence[Message], budget: Budget, *, keep_recent: int = 4
-) -> tuple[list[Message], int]:
+) -> tuple[list[Message], list[Message]]:
     """Drop the oldest messages until the request fits, returning what to keep.
 
     The last resort, after compaction has been tried and either failed or not been
@@ -234,13 +234,13 @@ def trim_to_fit(
     """
     visible = [m for m in messages if not m.hidden]
     if budget.fits() or len(visible) <= keep_recent:
-        return list(messages), 0
+        return list(messages), []
 
     # Proportional first cut rather than one-at-a-time: the conversation is the only part
     # that can shrink, so the share to drop is known up front.
     conversation = budget.parts.get("conversation", 0)
     if conversation <= 0:
-        return list(messages), 0
+        return list(messages), []
 
     droppable = visible[:-keep_recent] if keep_recent else list(visible)
     weights = [max(1, estimate_tokens(message_text(m))) for m in droppable]
@@ -253,12 +253,32 @@ def trim_to_fit(
         dropped += 1
 
     if dropped == 0:
-        return list(messages), 0
+        return list(messages), []
 
-    removed = {id(m) for m in droppable[:dropped]}
+    removed_messages = droppable[:dropped]
+    removed = {id(m) for m in removed_messages}
     kept = [m for m in messages if id(m) not in removed]
     log.warning(
         "trimmed %d message(s) (~%d tokens) so the request would fit: %s",
         dropped, freed, budget.describe(),
     )
-    return kept, dropped
+    return kept, removed_messages
+
+
+def trim_notice(count: int) -> Message:
+    """The stored marker that replaces trimmed history.
+
+    A trim used to be silent AND ephemeral: the same rows were re-dropped on every
+    iteration (history is refetched each round) while the model was never told
+    anything had gone. Now the drop is persisted -- rows hidden, this marker stored --
+    so it is paid once and admitted to.
+    """
+    plural = "" if count == 1 else "s"
+    return Message(
+        role=Role.USER,
+        synthetic=True,
+        content=(
+            f"[{count} earlier message{plural} were dropped to fit the context "
+            "window; their content is no longer available.]"
+        ),
+    )

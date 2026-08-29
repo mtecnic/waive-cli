@@ -193,15 +193,20 @@ async def _models(app: RampApp, rest: str) -> None:
     """
     from ramp.config.loader import global_config_path
     from ramp.config.write import ConfigWriteError, set_block
-    from ramp.provider.assign import ROLES
+    from ramp.provider.assign import ROLE_DETAIL, ROLES
 
     del rest
     results = await app.runtime.providers.discover_all()
+    # dict.fromkeys: an endpoint can serve two ids with the same short name, and a
+    # duplicated ref is at best a confusing double row (it crashed the picker outright
+    # before identity moved to indices).
     refs = tuple(
-        f"{name}/{info.short_name}"
-        for name, result in results.items()
-        if result.healthy
-        for info in result.models
+        dict.fromkeys(
+            f"{name}/{info.short_name}"
+            for name, result in results.items()
+            if result.healthy
+            for info in result.models
+        )
     )
     if not refs:
         await app.write("[$ramp-warning]no reachable models.[/] Run `ramp scan --auto`.")
@@ -216,7 +221,7 @@ async def _models(app: RampApp, rest: str) -> None:
             role,
             refs,
             current=current,
-            detail=_ROLE_DETAIL[role],
+            detail=ROLE_DETAIL[role],
         )
         if not picked:
             await app.write("[$ramp-faint]cancelled[/]")
@@ -232,20 +237,24 @@ async def _models(app: RampApp, rest: str) -> None:
         return
 
     config.model.roles = chosen
+
+    # Both places, exactly as /model learned the hard way: the loop captured its
+    # model_ref as a string at mount, so updating only the config re-routed nothing --
+    # the very next turn still hit the old endpoint the user had just deselected.
+    new_main = chosen["main"][0]
+    app.model_ref = new_main
+    if app.loop is not None:
+        app.loop.model_ref = new_main
+        # Compaction captured the old mechanical ref at loop build; rebuild it so
+        # summaries also move to the newly chosen box.
+        app.loop.compaction = app.runtime._build_compaction()
+
     await app.write_block(
         ["[$ramp-success]roles saved[/]"]
         + [f"  {role:11} {chain[0]}" for role, chain in chosen.items()]
+        + [f"[$ramp-faint]  live now — the next turn runs on {new_main}[/]"]
     )
     app.refresh_status()
-
-
-#: What each role is short of, shown under the question. The ranking in
-#: `provider/assign.py` uses the same reasoning; this is the human-facing half.
-_ROLE_DETAIL = {
-    "main": "the conversation -- wants the largest context window",
-    "subagent": "delegated work -- runs in parallel, so wants its own endpoint",
-    "mechanical": "compaction and suggestions -- short, bounded, wants speed",
-}
 
 
 async def _think(app: RampApp, rest: str) -> None:
@@ -323,13 +332,49 @@ async def _effort(app: RampApp, rest: str) -> None:
 
 
 async def _plan(app: RampApp, rest: str) -> None:
-    wanted = rest.lower() not in ("off", "false", "no")
-    app.runtime.plan_mode = wanted
-    await app.write(
-        "[$ramp-warning]plan mode ON[/] [$ramp-faint]- investigating only; editing tools withheld[/]"
-        if wanted
-        else "[$ramp-success]plan mode OFF[/] [$ramp-faint]- editing enabled again[/]"
-    )
+    """Toggle plan mode -- through `set_mode`, never by setting the flag.
+
+    This used to assign `app.runtime.plan_mode` directly, which is the exact bug
+    `Runtime.set_plan_mode`'s docstring documents: the flag alone changes the badge and
+    nothing else, because `read_only` was baked into the ToolContext at loop build. So
+    `/plan` withheld nothing while shift+tab -- which goes through `set_mode` -- did.
+    Two entry points, one of them decorative.
+    """
+    from ramp.tui import modes
+
+    word = rest.strip().lower()
+    if word == "done":
+        # Retire the approved plan explicitly: note stops riding, list cleared.
+        if app.loop is not None and app.loop.active_plan is not None:
+            plan_id, app.loop.active_plan_id = app.loop.active_plan_id, 0
+            app.loop.active_plan = None
+            if app.loop.tool_context.todos is not None:
+                app.loop.tool_context.todos.items = []
+            if plan_id:
+                await app.runtime.store.set_plan_status(plan_id, "done")
+            if app.actor is not None:
+                await app.runtime.store.save_todos(app.actor.session_id, [])
+            app.refresh_todos()
+            await app.write("[$ramp-success]plan retired[/] [$ramp-faint]- note and task list cleared[/]")
+        else:
+            await app.write("[$ramp-faint]no active plan to retire[/]")
+        return
+
+    wanted = word not in ("off", "false", "no")
+    if wanted:
+        await app.set_mode(modes.Mode.PLAN, announce=False)
+        await app.write(
+            "[$ramp-warning]plan mode ON[/] [$ramp-faint]- investigating only; "
+            "propose with exit_plan when the plan is ready[/]"
+        )
+    else:
+        # Land where the user came from, not on a hardcoded NORMAL -- a MANUAL user
+        # must not silently gain auto-apply edits by planning.
+        landing = modes.current(app.runtime.resume_preset(), False)
+        await app.set_mode(landing, announce=False)
+        await app.write(
+            f"[$ramp-success]plan mode OFF[/] [$ramp-faint]- back to {landing.name}[/]"
+        )
     app.refresh_status()
 
 
@@ -799,6 +844,14 @@ async def _goal(app: RampApp, rest: str) -> None:
             "[$ramp-faint]/goal <what you want done>  ·  /goal --turns 40 --until 'pytest -q' <goal>[/]"
         )
         return
+    if app.runtime.plan_mode:
+        # Advise, never veto (invariant 16): an investigation goal is legitimate,
+        # but a build goal in plan mode burns turns an agent that cannot edit.
+        await app.write(
+            "[$ramp-warning]plan mode is on[/] [$ramp-faint]— this goal loop can "
+            "investigate but cannot change files; approve a plan or /plan off first "
+            "if you want it to build[/]"
+        )
     if app.goal_running:
         await app.write("[$ramp-warning]a goal loop is already running — ctrl+c to stop it[/]")
         return
@@ -899,7 +952,7 @@ for _command in (
         _effort,
         usage="/effort [default|low|medium|high]",
     ),
-    Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off]"),
+    Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off|done]"),
     Command(
         "mode",
         "How much ramp may do without asking (shift+tab cycles)",

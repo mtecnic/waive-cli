@@ -531,3 +531,190 @@ class TestEditingIsProgress:
 
         # No `progressed()` call, because the write errored.
         assert detector.record("terminal", {"command": "pytest"}) is not None
+
+
+class TestOutcomeFingerprint:
+    """Same call, same bytes back, across the whole turn -- the miss the action window
+    shipped with: 8 identical failing `browser goto` calls interleaved with edits, every
+    landed edit clearing the window before a run of 3 could form."""
+
+    def _detector(self):
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        return DoomLoopDetector(thresholds=(3, 5, 8))
+
+    def test_same_error_three_times_fires(self) -> None:
+        d = self._detector()
+        args = {"url": "http://x"}
+        assert d.record_outcome("browser", args, "ERR: refused", is_error=True) is None
+        assert d.record_outcome("browser", args, "ERR: refused", is_error=True) is None
+        reminder = d.record_outcome("browser", args, "ERR: refused", is_error=True)
+        assert reminder is not None
+        assert reminder.kind == "outcome"
+        assert reminder.repeat_count == 3
+
+    def test_the_motivating_pattern_survives_progressed(self) -> None:
+        """Fires at 3 despite an edit landing between every occurrence, while the
+        action detector alone never fires -- the regression pin for the original miss."""
+        d = self._detector()
+        args = {"url": "http://x"}
+        fired_action = fired_outcome = False
+        for _ in range(3):
+            fired_action = fired_action or d.record("browser", args) is not None
+            fired_outcome = (
+                fired_outcome
+                or d.record_outcome("browser", args, "ERR: refused", is_error=True)
+                is not None
+            )
+            d.progressed()  # an edit landed
+        assert fired_outcome
+        assert not fired_action
+
+    def test_a_changed_outcome_resets_the_run(self) -> None:
+        """X, Y, X -- the probe saw something change, which is progress for a probe."""
+        d = self._detector()
+        args = {"cmd": "pytest"}
+        assert d.record_outcome("terminal", args, "X", is_error=True) is None
+        assert d.record_outcome("terminal", args, "Y", is_error=True) is None
+        assert d.record_outcome("terminal", args, "X", is_error=True) is None
+
+    def test_identical_success_fires_later_than_identical_error(self) -> None:
+        """`git status` clean twice is fine; the success ladder starts at the second
+        threshold."""
+        d = self._detector()
+        args = {"cmd": "git status"}
+        for i in range(4):
+            assert d.record_outcome("terminal", args, "clean", is_error=False) is None, i
+        reminder = d.record_outcome("terminal", args, "clean", is_error=False)
+        assert reminder is not None
+        assert reminder.repeat_count == 5
+
+    def test_different_arguments_never_pair(self) -> None:
+        """`read_file a.py` and `read_file b.py` both empty is not a loop."""
+        d = self._detector()
+        for i in range(6):
+            assert (
+                d.record_outcome(
+                    "read_file", {"path": f"{i}.py"}, "[file is empty]", is_error=False
+                )
+                is None
+            )
+
+    def test_transparent_tools_are_transparent(self) -> None:
+        d = self._detector()
+        for _ in range(9):
+            assert d.record_outcome("todo", {}, "same list", is_error=False) is None
+
+    def test_each_threshold_announces_once(self) -> None:
+        d = self._detector()
+        args = {"u": 1}
+        fired = [
+            n
+            for n in range(1, 10)
+            if d.record_outcome("t", args, "E", is_error=True) is not None
+        ]
+        assert fired == [3, 5, 8]
+
+
+class TestOutcomeReminderSurvivesProgress:
+    """The injection-gate split, end to end: outcome reminders are stored and published
+    even when every round also landed an edit -- suppressing them on progress would
+    re-create the exact miss they exist to catch."""
+
+    async def test_same_failure_between_edits_is_reported(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, _workspace = harness
+
+        probe = ("c", "read_file", {"path": "missing.txt"})  # identical error each time
+        edit = lambda n: (f"e{n}", "write_file", {"path": f"out{n}.txt", "content": "x"})  # noqa: E731
+        provider = ScriptedProvider(
+            tool_turn(probe, edit(1)),
+            tool_turn(probe, edit(2)),
+            tool_turn(probe, edit(3)),
+            text_turn("done"),
+        )
+
+        events = await run_turn(store, build(provider, doom_thresholds=(3,)), "work")
+
+        assert any(isinstance(e, ev.DoomLoopEvent) for e in events), (
+            "the same error three times must be reported even though every round "
+            "also made progress"
+        )
+
+
+class TestTurnFinal:
+    """A tool result carrying `turn_final` ends the turn with that text.
+
+    The producer that makes `_execute_calls`' return value honest: the last stop
+    contract was deleted for having none, and this test is what keeps the new one
+    from meeting the same fate. exit_plan is the producer — sampling again after it
+    would run the model against a prompt that still describes plan mode.
+    """
+
+    async def test_the_turn_stops_and_the_final_text_is_the_decision(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, workspace = harness
+        (workspace / "PLAN.md").write_text("x\n")  # note-wall irrelevant here
+
+        from ramp.agent.plan import PlanDecision
+
+        async def approve(request):  # type: ignore[no-untyped-def]
+            return PlanDecision(approved=True, preset="dev")
+
+        loop = build(ScriptedProvider(
+            tool_turn(("c1", "exit_plan", {
+                "title": "Fix the sails",
+                "plan": "- [ ] mend the canvas\n- [ ] hoist it",
+            })),
+            text_turn("this second completion must never be requested"),
+        ))
+        loop.tool_context.read_only = True
+        loop.tool_context.plan_handler = approve
+
+        events = await run_turn(store, loop, "plan the fix")
+
+        complete = next(e for e in events if isinstance(e, ev.TurnComplete))
+        assert "Fix the sails" in complete.text
+        assert "never be requested" not in complete.text
+
+
+class TestResourceFetchCounter:
+    """Chunk-walking one file is visible now — 24 differently-ranged reads of
+    src/main.ts (plus 26 more under a second spelling) never tripped the
+    exact-argument fingerprint."""
+
+    def _detector(self):
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        return DoomLoopDetector(thresholds=(3, 5, 8))
+
+    def test_eight_ranged_reads_of_one_file_advise_once(self, tmp_path) -> None:
+        d = self._detector()
+        path = str(tmp_path / "main.ts")
+        fired = [
+            d.record_resource("read_file", path)
+            for _ in range(10)
+        ]
+        reminders = [r for r in fired if r is not None]
+        assert len(reminders) == 1
+        assert reminders[0].kind == "resource"
+        assert reminders[0].repeat_count == 8
+
+    def test_two_spellings_of_one_path_share_a_counter(self, tmp_path) -> None:
+        d = self._detector()
+        target = tmp_path / "main.ts"
+        rel = str(target)
+        alt = str(tmp_path / "." / "main.ts")
+        fired = []
+        for i in range(8):
+            fired.append(d.record_resource("read_file", rel if i % 2 else alt))
+        assert any(r is not None for r in fired), "abs/relative spellings must merge"
+
+    def test_eight_files_once_each_is_silence(self, tmp_path) -> None:
+        d = self._detector()
+        for i in range(8):
+            assert d.record_resource("read_file", str(tmp_path / f"f{i}.py")) is None
+
+    def test_transparent_and_resourceless_are_exempt(self) -> None:
+        d = self._detector()
+        for _ in range(10):
+            assert d.record_resource("todo", "anything") is None
+            assert d.record_resource("read_file", None) is None

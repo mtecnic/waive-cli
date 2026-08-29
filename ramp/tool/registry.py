@@ -194,6 +194,12 @@ class ToolRegistry:
                 and not tool.gates_itself_in_plan_mode
             ):
                 continue
+            # The inverse gate: a plan-only tool needs plan mode AND someone wired to
+            # answer. `context is None` (schema preview with no session) hides it too.
+            if tool.plan_only and (
+                context is None or not context.read_only or context.plan_handler is None
+            ):
+                continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
             visible.append(tool)
@@ -234,6 +240,22 @@ class ToolRegistry:
                     ToolErrorKind.PERMISSION_DENIED,
                     f"{name} changes state and plan mode is active. Investigate and "
                     "propose a plan; the user will approve it before anything changes.",
+                )
+            )
+        if (
+            tool is not None
+            and tool.plan_only
+            and (not context.read_only or context.plan_handler is None)
+        ):
+            return ToolResult.error(
+                ToolError(
+                    ToolErrorKind.PERMISSION_DENIED,
+                    f"{name} is only available while planning"
+                    + (
+                        " -- the plan was already approved; carry it out."
+                        if context.plan_handler is not None
+                        else "."
+                    ),
                 )
             )
 
@@ -308,7 +330,14 @@ def _bound(result: ToolResult, context: ToolContext) -> ToolResult:
         return result
 
     store = context.output_store
-    if store is not None and store.should_spill(result.content, limit):
+    # A read OF a spill file must not spill again: session da74b6d1 read its own
+    # spill, got a second (larger) spill pointer, and died chasing the regress.
+    # Truncation with the offset hint is the honest bound for a file that already
+    # exists on disk at a path the model knows.
+    reads_spill = store is not None and any(
+        _within_store(store, p) for p in result.paths
+    )
+    if store is not None and not reads_spill and store.should_spill(result.content, limit):
         return ToolResult(
             content=store.spill(result.content, tool="tool"),
             display=result.display,
@@ -317,6 +346,13 @@ def _bound(result: ToolResult, context: ToolContext) -> ToolResult:
             is_error=result.is_error,
         )
     return result.truncated(limit)
+
+
+def _within_store(store: Any, path: str) -> bool:
+    try:
+        return Path(path).resolve().is_relative_to(Path(store.directory).resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def _fingerprint(path: Path) -> list[int]:

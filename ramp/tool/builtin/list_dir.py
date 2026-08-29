@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
-from ramp.util.fs import PathEscapeError, resolve_in_workspace
 
 # Directories that are almost never what the agent wants to see listed.
 NOISE = frozenset(
@@ -40,12 +40,7 @@ class ListDirTool(ToolBase[ListDirInput]):
         return args.path
 
     async def run(self, args: ListDirInput, context: ToolContext) -> ToolResult:
-        try:
-            directory = resolve_in_workspace(
-                args.path, context.workdir, allow_outside=context.allow_outside_workspace
-            )
-        except PathEscapeError as exc:
-            raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
+        directory = await resolve_readable(args.path, context)
 
         if not directory.exists():
             raise ToolError(ToolErrorKind.NOT_FOUND, f"no such directory: {args.path}")

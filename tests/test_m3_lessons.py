@@ -12,6 +12,7 @@ import pytest
 
 from ramp.terminal.foreground import CommandResult
 from ramp.terminal.timing import TimingCache, command_kind
+from tests.scripted import ScriptedProvider, run_turn, text_turn
 
 
 class TestCompactionCanActuallySummarise:
@@ -55,7 +56,9 @@ class TestCompactionCanActuallySummarise:
                 return resolved
 
             runtime.providers.resolve = one_endpoint  # type: ignore[method-assign]
-            await runtime._build_compaction().summarizer("user: hello\nassistant: hi")
+            await runtime._build_compaction().summarizer(
+                "summarise", "user: hello\nassistant: hi"
+            )
         finally:
             await runtime.aclose()
 
@@ -292,7 +295,7 @@ class TestTheSummariserSurvivesATranscriptBiggerThanItself:
 
         attempts = 0
 
-        async def always_fails(_text: str) -> str:
+        async def always_fails(_instructions: str, _payload: str) -> str:
             nonlocal attempts
             attempts += 1
             raise RuntimeError("context_overflow")
@@ -319,7 +322,7 @@ class TestTheSummariserSurvivesATranscriptBiggerThanItself:
 
         attempts = 0
 
-        async def always_fails(_text: str) -> str:
+        async def always_fails(_instructions: str, _payload: str) -> str:
             nonlocal attempts
             attempts += 1
             raise RuntimeError("boom")
@@ -331,10 +334,29 @@ class TestTheSummariserSurvivesATranscriptBiggerThanItself:
         ]
 
         await _settle(engine, base)
-        grown = [*base, Message(id=99, role=Role.USER, content="new")]
+        # One new message is NOT enough any more -- deliberately. A failure with +1
+        # message reproduces an overflow-class failure identically (the input is the
+        # thing that does not fit), and the old equality guard let the ~2 messages
+        # every iteration appends defeat it: one full-prefix attempt per iteration,
+        # the 273-attempt storm. Retry now requires PREFIX_GROWTH genuinely new
+        # messages -- a bounded, different input.
+        from ramp.agent.compaction import PREFIX_GROWTH
+
+        barely = [*base, Message(id=99, role=Role.USER, content="new")]
+        await _settle(engine, barely)
+        attempts_after_one = attempts
+
+        grown = [
+            *base,
+            *(
+                Message(id=100 + i, role=Role.USER, content=f"new {i}")
+                for i in range(PREFIX_GROWTH)
+            ),
+        ]
         await _settle(engine, grown)
 
-        assert attempts == 2
+        assert attempts_after_one == 1, "one new message must NOT retry"
+        assert attempts > attempts_after_one, "PREFIX_GROWTH new messages must retry"
 
 
 async def _settle(engine: object, messages: list) -> None:
@@ -381,8 +403,8 @@ class TestCompactionSaysWhyAndLeavesATrace:
         from ramp.agent.compaction import CompactionEngine, CompactionTrigger
         from ramp.session.message import Message, Role
 
-        async def summarise(_text: str) -> str:
-            return "a summary"
+        async def summarise(_instructions: str, _payload: str) -> str:
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85)
         messages = [
@@ -402,8 +424,8 @@ class TestCompactionSaysWhyAndLeavesATrace:
         from ramp.agent.compaction import MIN_KEEP_RECENT, CompactionEngine, CompactionTrigger
         from ramp.session.message import Message, Role
 
-        async def summarise(_text: str) -> str:
-            return "s"
+        async def summarise(_instructions: str, _payload: str) -> str:
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85, keep_recent=4)
         messages = [
@@ -494,3 +516,125 @@ async def _reopened_sees_no_orphan(tmp_path) -> bool:  # type: ignore[no-untyped
         return await store.interrupted_compactions("s1") == []
     finally:
         await store.close()
+
+
+class TestTrimPersists:
+    """A trim is paid once and admitted to — not re-paid silently every iteration.
+
+    The recorded failure: a read-only subagent (which also had no compaction engine)
+    climbed 102%→123% of its window, dropping the same three messages from every
+    request while the model was told nothing.
+    """
+
+    async def test_trimmed_rows_are_hidden_flagged_and_marked(  # type: ignore[no-untyped-def]
+        self, harness, monkeypatch
+    ) -> None:
+        from ramp.agent import loop as loop_module
+        from ramp.session.store import TRIMMED_FLAG
+
+        store, build, _workspace = harness
+        loop = build(ScriptedProvider(text_turn("done")))
+
+        # First measure reports "does not fit", later ones fit -- so the trim block
+        # runs exactly once with real history.
+        class FakeUsage:
+            used = 100
+            window = 1000
+            measured = True
+
+            @property
+            def parts(self) -> dict:
+                return {}
+
+            def __init__(self, fits: bool) -> None:
+                self._fits = fits
+
+            def fits(self) -> bool:
+                return self._fits
+
+            def over(self, _threshold: float) -> bool:
+                return False
+
+            def describe(self) -> str:
+                return "fake"
+
+        measures = {"n": 0}
+
+        async def fake_measure(history, system, resolved, note=""):
+            measures["n"] += 1
+            return FakeUsage(fits=measures["n"] > 1)
+
+        monkeypatch.setattr(loop, "_measure", fake_measure)
+
+        dropped_count = {"n": 0}
+
+        def fake_trim(messages, budget, *, keep_recent=4):
+            dropped = [m for m in messages if m.id is not None][:2]
+            dropped_count["n"] = len(dropped)
+            kept = [m for m in messages if m not in dropped]
+            return kept, dropped
+
+        monkeypatch.setattr(loop_module.budgeting, "trim_to_fit", fake_trim)
+
+        await run_turn(store, loop, "continue")
+        assert dropped_count["n"] >= 1, "the fake trim must have dropped something"
+
+        rows = await store.get_messages("s1", limit=200)
+        markers = [m for m in rows if "dropped to fit the context window" in m.content]
+        assert markers, "the trim must leave a stored marker"
+        cursor = await store.db.execute(
+            "SELECT COUNT(*) FROM message_flags WHERE flag = ?", (TRIMMED_FLAG,)
+        )
+        assert (await cursor.fetchone())[0] == dropped_count["n"], "every dropped row flagged"
+        hidden = await store.db.execute(
+            "SELECT COUNT(*) FROM messages WHERE hidden = 1"
+        )
+        assert (await hidden.fetchone())[0] >= dropped_count["n"], "dropped rows are hidden"
+
+
+class TestSubagentsGetCompaction:
+    async def test_read_only_subagents_have_a_compaction_engine(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """The old condition gave compaction only to writing subagents; explorers
+        overflow fastest and had none."""
+        import inspect
+
+        from ramp.cli import runtime as runtime_module
+
+        source = inspect.getsource(runtime_module.Runtime._run_subagent)
+        assert "if tree is not None else None" not in source
+        assert "self._build_compaction()" in source
+
+
+class TestStartupDoesNotWaitForMcp:
+    """A dead MCP server must not hold the TUI black.
+
+    Measured before the fix: 30.2s of a 30.4s startup was one unavailable server's
+    initialize timeout — awaited serially inside Runtime.create despite connect_all's
+    own docstring calling MCP "an optional extension, not a startup dependency".
+    """
+
+    async def test_create_returns_before_mcp_connects(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        import asyncio
+        import time
+
+        from ramp.cli.runtime import Runtime
+        from ramp.mcp import registry as mcp_registry
+
+        started = asyncio.Event()
+
+        async def hanging_connect_all(self, configs):
+            started.set()
+            await asyncio.sleep(3600)  # a server that never answers
+            return {}
+
+        monkeypatch.setattr(mcp_registry.MCPManager, "connect_all", hanging_connect_all)
+
+        t0 = time.monotonic()
+        runtime = await Runtime.create(workdir=tmp_path)
+        create_seconds = time.monotonic() - t0
+        try:
+            assert create_seconds < 5, f"create blocked {create_seconds:.1f}s on MCP"
+            assert runtime._mcp_task is not None
+        finally:
+            await runtime.aclose()  # must cancel the hanging connect promptly
+        assert runtime._mcp_task.done(), "aclose settles the background connect"

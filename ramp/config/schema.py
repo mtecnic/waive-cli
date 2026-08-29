@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 ReasoningMode = Literal["off", "low", "hybrid", "high"]
 EffortLevel = Literal["default", "low", "medium", "high"]
 PermissionPolicy = Literal["auto", "ask", "deny"]
-PermissionMode = Literal["safe", "dev", "auto"]
+PermissionMode = Literal["safe", "dev", "auto", "plan"]
 
 
 class ProviderConfig(BaseModel):
@@ -153,9 +153,26 @@ class PermissionRuleConfig(BaseModel):
     path_pattern: str | None = None
 
 
+#: What plan mode may still write: the plan it is producing, and its own running notes.
+#: Everything here is agent bookkeeping -- deleting any of it loses no user work -- which
+#: is the test for adding a pattern. Globs are matched against the workdir-relative path.
+DEFAULT_PLAN_NOTES: tuple[str, ...] = (
+    "**/PLAN.md",
+    "**/*.plan.md",
+    "**/NOTES.md",
+    "**/DEVLOG.md",
+    "devlog/**",
+    "logs/**",
+    "**/*.log",
+)
+
+
 class PermissionConfig(BaseModel):
     mode: PermissionMode = "dev"
     rules: list[PermissionRuleConfig] = Field(default_factory=list)
+    # Files `write_file` and `patch` may still touch while plan mode is active. The
+    # registry withholds every other mutating tool; these two stay for exactly this list.
+    plan_notes: list[str] = Field(default_factory=lambda: list(DEFAULT_PLAN_NOTES))
 
 
 class AgentConfig(BaseModel):

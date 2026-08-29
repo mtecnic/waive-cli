@@ -219,3 +219,72 @@ class TestBackgroundProcesses:
 
         with pytest.raises(ToolError, match="not accepting input"):
             await process.write("hello")
+
+
+class TestBackgroundChildHoldsThePipe:
+    """The shell exits, an orphan keeps the pipes: the read must stop, not sit out the
+    timeout. `run_command` is driven directly -- the tool's `backgrounds_a_job` refusal
+    catches the parseable form first, and this path is the backstop for what no parser
+    can see. Every test kills the orphan it made via the pid the command echoes."""
+
+    def _kill(self, stdout: str) -> None:
+        import contextlib as _ctx
+        import os as _os
+        import signal as _signal
+
+        pid = int(stdout.split()[0])
+        with _ctx.suppress(ProcessLookupError, PermissionError):
+            _os.kill(pid, _signal.SIGKILL)
+
+    async def test_shell_exit_with_orphan_returns_promptly(self, tmp_path: Path) -> None:
+        result = await run_command(
+            "sleep 30 & echo $!; echo started", tmp_path, timeout=30
+        )
+        try:
+            assert "started" in result.stdout
+            assert result.background_child is True
+            assert result.timed_out is False
+            assert result.exit_code == 0
+            # Well under the 30s timeout; generous so a loaded box cannot flake it.
+            assert result.duration_ms < 10_000
+        finally:
+            self._kill(result.stdout)
+
+    async def test_exit_code_survives_an_orphan(self, tmp_path: Path) -> None:
+        result = await run_command("sleep 30 & echo $!; exit 7", tmp_path, timeout=30)
+        try:
+            assert result.exit_code == 7
+            assert result.ok is False
+            assert result.timed_out is False
+            assert result.background_child is True
+        finally:
+            self._kill(result.stdout)
+
+    async def test_the_note_names_the_way_out(self, tmp_path: Path) -> None:
+        result = await run_command("sleep 30 & echo $!", tmp_path, timeout=30)
+        try:
+            rendered = result.render()
+            assert "background=true" in rendered
+            assert "process" in rendered
+        finally:
+            self._kill(result.stdout)
+
+    async def test_env_persists_past_an_orphan(self, tmp_path: Path) -> None:
+        """The shell exited normally, so its env dump must still be honoured."""
+        state = ShellState()
+        first = await run_command(
+            "export ORPHAN_TEST=1; sleep 30 & echo $!", tmp_path, state=state, timeout=30
+        )
+        try:
+            second = await run_command("echo $ORPHAN_TEST", tmp_path, state=state)
+            assert second.stdout.strip() == "1"
+        finally:
+            self._kill(first.stdout)
+
+    async def test_a_child_that_exits_with_the_shell_is_not_flagged(
+        self, tmp_path: Path
+    ) -> None:
+        """EOF lands inside the grace window -- no orphan, no note."""
+        result = await run_command("true & wait; echo clean", tmp_path, timeout=30)
+        assert "clean" in result.stdout
+        assert result.background_child is False

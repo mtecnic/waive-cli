@@ -411,3 +411,42 @@ class TestOneHungStepDoesNotStopTheRest:
 
         assert "browser" in caplog.text
         assert "did not finish" in caplog.text
+
+
+class TestStackDumpSignal:
+    """`kill -USR1` on a hung ramp logs every thread's stack.
+
+    Born from a live incident that could not be diagnosed: a 23-hour TUI on a tty the
+    user reported dead, no sudo for py-spy, no faulthandler hook — the process's state
+    was unknowable without killing it, and killing it destroyed the answer.
+    """
+
+    def test_usr1_logs_a_stack_for_every_thread(self, caplog: pytest.LogCaptureFixture) -> None:
+        import os
+        import signal
+        import threading
+        import time
+
+        from ramp.util.log import install_crash_logging
+
+        install_crash_logging()
+
+        stop = threading.Event()
+        worker = threading.Thread(target=stop.wait, name="probe-worker")
+        worker.start()
+        try:
+            with caplog.at_level("CRITICAL", logger="ramp.crash"):
+                os.kill(os.getpid(), signal.SIGUSR1)
+                # Signal delivery is asynchronous; wait for the handler, not a guess.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not caplog.records:
+                    time.sleep(0.01)
+
+            assert caplog.records, "SIGUSR1 produced no dump"
+            dump = caplog.records[-1].getMessage()
+            assert "stack dump" in dump
+            assert "probe-worker" in dump
+            assert "MainThread" in dump
+        finally:
+            stop.set()
+            worker.join()

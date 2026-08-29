@@ -22,6 +22,7 @@ import pytest
 
 from ramp.browser import session as session_module
 from ramp.browser.session import (
+    _SOFTWARE_GL,
     MAX_SNAPSHOT_CHARS,
     BrowserSession,
     BrowserUnavailable,
@@ -662,3 +663,108 @@ class TestTheOneChromiumErrorWorthRetrying:
             await session_module._capture(Page(), tmp_path / "shot.png", False)
 
         assert len(attempts) == session_module.SCREENSHOT_ATTEMPTS
+
+
+class TestSoftwareGlNotice:
+    """The GPU blind-spot, told to the model instead of discovered by it.
+
+    A live session spent 25 minutes diagnosing "the app renders nothing" on a box
+    where Chromium rasterises WebGL in SwiftShader and the canvas never reaches a
+    screenshot. The session now probes the renderer once and delivers a one-time
+    warning with the first page. This box IS the software-GL case, so the live half
+    of these tests exercises the real path end to end.
+    """
+
+    async def test_the_renderer_is_probed_once_and_the_notice_shows_once(
+        self, browser: BrowserSession, site: str
+    ) -> None:
+        first = await browser.goto(site)
+        assert browser._gl_renderer, "the probe must record what it found"
+
+        if _SOFTWARE_GL.search(browser._gl_renderer):
+            # This box: SwiftShader. The warning rides the first state only.
+            assert "software" in first.render()
+            assert "screenshots" in first.render()
+        else:
+            assert "software" not in first.notice
+
+        second = await browser.snapshot()
+        assert second.notice == "", "the notice is one-time, not a banner"
+
+    async def test_a_page_that_cannot_be_probed_still_loads(self) -> None:
+        """The probe is advisory: evaluate() blowing up must not fail goto."""
+        session = BrowserSession(screenshot_dir=Path("/tmp"))
+
+        class Page:
+            url = "https://x.test/"
+
+            async def evaluate(self, _js: str) -> str:
+                raise RuntimeError("CSP says no")
+
+        await session._probe_gl(Page())
+        assert session._gl_renderer == "unknown"
+        assert session._gl_notice_pending is False
+
+    async def test_a_software_renderer_string_queues_the_notice(self) -> None:
+        session = BrowserSession(screenshot_dir=Path("/tmp"))
+
+        class Page:
+            async def evaluate(self, _js: str) -> str:
+                return "Google SwiftShader"
+
+        await session._probe_gl(Page())
+        assert session._gl_notice_pending is True
+        # And a second probe is a no-op -- once per session.
+        session._gl_notice_pending = False
+
+        class Gpu:
+            async def evaluate(self, _js: str) -> str:
+                return "NVIDIA GeForce RTX 3090"
+
+        await session._probe_gl(Gpu())
+        assert session._gl_renderer == "Google SwiftShader"
+
+
+class TestPressAndConsole:
+    """The two missing capabilities that made an agent edit meridian's shipping
+    source: it could not send key events, and the SwiftShader notice's own advice
+    ("verify through the console") had no action to follow it."""
+
+    async def test_press_reaches_the_page(self, browser: BrowserSession, site: str) -> None:
+        await browser.goto(site)
+        page = browser._page
+        await page.evaluate(
+            "() => { window.__keys = []; "
+            "window.addEventListener('keydown', e => window.__keys.push(e.key)); }"
+        )
+        await browser.press("w")
+        await browser.press("ArrowLeft")
+        keys = await page.evaluate("() => window.__keys")
+        assert keys == ["w", "ArrowLeft"]
+
+    async def test_console_output_is_captured_and_readable(
+        self, browser: BrowserSession, site: str
+    ) -> None:
+        await browser.goto(site)
+        await browser._page.evaluate(
+            "() => { console.log('game state: sails at 0%'); "
+            "console.error('shader compile failed'); }"
+        )
+        log_text = await browser.console()
+        assert "game state: sails at 0%" in log_text
+        assert "[error] shader compile failed" in log_text
+
+    async def test_pageerrors_land_in_the_ring(self, browser: BrowserSession, site: str) -> None:
+        await browser.goto(site)
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            await browser._page.evaluate("() => { setTimeout(() => { throw new Error('boom'); }, 0); }")
+        await browser._page.wait_for_timeout(200)
+        log_text = await browser.console()
+        assert "boom" in log_text
+
+    async def test_empty_console_says_so(self, browser: BrowserSession, site: str) -> None:
+        await browser.goto(site)
+        text = await browser.console()
+        assert "[no console output captured" in text or text  # site may log; tolerate

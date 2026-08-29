@@ -29,10 +29,10 @@ from typing import ClassVar
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
 from textual.screen import ModalScreen
-from textual.widgets import Button, OptionList, Static
+from textual.widgets import Button, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ramp.tui.markup import safe
@@ -253,9 +253,12 @@ class ModelPicker(ModalScreen[str]):
             yield Static(safe(self.question_text), id="question")
             if self.detail:
                 yield Static(safe(self.detail), id="detail")
-            yield OptionList(
-                *(Option(safe(ref), id=ref) for ref in self.refs), id="choices"
-            )
+            # Identity by INDEX, never by Option id. An id is required to be unique and
+            # a ref is not -- one endpoint serving `llama3:8b` and `org/llama3:8b`
+            # shortens both to the same ref, and `OptionList` then raises DuplicateID
+            # while the screen mounts: the picker crashed the TUI for having two
+            # similar models. The index is unique by construction.
+            yield OptionList(*(Option(safe(ref)) for ref in self.refs), id="choices")
             yield Static(styled("faint", "enter to choose · esc keeps current"), id="escape-hint")
 
     def on_mount(self) -> None:
@@ -267,7 +270,112 @@ class ModelPicker(ModalScreen[str]):
     @on(OptionList.OptionSelected)
     def _selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.dismiss(str(event.option.id or ""))
+        self.dismiss(self.refs[event.option_index])
 
     def action_refuse(self) -> None:
         self.dismiss(self.current)
+
+class PlanDialog(ModalScreen[str]):
+    """The plan, and the one decision that ends plan mode.
+
+    Modeled on `ModelPicker`, not `ChoiceDialog` -- that one lays its answers in a
+    Horizontal row sized for about four short labels, and these labels are sentences
+    over a body that is unbounded. The plan scrolls; the buttons stack vertically;
+    nothing clips. The full text is always in PLAN.md, and the hint says so.
+
+    Answers: "approve" (land on the remembered mode -- the default, so Enter
+    approves), "auto", "manual", "tweak" (stay in plan mode; esc is the same,
+    because a dismissed question is never consent).
+    """
+
+    DEFAULT_CSS = """
+    PlanDialog {
+        align: center middle;
+    }
+    PlanDialog > #dialog {
+        width: 80%;
+        max-width: 100;
+        height: auto;
+        max-height: 90%;
+        border: round $ramp-accent;
+        background: $surface;
+        padding: 1 2;
+    }
+    PlanDialog #plan-title {
+        color: $ramp-text;
+        text-style: bold;
+        margin: 0 0 1 0;
+    }
+    PlanDialog #plan-body {
+        max-height: 60%;
+        background: $surface;
+        border: none;
+        margin: 0 0 1 0;
+    }
+    PlanDialog .plan-choice {
+        width: 100%;
+        margin: 0 0 0 0;
+    }
+    PlanDialog #plan-hint {
+        color: $ramp-faint;
+        margin: 1 0 0 0;
+    }
+    """
+
+    BINDINGS: ClassVar = [Binding("escape", "tweak", "Keep planning", show=False)]
+
+    def __init__(self, title: str, body: str, resume_label: str) -> None:
+        super().__init__()
+        self.plan_title = title
+        self.body_text = body
+        self.resume_label = resume_label
+        #: Kept for tests: Textual 8.x `Static` does not expose its content back.
+        self.question_text = f"approve this plan? — {title}"
+
+    def _choices(self) -> list[tuple[str, str, str]]:
+        """(key, label, value). The fixed entry equal to the remembered mode drops."""
+        rows = [("y", f"y  Approve — back to {self.resume_label}", "approve")]
+        if self.resume_label != "AUTO":
+            rows.append(("a", "a  Approve into AUTO", "auto"))
+        if self.resume_label != "MANUAL":
+            rows.append(("m", "m  Approve into MANUAL", "manual"))
+        rows.append(("t", "t  Tweak the plan", "tweak"))
+        return rows
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(safe(self.plan_title), id="plan-title")
+            with VerticalScroll(id="plan-body"):
+                yield Markdown(self.body_text)
+            for _key, label, value in self._choices():
+                yield Button(
+                    label,
+                    id=f"choice-{value}",
+                    classes="plan-choice",
+                    variant="warning" if value == "auto" else "primary" if value == "approve" else "default",
+                )
+            yield Static(
+                styled("faint", "full plan is in PLAN.md · esc = keep planning"),
+                id="plan-hint",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#choice-approve", Button).focus()
+
+    def on_button_pressed(self, event: object) -> None:
+        button_id = str(getattr(getattr(event, "button", None), "id", "") or "")
+        if button_id.startswith("choice-"):
+            self.dismiss(button_id.removeprefix("choice-"))
+
+    def on_key(self, event: Key) -> None:
+        # Letters answer directly; matched by character so shifted/keypad variants
+        # cannot miss (see ChoiceDialog's punctuation-trap comment).
+        char = (event.character or "").lower()
+        for key, _label, value in self._choices():
+            if char == key:
+                event.stop()
+                self.dismiss(value)
+                return
+
+    def action_tweak(self) -> None:
+        self.dismiss("tweak")

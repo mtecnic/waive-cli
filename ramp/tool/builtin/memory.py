@@ -28,6 +28,11 @@ class MemoryTool(ToolBase[MemoryInput]):
     toolset = "memory"
     permission_action = "write"
     input_model = MemoryInput
+    # Survives plan mode with no per-call check, unlike the other tools that set this:
+    # memory writes land in the profile directory, never the workspace, and plan mode's
+    # guarantee is about the project. A planning agent that cannot remember what it
+    # learned re-derives it next session.
+    gates_itself_in_plan_mode = True
 
     async def run(self, args: MemoryInput, context: ToolContext) -> ToolResult:
         store = context.memory
@@ -53,7 +58,20 @@ class MemoryTool(ToolBase[MemoryInput]):
         if args.action == "remove":
             if store.remove(args.scope, args.content):
                 return ToolResult(content=f"removed from {args.scope}")
-            return ToolResult(content="no matching entry found", is_error=True)
+            # Removal is exact-match; a near-miss got a bare "not found" and the
+            # model's next call was always `show` to see what IS stored. Save the
+            # round trip by including the stored entries that share a word.
+            words = set(args.content.lower().split())
+            stored = store.read(args.scope).splitlines()
+            close = [
+                line for line in stored
+                if words & set(line.lower().split())
+            ][:3]
+            hint = ("\nStored entries that look close:\n" + "\n".join(close)) if close else ""
+            return ToolResult(
+                content=f"no matching entry found (removal is exact-match).{hint}",
+                is_error=True,
+            )
 
         raise ToolError(
             ToolErrorKind.INVALID_ARGS, f"action must be add, remove or show (got {args.action!r})"

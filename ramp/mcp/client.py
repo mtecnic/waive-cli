@@ -29,7 +29,11 @@ from ramp.util.proc import release
 
 log = get_logger(__name__)
 
-CONNECT_TIMEOUT = 30.0
+# 15, not 30: a healthy stdio server initializes in about a second (measured), and a
+# cold `npx` fetch fits comfortably. The cost of too-long is real -- a dead server
+# used to hold startup for the full window -- while too-short only delays one
+# optional extension until the next launch.
+CONNECT_TIMEOUT = 15.0
 CALL_TIMEOUT = 120.0
 #: Per-line ceiling for a server's stdout. One JSON-RPC response is one line, and a tool
 #: returning a file easily passes asyncio's 64 KiB default.

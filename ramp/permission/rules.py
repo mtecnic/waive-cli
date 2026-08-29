@@ -27,7 +27,7 @@ class PermissionRule:
             return True
         if resource is None:
             return False
-        return _match_path(resource, self.path_pattern)
+        return match_path(resource, self.path_pattern)
 
     @property
     def specificity(self) -> tuple[int, int, int]:
@@ -42,7 +42,7 @@ class PermissionRule:
         return (1 if self.path_pattern else 0, literal, 0 if self.action == "*" else 1)
 
 
-def _match_path(resource: str, pattern: str) -> bool:
+def match_path(resource: str, pattern: str) -> bool:
     """Glob match that behaves the way people expect for ``**``.
 
     ``fnmatch`` treats ``*`` as matching separators too, so ``**/`` prefixes are

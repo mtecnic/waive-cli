@@ -48,8 +48,14 @@ SPECS: tuple[ModeSpec, ...] = (
     ModeSpec(
         Mode.PLAN,
         "PLAN",
-        "investigate only — editing and shell tools are withheld",
-        permission="safe",
+        "investigate freely, change nothing — notes and memory stay writable",
+        # Its own preset, not `safe`. Plan mode's guarantee comes from the registry
+        # withholding mutating tools, so `safe`'s ask-for-everything added prompts on
+        # top of a gate that had already decided -- web_fetch stopped a supposedly
+        # unattended investigation to ask about a read. Under `plan`, nothing that
+        # survives the gate needs a human: reads and network are auto, and the tools
+        # that write notes gate themselves per call.
+        permission="plan",
         plan=True,
         role="accent",
     ),

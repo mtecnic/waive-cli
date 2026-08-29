@@ -40,13 +40,17 @@ feature, and `ARCH.md` credits each design principle to its source.
 
 ## What it does
 
-**Writes code, and checks its own work.** 17 built-in tools: `read_file`, `write_file`,
-`patch`, `search_files`, `list_dir`, `terminal` (foreground and background), `process`,
-`diagnostics`, `todo`, `memory`, `session_search`, `skill`, `skill_write`, `delegate`,
-`web_search`, `web_fetch`, `browser`. Plus any MCP server you point it at.
+**Writes code, and checks its own work.** 18 built-in tools: `read_file`, `write_file`,
+`patch` (single or batched edits), `search_files`, `list_dir`, `terminal` (foreground
+and background), `process`, `diagnostics`, `todo`, `memory`, `session_search`, `skill`,
+`skill_write`, `delegate`, `exit_plan`, `web_search`, `web_fetch`, `browser` (including
+key-press and console capture). Plus any MCP server you point it at — connected in the
+background, so a slow or dead server never delays startup.
 
 **Sees.** Reference an image with `@screenshot.png` and it goes to the model as an
-image, not a filename — so "why does this look wrong" is answerable.
+image, not a filename — and the agent can look at images it produced or found itself:
+`read_file` on a PNG/JPEG attaches the picture instead of refusing a binary. "Why does
+this look wrong" is answerable in both directions.
 
 **Finds your models and places them.** `ramp scan` reads the kernel's neighbour table
 for hosts that are known to exist, eliminates dead ports with a TCP handshake, and asks
@@ -71,7 +75,7 @@ or the agent's own `session_search`). `ramp archive` mirrors them all into a git
 you control — JSONL, one file per session, optionally pushed to a private remote.
 
 **Reads procedures.** 30 packaged skills, plus anything in `~/.claude/skills`,
-`~/.agents/skills` or your own `.ramp/skills`. An index sits in the prompt; the full
+`~/.agents/skills`, `~/.openclaw/skills` or your own `.ramp/skills`. An index sits in the prompt; the full
 text is fetched only when it is needed.
 
 **Is hard to lose work with.** Git checkpoints before the first mutating action of a
@@ -95,7 +99,11 @@ ramp discover HOST:PORT      # probe one endpoint
 ramp models | tools | skills | sessions | config | profiles
 
 ramp undo               # revert the last turn   ramp checkpoints
-ramp archive on|sync|status|scan                 # conversation mirror
+ramp init               # write an AGENTS.md for this project
+ramp check              # environment self-test
+ramp watch              # act on file changes as they happen
+ramp memory list|add|forget                      # durable facts
+ramp archive init|on|off|sync|status|detail|scan # conversation mirror
 ramp cron add NAME "PROMPT" -s daily             # scheduled runs
 ramp mcp add NAME COMMAND [ARGS...]              # MCP servers
 ```
@@ -127,7 +135,12 @@ archive:
 ```
 
 Plan mode (`ramp run --plan`, or ctrl+p in the TUI) withholds every mutating tool, so
-the agent can investigate a change it cannot make.
+the agent can investigate a change it cannot make. When its plan is ready it calls
+`exit_plan`: the TUI shows the plan for approval — into the mode you came from, AUTO,
+or MANUAL, or keep planning. Approval seeds the task list from the plan's checkboxes,
+writes PLAN.md, takes a checkpoint, and the plan rides every request until the list is
+done. Headless, `ramp run --plan` prints the plan; add `--execute` (or `--auto`/
+`--safe`) to approve it and carry it out in one run.
 
 **A note on the archive:** it is not encrypted and it is not filtered. It holds whatever
 the agent saw — files it read, terminal output, anything you pasted. `ramp archive scan`
@@ -139,11 +152,13 @@ guarantee. Keep the remote private.
 ```bash
 uv venv && uv pip install -e ".[dev]"     # the venv the tests run in
 
-uv run pytest tests/          # 1838 tests, hermetic, random order
+uv run pytest tests/          # ~2,100 tests, hermetic, random order
 uv run pytest -m live         # against a real endpoint
 uv run ruff check ramp/ tests/ scripts/ evals/
 uv run mypy ramp/
-uv run python scripts/deadcode.py
+uv run python scripts/deadcode.py     # unreferenced symbols — must stay clean
+uv run python scripts/duplication.py  # same logic twice — must stay clean
+uv run python scripts/uncalled.py     # wired but never invoked — must stay clean
 uv run python evals/run.py    # agent task corpus against a live model
 ```
 

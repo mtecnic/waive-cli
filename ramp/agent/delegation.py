@@ -63,6 +63,7 @@ class DelegationResult:
     seconds: float = 0.0
     write: bool = False
     files_changed: list[str] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
     diff: str = ""
     workdir: str = ""
     """Where the work landed.
@@ -80,6 +81,10 @@ class SubagentOutcome:
 
     summary: str
     files_changed: list[str] = field(default_factory=list)
+    #: Files whose changes did NOT land, with git's first line of why. A skip is a
+    #: named fact the parent reacts to; the old shape -- the whole diff vetoed by one
+    #: colliding artefact -- was a silent loss of everyone else's work.
+    skipped: list[tuple[str, str]] = field(default_factory=list)
     diff: str = ""
     workdir: str = ""
 
@@ -162,6 +167,7 @@ class Delegator:
             summary=outcome.summary,
             write=task.write,
             files_changed=outcome.files_changed,
+            skipped=outcome.skipped,
             diff=outcome.diff,
             workdir=outcome.workdir,
             seconds=loop.time() - started,
@@ -251,5 +257,12 @@ def render(results: list[DelegationResult]) -> str:
                 )
             else:
                 block += "\n\n[it changed no files]"
+            if result.skipped:
+                # Named, per file, with git's reason: the parent decides whether to
+                # re-run, hand-apply, or drop -- silence decided for it before.
+                lines = "\n".join(f"- {path}: {reason}" for path, reason in result.skipped)
+                block += (
+                    f"\n\nThese files did NOT apply (everything above did):\n{lines}"
+                )
         blocks.append(block)
     return "\n\n".join(blocks)

@@ -7,6 +7,13 @@ commands without reading the source.
 Enter submits and Shift+Enter inserts a newline, which is the convention every chat
 client has trained people on. The box grows with its content up to a cap, so a short
 prompt does not waste half the screen.
+
+A large paste collapses to a marker -- ``<User pasted #1: 212 lines, 12.1kb>`` -- and
+expands back to the full text only in what is *sent*. The full blob is the one thing the
+box holds that the user never wants to read or edit there: it fills the cap instantly,
+scrolls the draft out of view, and a stray keystroke inside it corrupts data the user
+cannot see. Deleting the marker deletes the paste, which is also the only way a 12kb
+mispaste can be undone with one key.
 """
 
 from __future__ import annotations
@@ -23,6 +30,13 @@ from textual.widgets import TextArea
 MIN_HEIGHT = 1
 MAX_HEIGHT = 12
 HISTORY_LIMIT = 200
+
+# A paste bigger than either of these collapses to a one-line marker instead of landing
+# in the box. Both matter: a stack trace is many short lines, a minified blob is one
+# enormous one. Below both, the paste is something the user will want to edit in place
+# -- a path, a command, an error message -- and collapsing it would only add a step.
+PASTE_COLLAPSE_LINES = 6
+PASTE_COLLAPSE_CHARS = 1_000
 
 
 @dataclass
@@ -87,9 +101,14 @@ class PromptInput(TextArea):
     ]
 
     class Submitted(Message):
-        def __init__(self, text: str) -> None:
+        """``text`` is the real prompt, pastes expanded. ``display`` is what the
+        transcript should show -- the collapsed form, so a 12kb paste does not become
+        a 12kb transcript entry."""
+
+        def __init__(self, text: str, display: str | None = None) -> None:
             super().__init__()
             self.text = text
+            self.display = display if display is not None else text
 
     # One is picked per session. Rotating on every keystroke would be motion for its
     # own sake; a different greeting each time you open the app is just pleasant.
@@ -117,6 +136,10 @@ class PromptInput(TextArea):
         )
         self.prompt_history = History()
         self.completions = completions or []
+        # Collapsed pastes, marker -> full text. Kept for the widget's lifetime rather
+        # than popped at submit, so a prompt recalled from history still expands.
+        self.pastes: dict[str, str] = {}
+        self._paste_count = 0
         # A suggested next prompt, shown as ghost text in the placeholder. Held
         # separately from the placeholder so accepting it cannot pick up a greeting.
         self.suggestion = ""
@@ -134,15 +157,53 @@ class PromptInput(TextArea):
         lines = max(MIN_HEIGHT, min(MAX_HEIGHT, self.document.line_count))
         self.styles.height = lines
 
+    async def _on_paste(self, event: events.Paste) -> None:
+        """Collapse a large paste to a marker; small ones insert as themselves.
+
+        This is NOT an override in the Python sense, and treating it as one inserts
+        every paste twice: Textual's `_get_dispatch_methods` walks the MRO and calls
+        each class's own ``_on_paste``, so TextArea's handler runs after this one
+        regardless. A small paste therefore just returns and lets the base insert;
+        a large one calls ``prevent_default()``, which is the documented way to break
+        that dispatch chain -- never ``super()._on_paste()``, which the dispatcher
+        turns into a second insert.
+        """
+        text = event.text
+        lines = len(text.splitlines()) or 1
+        if lines <= PASTE_COLLAPSE_LINES and len(text) <= PASTE_COLLAPSE_CHARS:
+            return  # the base handler inserts it, once
+        event.prevent_default()
+        event.stop()
+        if self.read_only:
+            return
+        self._paste_count += 1
+        marker = f"<User pasted #{self._paste_count}: {lines} lines, {_size(text)}>"
+        self.pastes[marker] = text
+        # Insert the way the base handler does, so selection replacement, undo and
+        # cursor placement all behave exactly as an ordinary paste would.
+        if result := self._replace_via_keyboard(marker, *self.selection):
+            self.move_cursor(result.end_location)
+            self.focus()
+
+    def expand_pastes(self, text: str) -> str:
+        """Every marker still present becomes its full text. A deleted marker is a
+        deleted paste -- nothing is re-attached behind the user's back."""
+        for marker, full in self.pastes.items():
+            if marker in text:
+                text = text.replace(marker, full)
+        return text
+
     # --- actions --------------------------------------------------------------------
 
     def action_submit(self) -> None:
-        text = self.text.strip()
-        if not text:
+        shown = self.text.strip()
+        if not shown:
             return
-        self.prompt_history.add(text)
+        # History keeps the collapsed form: recalling a prompt should restore the short
+        # draft, not refill the box with the blob it existed to keep out.
+        self.prompt_history.add(shown)
         self.text = ""
-        self.post_message(self.Submitted(text))
+        self.post_message(self.Submitted(self.expand_pastes(shown), display=shown))
 
     def action_newline(self) -> None:
         self.insert("\n")
@@ -172,9 +233,18 @@ class PromptInput(TextArea):
             self.move_cursor(self.document.end)
 
     def suggest(self, text: str) -> None:
-        """Offer a next prompt as ghost text, or clear the offer with ""."""
+        """Offer a next prompt as ghost text, or clear the offer with "".
+
+        The tab hint is part of the offer, not decoration: the greeting is ALSO ghost
+        text, reads exactly like an AI suggestion, and tab on it silently does nothing
+        -- reported as "tab doesn't make the suggestion live" by a user looking at the
+        greeting. The one ghost that accepts is the one that says so; the one that
+        doesn't, doesn't claim to.
+        """
         self.suggestion = text.strip()
-        self.placeholder = self.suggestion or self.greeting
+        self.placeholder = (
+            f"{self.suggestion}   — tab accepts" if self.suggestion else self.greeting
+        )
 
     def action_complete(self) -> None:
         """Accept a suggestion, or complete a slash command.
@@ -215,6 +285,12 @@ class PromptInput(TextArea):
             event.prevent_default()
         else:
             await super()._on_key(event)
+
+
+def _size(text: str) -> str:
+    """Human size of the pasted text, as bytes on the wire rather than characters."""
+    count = len(text.encode("utf-8"))
+    return f"{count}b" if count < 1024 else f"{count / 1024:.1f}kb"
 
 
 def _common_prefix(values: list[str]) -> str:

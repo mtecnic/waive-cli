@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.diagnostics import run_diagnostics
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
-from ramp.util.fs import PathEscapeError, resolve_in_workspace
 
 
 class DiagnosticsInput(BaseModel):
@@ -38,12 +37,7 @@ class DiagnosticsTool(ToolBase[DiagnosticsInput]):
     async def run(self, args: DiagnosticsInput, context: ToolContext) -> ToolResult:
         targets: list[str] = []
         for raw in args.paths or []:
-            try:
-                resolve_in_workspace(
-                    raw, context.workdir, allow_outside=context.allow_outside_workspace
-                )
-            except PathEscapeError as exc:
-                raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
+            await resolve_readable(raw, context)
             targets.append(raw)
 
         report = await run_diagnostics(

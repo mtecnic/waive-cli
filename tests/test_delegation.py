@@ -148,7 +148,7 @@ class TestApplyingWorkBack:
             (wt.path / "alpha.py").write_text("alpha edited by subagent\n")
             (wt.path / "gamma.py").write_text("brand new\n")
 
-            changed = await apply_to(wt, repo)
+            changed, _skipped = await apply_to(wt, repo)
 
             assert changed == ["alpha.py", "gamma.py"]
             assert (repo / "alpha.py").read_text() == "alpha edited by subagent\n"
@@ -192,7 +192,7 @@ class TestApplyingWorkBack:
             (two.path / "alpha.py").write_text("from two\n")
 
             await apply_to(one, repo)
-            with pytest.raises(WorktreeError, match="none of them were applied"):
+            with pytest.raises(WorktreeError, match="none of the subagent's changes"):
                 await apply_to(two, repo)
 
             assert (repo / "alpha.py").read_text() == "from one\n"
@@ -227,7 +227,7 @@ class TestApplyingWorkBack:
             (wt.path / "__pycache__").mkdir()
             (wt.path / "__pycache__" / "alpha.pyc").write_bytes(bytes(range(256)))
 
-            changed = await apply_to(wt, repo)
+            changed, _skipped = await apply_to(wt, repo)
 
             assert changed == ["alpha.py"]
             assert (repo / "alpha.py").read_text() == "alpha with a docstring\n"
@@ -246,8 +246,8 @@ class TestApplyingWorkBack:
                 (tree.path / "__pycache__").mkdir()
                 (tree.path / "__pycache__" / f"{name}.pyc").write_bytes(b"\x00junk")
 
-            assert await apply_to(one, repo) == ["alpha.py"]
-            assert await apply_to(two, repo) == ["beta.py"]
+            assert (await apply_to(one, repo))[0] == ["alpha.py"]
+            assert (await apply_to(two, repo))[0] == ["beta.py"]
             assert (repo / "alpha.py").read_text() == "alpha documented\n"
             assert (repo / "beta.py").read_text() == "beta documented\n"
         finally:
@@ -262,7 +262,7 @@ class TestApplyingWorkBack:
             blob = bytes(range(256)) * 4
             (wt.path / "asset.png").write_bytes(blob)
 
-            assert await apply_to(wt, repo) == ["asset.png"]
+            assert await apply_to(wt, repo) == (["asset.png"], [])
             assert (repo / "asset.png").read_bytes() == blob
         finally:
             await remove(wt)
@@ -270,7 +270,7 @@ class TestApplyingWorkBack:
     async def test_doing_nothing_applies_nothing(self, repo: Path) -> None:
         wt = await create(repo, "s1")
         try:
-            assert await apply_to(wt, repo) == []
+            assert await apply_to(wt, repo) == ([], [])
         finally:
             await remove(wt)
 
@@ -846,3 +846,123 @@ class TestTheLabel:
         ]
 
         assert len({_subagent_label(g) for g in goals}) == 3
+
+
+class TestPerFileApply:
+    """One colliding file no longer vetoes everyone else's work.
+
+    The recorded failure: a stray `.pyc` collided with the parent's tree and the
+    ENTIRE diff was rejected, a good one-line edit included. Now the whole patch is
+    tried first (clean case unchanged, still atomic), and on failure each file lands
+    or is skipped individually, with git's reason attached to every skip.
+    """
+
+    async def test_the_clean_files_land_and_the_collision_is_named(
+        self, repo: Path
+    ) -> None:
+        one, two = await create(repo, "s1"), await create(repo, "s2")
+        try:
+            # s1 creates the collision target; s2 makes one colliding change and one
+            # perfectly good, unrelated edit.
+            (one.path / "shared.txt").write_text("from one\n")
+            (two.path / "shared.txt").write_text("from two\n")
+            (two.path / "good.py").write_text("value = 42\n")
+
+            await apply_to(one, repo)
+            applied, skipped = await apply_to(two, repo)
+
+            assert applied == ["good.py"]
+            assert (repo / "good.py").read_text() == "value = 42\n"
+            assert [path for path, _ in skipped] == ["shared.txt"]
+            assert skipped[0][1], "the skip must carry git's reason"
+            # And the collision target is untouched -- s1's version survives.
+            assert (repo / "shared.txt").read_text() == "from one\n"
+        finally:
+            await remove(one)
+            await remove(two)
+
+    async def test_a_fully_clean_patch_never_enters_the_per_file_path(
+        self, repo: Path
+    ) -> None:
+        """The fast path is the atomic whole-patch apply, exactly as before."""
+        wt = await create(repo, "s1")
+        try:
+            (wt.path / "a.py").write_text("a = 1\n")
+            (wt.path / "b.py").write_text("b = 2\n")
+            applied, skipped = await apply_to(wt, repo)
+            assert sorted(applied) == ["a.py", "b.py"]
+            assert skipped == []
+        finally:
+            await remove(wt)
+
+    def test_split_patch_carves_a_multi_file_diff(self) -> None:
+        from ramp.agent.worktree import _split_patch
+
+        patch = (
+            "diff --git a/x.py b/x.py\nindex 000..111 100644\n--- a/x.py\n+++ b/x.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
+            "diff --git a/y.py b/y.py\nnew file mode 100644\nindex 000..222\n"
+            "--- /dev/null\n+++ b/y.py\n@@ -0,0 +1 @@\n+created\n"
+        )
+        pieces = _split_patch(patch)
+        assert [path for path, _ in pieces] == ["x.py", "y.py"]
+        assert pieces[0][1].startswith("diff --git a/x.py")
+        assert "+created" in pieces[1][1]
+
+
+class TestTeardownSettlesTheInbox:
+    """The terminal event now means the bookkeeping is done too.
+
+    The recorded leak: 20 durable_inbox rows stuck `pending` forever and four
+    10-second stop timeouts — the drainer saw TurnComplete, tore the actor down,
+    and the settle at the end of run_turn never ran. The hermetic pin is the
+    ORDERING: run_turn settles before it publishes.
+    """
+
+    async def test_the_success_path_settles_before_publishing(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """True ordering pin: if the settle raises, the terminal event must never
+        have gone out — under the old order TurnComplete was already published."""
+        from ramp.session import events as ev_module
+        from tests.scripted import ScriptedProvider, text_turn
+        from tests.scripted import run_turn as scripted_run_turn
+
+        store, build, _workspace = harness
+        loop = build(ScriptedProvider(text_turn("done")))
+
+        original_complete = store.complete_entry
+
+        async def failing_complete(entry_id, **kwargs):
+            if kwargs.get("result") == "ok":
+                raise RuntimeError("settle exploded")
+            return await original_complete(entry_id, **kwargs)
+
+        store.complete_entry = failing_complete  # type: ignore[method-assign]
+
+        events = await scripted_run_turn(store, loop, "hello")
+
+        assert not any(isinstance(e, ev_module.TurnComplete) for e in events), (
+            "a failed settle must mean no TurnComplete was published"
+        )
+        assert any(isinstance(e, ev_module.ErrorEvent) for e in events)
+
+    @pytest.mark.live
+    async def test_a_live_delegated_turn_leaves_no_pending_row(self, repo: Path) -> None:
+        import asyncio as _asyncio
+
+        from ramp.agent.delegation import DelegationTask
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=repo)
+        try:
+            runner = runtime.subagent_runner()
+            await _asyncio.wait_for(
+                runner(DelegationTask(goal="reply with the single word DONE and stop")),
+                timeout=240,
+            )
+            cursor = await runtime.store.db.execute(
+                "SELECT COUNT(*) FROM durable_inbox WHERE kind='prompt' "
+                "AND status IN ('pending','executing')"
+            )
+            assert (await cursor.fetchone())[0] == 0, "the prompt row must be settled"
+        finally:
+            await runtime.aclose()

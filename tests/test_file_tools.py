@@ -84,12 +84,23 @@ class TestReadFile:
         assert result.is_error
         assert "binary" in result.content
 
-    async def test_escaping_the_workspace_is_refused(
-        self, registry: ToolRegistry, context: ToolContext
+    async def test_escaping_the_workspace_is_policy_not_blanket(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
     ) -> None:
-        result = await registry.execute("read_file", {"path": "/etc/passwd"}, context)
-        assert result.is_error
-        assert "outside the workspace" in result.content
+        """Outside reads are governed by `external_directory` now, not hard-refused:
+        allowed under `auto` (this fixture's mode), refused under `safe` -- the full
+        matrix lives in tests/test_external.py."""
+        allowed = await registry.execute("read_file", {"path": "/etc/hostname"}, context)
+        assert not allowed.is_error
+
+        strict = ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="safe"), non_interactive=True),
+        )
+        refused = await registry.execute("read_file", {"path": "/etc/hostname"}, strict)
+        assert refused.is_error
+        assert "external_directory" in refused.content
 
 
 class TestWriteFile:
@@ -399,3 +410,46 @@ class TestListDir:
         (workspace / "__pycache__").mkdir()
         result = await registry.execute("list_dir", {"all": True}, context)
         assert "__pycache__/" in result.content
+
+
+class TestSearchLiteralFallback:
+    """A pattern that does not parse as a regex is retried as a literal, and says so.
+
+    The live case: the model pasted `(?:export type { GameState` — a code snippet,
+    braces and all — and got `rg: regex parse error` back, costing the round trip.
+    The question actually being asked ("where is this text?") has an answer.
+    """
+
+    async def test_an_unparseable_pattern_finds_its_literal_text(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        (workspace / "a.ts").write_text("export type { GameState } from './state';\n")
+        result = await registry.execute(
+            "search_files", {"pattern": "export type { GameState", "path": "."}, context
+        )
+        assert not result.is_error, result.content
+        assert "did not parse as a regex" in result.content
+        assert "literal" in result.content
+        assert "a.ts" in result.content
+
+    async def test_a_valid_regex_never_carries_the_note(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        (workspace / "a.py").write_text("def alpha():\n    pass\n")
+        result = await registry.execute(
+            "search_files", {"pattern": r"def \w+\(\)", "path": "."}, context
+        )
+        assert not result.is_error
+        assert "did not parse" not in result.content
+
+    async def test_generous_context_is_accepted_now(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        """`context` was capped at 10 while the byte budget already bounded output —
+        the cap only bought a failed round trip for an over-ask (observed live)."""
+        (workspace / "a.py").write_text("\n".join(f"line{i}" for i in range(60)) + "\nNEEDLE\n")
+        result = await registry.execute(
+            "search_files", {"pattern": "NEEDLE", "path": ".", "context": 40}, context
+        )
+        assert not result.is_error, result.content
+        assert "line59" in result.content

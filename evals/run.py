@@ -45,7 +45,17 @@ class Attempt:
     seconds: float
     detail: str = ""
     turns: int = 0
+    # Sum of per-message token counts by who produced them, read back from the session
+    # store after the run. None, never 0, when the store had no counts to sum -- a
+    # recorded zero would read as "generated nothing" and poison any later comparison.
+    # These exist because a 12.1s -> 20.0s median regression sat unexplained for lack
+    # of them: "it got slower" instead of "it generated twice the tokens".
+    tokens_out: int | None = None
+    tokens_in: int | None = None
     error: str = ""
+    # Why this attempt did not run (e.g. "npx not on PATH"). A skip is neither a pass
+    # nor a fail -- reporting it as either would make the corpus lie about coverage.
+    skipped: str = ""
 
 
 @dataclass(slots=True)
@@ -68,6 +78,9 @@ class RunSummary:
 
 
 async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
+    if task.available is not None and (reason := task.available()) is not None:
+        return Attempt(task=task.name, passed=False, seconds=0.0, skipped=reason)
+
     workdir = Path(tempfile.mkdtemp(prefix=f"ramp-eval-{task.name}-"))
     started = time.monotonic()
 
@@ -79,13 +92,50 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
         # workspace is a throwaway temp directory and never the user's project.
         runtime.permission.mode = "auto"
 
+        turns = 0
+        tokens_out: int | None = None
+        tokens_in: int | None = None
         try:
-            _, actor, _ = await runtime.start_session(model_ref=model)
+            session, actor, _ = await runtime.start_session(model_ref=model)
             renderer = HeadlessRenderer(console=console, quiet=True)
-            await asyncio.wait_for(
-                renderer.run(actor, task.prompt), timeout=task.max_seconds
-            )
+            if task.goal_until is not None:
+                # Multi-turn: the same GoalRunner the CLI's `ramp goal --until` uses,
+                # verified by the shell command between turns. task.check() below is
+                # still the on-disk truth -- the goal loop's own verdict is not trusted.
+                from ramp.agent.goal import GoalRunner, TurnResult
+                from ramp.cli.loop import CommandCheck
+
+                async def one_turn(prompt: str) -> TurnResult:
+                    text = await renderer.run(actor, prompt)
+                    return TurnResult(
+                        text=text,
+                        files_changed=list(renderer.last_files_changed),
+                        hit_limit=renderer.last_hit_limit,
+                    )
+
+                check_cmd = CommandCheck(command=task.goal_until, workdir=workdir)
+                await asyncio.wait_for(
+                    GoalRunner(
+                        runner=one_turn,
+                        verify=check_cmd.run,
+                        max_turns=task.goal_turns,
+                    ).run(task.prompt),
+                    timeout=task.max_seconds,
+                )
+            else:
+                await asyncio.wait_for(
+                    renderer.run(actor, task.prompt), timeout=task.max_seconds
+                )
             await actor.stop()
+            # Read the transcript back before the runtime closes: turns and tokens are
+            # what make a slow run attributable. Only measured numbers are recorded --
+            # a message row without a count contributes nothing rather than a guess.
+            messages = await runtime.store.get_messages(session.id, limit=10_000)
+            turns = sum(1 for m in messages if m.role == "assistant")
+            out = [m.tokens for m in messages if m.role == "assistant" and m.tokens]
+            other = [m.tokens for m in messages if m.role != "assistant" and m.tokens]
+            tokens_out = sum(out) if out else None
+            tokens_in = sum(other) if other else None
         finally:
             await runtime.aclose()
 
@@ -96,6 +146,9 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             passed=result.passed,
             seconds=time.monotonic() - started,
             detail=result.detail[:400],
+            turns=turns,
+            tokens_out=tokens_out,
+            tokens_in=tokens_in,
         )
 
     except TimeoutError:
@@ -148,7 +201,9 @@ async def main() -> int:
             attempt = await run_task(task, args.model, args.keep)
             summary.attempts.append(attempt)
 
-            if attempt.passed:
+            if attempt.skipped:
+                console.print(f"  [yellow]∅ skipped[/] [dim]{attempt.skipped}[/]")
+            elif attempt.passed:
                 console.print(f"  [green]✓ pass[/] [dim]{attempt.seconds:.0f}s[/]")
             else:
                 reason = attempt.error or attempt.detail.split("\n")[0]
@@ -159,16 +214,21 @@ async def main() -> int:
     table.add_column("result")
     table.add_column("time", justify="right")
     for attempt in summary.attempts:
-        table.add_row(
-            attempt.task,
-            "[green]pass[/]" if attempt.passed else "[red]fail[/]",
-            f"{attempt.seconds:.0f}s",
+        verdict = (
+            "[yellow]skip[/]" if attempt.skipped
+            else "[green]pass[/]" if attempt.passed
+            else "[red]fail[/]"
         )
+        table.add_row(attempt.task, verdict, f"{attempt.seconds:.0f}s")
     console.print()
     console.print(table)
+    ran = [a for a in summary.attempts if not a.skipped]
+    skips = len(summary.attempts) - len(ran)
+    passed = sum(1 for a in ran if a.passed)
     console.print(
-        f"\n[bold]{summary.passed}/{summary.total} passed "
-        f"({summary.rate:.0%})[/]  ·  model {summary.model}"
+        f"\n[bold]{passed}/{len(ran)} passed[/]"
+        + (f"  ·  {skips} skipped" if skips else "")
+        + f"  ·  model {summary.model}"
     )
 
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +236,7 @@ async def main() -> int:
         handle.write(json.dumps(asdict(summary)) + "\n")
     console.print(f"[dim]appended to {RESULTS.name}[/]")
 
-    return 0 if summary.passed == summary.total else 1
+    return 0 if passed == len(ran) else 1
 
 
 if __name__ == "__main__":

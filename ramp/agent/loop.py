@@ -62,7 +62,7 @@ from ramp.session.actor import SessionActor
 from ramp.session.budget import Budget, schema_digest
 from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
-from ramp.session.store import SessionStore
+from ramp.session.store import TRIMMED_FLAG, SessionStore
 from ramp.tool.base import ToolContext, ToolResult
 from ramp.tool.registry import ToolRegistry
 from ramp.util.log import get_logger
@@ -148,6 +148,14 @@ class AgentLoop:
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
+    #: Resolved paths tools vouched for via `ToolResult.images` -- see `_vouched_images`.
+    _image_vouches: set[str] = field(default_factory=set, init=False, repr=False)
+    #: The approved plan, injected as a per-turn note while its seeded task list is
+    #: unfinished. Set by `agent/plan.land`, restored on resume from the plans table,
+    #: cleared here the moment the list completes.
+    active_plan: str | None = field(default=None, init=False, repr=False)
+    #: The plans-table row backing `active_plan`, so completion can mark it done.
+    active_plan_id: int = field(default=0, init=False, repr=False)
     max_parallel_tools: int = 4
     #: Run lengths that earn a reminder, ascending. Escalating rather than a single
     #: number: a model that ignored the short nudge needs the specifics.
@@ -191,7 +199,7 @@ class AgentLoop:
         await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
 
         try:
-            await self._run(actor, prompt, stats, doom, cancel)
+            complete = await self._run(actor, prompt, stats, doom, cancel)
         except Cancelled:
             await self.store.complete_entry(entry_id, result="cancelled")
             await actor.publish(ev.TurnCancelled(session_id))
@@ -204,7 +212,13 @@ class AgentLoop:
             if self.compaction is not None:
                 await self.compaction.cancel_background()
 
+        # Settle the durable row BEFORE the terminal event goes out. The old order
+        # let a subagent's drainer see TurnComplete, tear the actor down, and leave
+        # the row `pending` forever -- 20 stuck rows and four 10-second stop timeouts
+        # in one week's log. The terminal event now means "everything, including the
+        # bookkeeping, is done".
         await self.store.complete_entry(entry_id, result="ok")
+        await actor.publish(complete)
 
     async def _run(
         self,
@@ -213,7 +227,7 @@ class AgentLoop:
         stats: TurnStats,
         doom: DoomLoopDetector,
         cancel: asyncio.Event,
-    ) -> None:
+    ) -> ev.TurnComplete:
         session_id = actor.session_id
         resolved = await self.providers.resolve(self.model_ref, role=self.role)
         # Before the build, which freezes on its first call. What the ref resolved to is
@@ -244,7 +258,8 @@ class AgentLoop:
                     final_text = (
                         f"Stopped after {stats.iterations} iterations without finishing "
                         f"at {_clock()}. "
-                        "Ask me to continue if this was close, or narrow the task."
+                        "Ask me to continue if this was close, narrow the task, or "
+                        "rerun with --extend to allow more."
                     )
                     break
                 # Silently. The model is never told a ceiling exists: told it had ten
@@ -266,7 +281,12 @@ class AgentLoop:
             # Rendered before measuring, not at the send site. The note is part of the
             # request -- a task list plus batching advice is a few hundred tokens -- so
             # costing the request without it under-reports every turn that carries one.
-            note = notes.render(self.tool_context.todos, solo_rounds=stats.solo_rounds)
+            self._retire_plan_if_done()
+            note = notes.render(
+                self.tool_context.todos,
+                solo_rounds=stats.solo_rounds,
+                plan=self.active_plan,
+            )
             usage = await self._measure(history, system, resolved, note=note)
 
             if await self._maybe_compact(actor, session_id, history, usage):
@@ -282,9 +302,21 @@ class AgentLoop:
             if not usage.fits():
                 history, dropped = budgeting.trim_to_fit(history, usage)
                 if dropped:
+                    # Persisted, marker-first (mirrors compaction's summary-then-hide
+                    # ordering: a crash between the two leaves a harmless duplicate
+                    # marker, never silently-vanished rows). Without persistence the
+                    # SAME rows were re-dropped every iteration while the model was
+                    # told nothing -- observed climbing 102%..123% on a subagent that
+                    # also had no compaction engine.
+                    notice = budgeting.trim_notice(len(dropped))
+                    stored_notice = await self.store.add_message(session_id, notice)
+                    dropped_ids = [m.id for m in dropped if m.id is not None]
+                    await self.store.hide_messages(dropped_ids)
+                    await self.store.flag_messages(dropped_ids, TRIMMED_FLAG)
+                    history = [*history, stored_notice] if stored_notice else history
                     await actor.publish(
                         ev.StatusEvent(
-                            f"context full -- dropped {dropped} old message(s) to fit",
+                            f"context full -- dropped {len(dropped)} old message(s) to fit",
                             "warning",
                         )
                     )
@@ -334,30 +366,43 @@ class AgentLoop:
                     final_text += "\n\n[response was cut off by the token limit]"
                 break
 
-            await self._execute_calls(
+            stop_text = await self._execute_calls(
                 actor, session_id, completion.tool_calls, doom, cancel, stats
             )
+            if stop_text is not None:
+                final_text = stop_text
+                break
 
             if self._recovering:
                 step = Step.RECOVERING
 
-        await actor.publish(
-            ev.TurnComplete(
-                session_id=session_id,
-                text=final_text,
-                iterations=stats.iterations,
-                prompt_tokens=stats.prompt_tokens,
-                completion_tokens=stats.completion_tokens,
-                duration_ms=stats.duration_ms,
-                context_used=usage.used if usage else 0,
-                context_window=resolved.context_window,
-                context_measured=usage.measured if usage else False,
-                files_changed=list(stats.files_changed),
-                hit_iteration_limit=hit_limit,
-            )
+        return ev.TurnComplete(
+            session_id=session_id,
+            text=final_text,
+            iterations=stats.iterations,
+            prompt_tokens=stats.prompt_tokens,
+            completion_tokens=stats.completion_tokens,
+            duration_ms=stats.duration_ms,
+            context_used=usage.used if usage else 0,
+            context_window=resolved.context_window,
+            context_measured=usage.measured if usage else False,
+            files_changed=list(stats.files_changed),
+            hit_iteration_limit=hit_limit,
         )
 
     # --- sampling ------------------------------------------------------------------
+
+    @property
+    def _vouched_images(self) -> frozenset[str]:
+        """Paths tools have vouched for via `ToolResult.images` this loop.
+
+        Collected in `_record_tool_message`, resolved so the comparison in
+        `images._eligible` cannot be defeated by a relative spelling. Loop-lifetime,
+        not persisted: on a fresh session the vouching tool call happens again if the
+        model wants the picture again -- and `attach` only looks at the current turn
+        anyway.
+        """
+        return frozenset(self._image_vouches)
 
     def _image_roots(self) -> list[Path]:
         """Directories whose image markers a *tool* is allowed to attach.
@@ -386,7 +431,9 @@ class AgentLoop:
         # parts here, at the last possible moment. Doing it earlier would put a list in a
         # TEXT column and a base64 blob in the full-text index.
         messages, images = attach_images(
-            to_openai_messages(history, system), trusted_roots=self._image_roots()
+            to_openai_messages(history, system),
+            trusted_roots=self._image_roots(),
+            trusted_paths=self._vouched_images,
         )
         # After attachment, never before: `attach` treats the last user message as the
         # start of the current turn, so a note added first would move that boundary past
@@ -495,16 +542,18 @@ class AgentLoop:
         doom: DoomLoopDetector,
         cancel: asyncio.Event,
         stats: TurnStats,
-    ) -> None:
-        """Run this turn's tool calls.
+    ) -> str | None:
+        """Run this turn's tool calls. Returns final text when a call ends the turn.
 
         Sets `_recovering` so the next sample can decide whether to think.
 
-        Returns nothing. It used to promise "True if the turn should stop", and the only
-        `return True` went with the doom-loop veto when that was replaced by an advisory.
-        The remaining answer was always False, so the caller's `if stopped:` branch could
-        not be reached -- a documented contract that no longer had any way to be
-        exercised, which is worse than none.
+        The stop contract has history: it used to promise "True if the turn should
+        stop", the only producer (the doom-loop veto) was deleted, and the dead
+        contract was removed because a promise with no producer is worse than none.
+        It returns now because a producer exists again -- `exit_plan` sets
+        `metadata["turn_final"]`, and sampling again after it would run the model
+        against a system prompt that still describes plan mode. The behavioural test
+        for that producer is what keeps this honest.
         """
         _check_cancel(cancel)
 
@@ -561,6 +610,35 @@ class AgentLoop:
         else:
             stats.solo_rounds = 0
 
+        # Outcomes recorded before the progress check on purpose: the runs survive
+        # `progressed()` either way, and the reminder list must exist before the
+        # injection gate below splits on kind.
+        outcome_reminders = [
+            reminder
+            for call, result, _ in results
+            if (
+                reminder := doom.record_outcome(
+                    call.name, call.arguments, result.content, is_error=result.is_error
+                )
+            )
+            is not None
+        ]
+        for call, _result, _duration in results:
+            # The raw dict, not the validated model: the counter only needs the
+            # resource's spelling, and re-validating every call to ask for it would
+            # cost more than the advisory is worth.
+            resource = None
+            if call.ok:
+                for key in ("path", "url", "command"):
+                    value = call.arguments.get(key)
+                    if isinstance(value, str) and value:
+                        resource = value
+                        break
+            if (
+                reminder := doom.record_resource(call.name, resource)
+            ) is not None:
+                outcome_reminders.append(reminder)
+
         failed = any(result.is_error for _, result, _ in results)
         # A file moved, so anything before it is no longer evidence of being stuck.
         # Without this, "edit, re-run the check" trips the detector on the third check
@@ -588,17 +666,29 @@ class AgentLoop:
         # depends on in-memory chain state, so unlike the per-turn note it cannot be
         # recomputed from the store later -- if it is not written down, the transcript
         # shows a model changing course for no visible reason.
-        if not made_progress:
-            for reminder in reminders:
-                await self.store.add_message(session_id, doom_message(reminder.text))
-                await actor.publish(
-                    ev.DoomLoopEvent(reminder.tool_name, reminder.repeat_count)
-                )
+        #
+        # The progress gate applies to the *action* reminders only. Outcome reminders
+        # inject regardless: suppressing them whenever an edit landed in the same round
+        # would re-create the exact miss they exist to catch -- eight identical failing
+        # calls, each round also containing a successful edit.
+        if made_progress:
+            reminders = []
+        for reminder in (*reminders, *outcome_reminders):
+            await self.store.add_message(session_id, doom_message(reminder.text))
+            await actor.publish(
+                ev.DoomLoopEvent(reminder.tool_name, reminder.repeat_count)
+            )
 
         _check_cancel(cancel)
         # A failure is the one moment worth thinking about: the next request has to work
         # out what went wrong rather than carry on executing.
         self._recovering = failed
+
+        for _, result, _ in results:
+            final = result.metadata.get("turn_final")
+            if isinstance(final, str) and final:
+                return final
+        return None
 
     async def _run_call(
         self,
@@ -656,6 +746,11 @@ class AgentLoop:
     async def _record_tool_message(
         self, session_id: str, call: ToolCall, result: ToolResult
     ) -> None:
+        for image in result.images:
+            try:
+                self._image_vouches.add(str(Path(image).resolve()))
+            except OSError:
+                continue
         await self.store.add_message(
             session_id,
             Message(
@@ -665,6 +760,25 @@ class AgentLoop:
                 is_error=result.is_error,
             ),
         )
+
+    def _retire_plan_if_done(self) -> None:
+        """Stop injecting the plan once its task list is finished.
+
+        The seeded todo list is the liveness signal -- uniform, because `land()`
+        seeds at least one item for every approved plan. Empty or all-completed
+        means the work the plan described is done (or the model cleared the list,
+        which is accepted: the list IS the signal).
+        """
+        if self.active_plan is None:
+            return
+        items = getattr(self.tool_context.todos, "items", None) or []
+        if items and any(str(state) != "completed" for _, state in items):
+            return
+        self.active_plan = None
+        plan_id, self.active_plan_id = self.active_plan_id, 0
+        if plan_id:
+            task = asyncio.create_task(self.store.set_plan_status(plan_id, "done"))
+            task.add_done_callback(lambda t: t.exception())
 
     async def _checkpoint_if_needed(
         self, actor: SessionActor, calls: list[ToolCall], stats: TurnStats
@@ -679,7 +793,14 @@ class AgentLoop:
         if all(c.name in READ_ONLY_TOOLS for c in calls):
             return False
 
-        checkpoint = await self.checkpointer.take(label=f"before {calls[0].name}")
+        # The approval boundary earns a name `ramp undo` can find: during planning
+        # the workspace is untouched, so the checkpoint before exit_plan IS the
+        # pre-execution state.
+        label = f"before {calls[0].name}"
+        if calls[0].name == "exit_plan":
+            title = str(calls[0].arguments.get("title", ""))[:60]
+            label = f"plan · {title}" if title else "plan approved"
+        checkpoint = await self.checkpointer.take(label=label)
         if checkpoint is None:
             return False
 

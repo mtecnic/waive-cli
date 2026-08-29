@@ -36,20 +36,50 @@ class FileStateCache:
 
     def __init__(self) -> None:
         self._snapshots: dict[Path, FileSnapshot] = {}
+        #: 1-based inclusive line ranges the agent has actually been SHOWN, per file.
+        #: `record` used to imply "saw the whole file" even for an 80-of-742-line
+        #: ranged read, so `patch`'s read-gate passed on content never rendered --
+        #: 3 of 9 real not-found errors were edits against unseen text.
+        self._seen_ranges: dict[Path, list[tuple[int, int]]] = {}
 
-    def record(self, path: Path, raw: bytes) -> FileSnapshot:
+    def record(
+        self, path: Path, raw: bytes, *, shown: tuple[int, int] | None = None
+    ) -> FileSnapshot:
+        """Record content the agent saw. ``shown`` narrows it to a line range;
+        None means the whole file was rendered."""
         snapshot = FileSnapshot.of(raw)
-        self._snapshots[Path(path)] = snapshot
+        key = Path(path)
+        fresh = key not in self._snapshots or self._snapshots[key].digest != snapshot.digest
+        self._snapshots[key] = snapshot
+        if fresh:
+            self._seen_ranges[key] = []
+        if shown is None:
+            total = raw.count(b"\n") + 1
+            self._seen_ranges[key] = [(1, max(1, total))]
+        else:
+            self._seen_ranges.setdefault(key, []).append(shown)
         return snapshot
+
+    def has_seen_lines(self, path: Path, first: int, last: int) -> bool:
+        """Whether every line in [first, last] was rendered to the agent."""
+        ranges = self._seen_ranges.get(Path(path), [])
+        needed = set(range(first, last + 1))
+        for lo, hi in ranges:
+            needed -= set(range(lo, hi + 1))
+            if not needed:
+                return True
+        return not needed
 
     def get(self, path: Path) -> FileSnapshot | None:
         return self._snapshots.get(Path(path))
 
     def forget(self, path: Path) -> None:
         self._snapshots.pop(Path(path), None)
+        self._seen_ranges.pop(Path(path), None)
 
     def clear(self) -> None:
         self._snapshots.clear()
+        self._seen_ranges.clear()
 
     def has_seen(self, path: Path) -> bool:
         return Path(path) in self._snapshots

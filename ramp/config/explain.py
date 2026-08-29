@@ -35,7 +35,8 @@ DESCRIPTIONS: dict[str, str] = {
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
     # permission
-    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask.",
+    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied).",
+    "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     # agent
     "agent.max_iterations": "Tool-call rounds before the agent stops and asks.",

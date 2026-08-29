@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import re
 import signal
 import tempfile
 from dataclasses import dataclass
@@ -36,13 +35,19 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 # stops the child deadlocking on a full pipe, but an endless producer (`yes` with no
 # `head`) would drain forever -- so past this we take what we have and kill it.
 # `cmd & wait` is the one backgrounding form that works: wait blocks until the child
-# is reaped, so the pipe closes and EOF arrives.
-_WAITS = re.compile(r"(?:^|[;&|]|\s)wait(?:\s|;|$)")
 # Programs whose exit 1 means "nothing matched" rather than "something broke".
 _SEARCHERS = frozenset({"grep", "rg", "ag", "ack"})
 DRAIN_CEILING = 64 * 1024 * 1024
 # Grace between SIGTERM and SIGKILL so a process can flush and clean up.
 KILL_GRACE = 3.0
+
+#: How long the pipes get to drain after the shell itself has exited. The case: a
+#: command backgrounds a child (`nohup … &`), the shell exits in seconds, but the child
+#: inherited stdout/stderr, so EOF never comes and the read used to sit out the full
+#: timeout. Half a second is enough for bytes the shell already wrote to arrive; a
+#: child that exited just after its parent closes the pipes inside it and is not
+#: mistaken for a survivor.
+EXIT_PIPE_GRACE = 0.5
 
 
 @dataclass(slots=True)
@@ -59,6 +64,9 @@ class CommandResult:
     # kind of command. Said out loud when it fires, because "timed out after 240s"
     # against a requested 30s otherwise reads as ramp ignoring the request.
     derived_timeout: bool = False
+    # The shell exited but something it backgrounded still holds the output pipe. Not a
+    # timeout: the exit code is real and the output is complete up to the shell's exit.
+    background_child: bool = False
 
     @property
     def found_nothing(self) -> bool:
@@ -89,6 +97,16 @@ class CommandResult:
         if self.found_nothing:
             return "no matches"
 
+        if self.background_child:
+            parts.append(
+                f"The shell exited (exit code {self.exit_code}) but a process it "
+                "started in the background is still running and still holds the "
+                "output pipe. The output below is complete up to the shell's exit; "
+                "nothing after it was or will be captured, and if that process keeps "
+                "writing to this terminal it will die when these pipes close. Redirect "
+                "its output to a file, or better, run it with background=true and poll "
+                "it with the `process` tool."
+            )
         if self.timed_out:
             note = (
                 " (that limit came from how long this command has taken here before, "
@@ -171,10 +189,11 @@ async def run_command(
         err_chunks: list[bytes] = []
 
         timed_out = False
+        background_child = False
         try:
             try:
-                await asyncio.wait_for(
-                    _read_bounded(process, max_output, out_chunks, err_chunks),
+                background_child = await asyncio.wait_for(
+                    _read_until_exit(process, max_output, out_chunks, err_chunks),
                     timeout=timeout,
                 )
             except TimeoutError:
@@ -216,7 +235,75 @@ async def run_command(
         truncated=len(stdout_raw) >= max_output or len(stderr_raw) >= max_output,
         cwd=state.cwd,
         derived_timeout=derived_timeout,
+        background_child=background_child,
     )
+
+
+async def _read_until_exit(
+    process: asyncio.subprocess.Process,
+    limit: int,
+    out_chunks: list[bytes],
+    err_chunks: list[bytes],
+) -> bool:
+    """Read both pipes, but stop shortly after the *shell* exits.
+
+    `_read_bounded` finishes at pipe EOF, and EOF never comes when the shell handed its
+    pipes to a backgrounded child -- `nohup npx vite … &` exits in three seconds and
+    used to cost the whole timeout anyway, reported as a fake kill. So the read races
+    the shell's own exit; when exit wins, the pipes get `EXIT_PIPE_GRACE` to drain what
+    the shell already wrote, and then the read stops.
+
+    Returns True when a background child was left holding the pipes. The orphan is
+    deliberately NOT killed: backgrounding it was the command's stated intent, and
+    `start_new_session` means it is in its own group, nowhere near ramp's. Closing our
+    end of the pipes (`release`, in the caller's `finally`) means the child takes
+    SIGPIPE on its next write to them -- `nohup` and redirected daemons, the cases that
+    occur in practice, write elsewhere and are unaffected.
+
+    A genuine foreground command never reaches the exit branch: the shell cannot exit
+    while its foreground child runs, so the reader always wins and this is exactly
+    `_read_bounded` -- including its `DRAIN_CEILING` self-terminate.
+    """
+    reader = asyncio.ensure_future(_read_bounded(process, limit, out_chunks, err_chunks))
+    # NOT `process.wait()`. asyncio resolves a subprocess's exit waiters in
+    # `_call_connection_lost` -- only after every pipe has disconnected -- so `wait()`
+    # blocks on exactly the EOF this race exists to stop waiting for. The transport
+    # does set `returncode` the moment the child is reaped, so polling it sees the
+    # exit that `wait()` cannot report. 50ms of poll latency against a race whose
+    # alternative cost is the whole timeout.
+    waiter = asyncio.ensure_future(_shell_exited(process))
+    try:
+        await asyncio.wait({reader, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if reader.done():
+            await reader  # propagate a reader error rather than swallowing it
+            return False
+        # Shell exited, pipes still open. Shield the reader: cancelling it on a grace
+        # timeout is our decision, not `wait_for`'s, and the chunks live in the
+        # caller's lists either way.
+        try:
+            await asyncio.wait_for(asyncio.shield(reader), EXIT_PIPE_GRACE)
+        except TimeoutError:
+            return True
+        return False
+    finally:
+        # Both tasks cancelled AND awaited: the suite turns unraisable exceptions into
+        # failures, and a pending task at loop close is exactly that.
+        for task in (reader, waiter):
+            if not task.done():
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+async def _shell_exited(process: asyncio.subprocess.Process) -> None:
+    """Return once the shell has been reaped, pipes open or not (see the caller).
+
+    A poll, and deliberately so -- ASYNC110's advice to await an event does not apply
+    because the only event asyncio offers (`process.wait()`) resolves after pipe EOF,
+    which is the exact condition this function exists to not wait for.
+    """
+    while process.returncode is None:  # noqa: ASYNC110
+        await asyncio.sleep(0.05)
 
 
 async def _read_bounded(
@@ -300,48 +387,3 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
 
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(process.wait(), timeout=KILL_GRACE)
-
-
-def backgrounds_a_job(command: str) -> bool:
-    """Whether ``command`` sends something into the background with a shell ``&``.
-
-    It cannot work here and the failure is silent and slow. `_read_bounded` waits for
-    **EOF on the pipe**, not for the process to exit; a backgrounded grandchild inherits
-    the write end, so EOF never arrives and the call burns its entire timeout before
-    returning what little it has. Observed live: `nohup npx vite … & sleep 3; tail -5`
-    finished its real work in three seconds and reported a 30-second timeout.
-
-    `&&`, `2>&1` and `>&2` are not job control and must not trip this, and neither
-    does `cmd & wait` -- `wait` blocks until the child is gone, so the pipe does close
-    and the command behaves. Refusing that one would be a false alarm.
-    """
-    quote: str | None = None
-    index = 0
-    while index < len(command):
-        char = command[index]
-        if quote is not None:
-            if char == "\\" and quote == '"':
-                index += 2
-                continue
-            if char == quote:
-                quote = None
-            index += 1
-            continue
-        if char in "\"'":
-            quote = char
-            index += 1
-            continue
-        if char == "\\":
-            index += 2
-            continue
-        if char == "&":
-            if command[index + 1 : index + 2] == "&":
-                index += 2  # logical AND
-                continue
-            previous = command[:index].rstrip()
-            if previous.endswith(">"):
-                index += 1  # a redirection such as 2>&1
-                continue
-            return not _WAITS.search(command[index:])
-        index += 1
-    return False

@@ -164,8 +164,162 @@ class TestTheSlashCommand:
         assert command.usage == "/models"
 
     def test_every_role_has_a_description_for_the_picker(self) -> None:
-        """The detail line is the human-facing half of the ranking in provider/assign."""
-        from ramp.provider.assign import ROLES
-        from ramp.tui.commands import _ROLE_DETAIL
+        """The detail line is the human-facing half of the ranking in provider/assign.
 
-        assert set(_ROLE_DETAIL) == set(ROLES)
+        It lives beside the ranking, not beside the picker, because there are now two
+        surfaces asking the same question -- `/models` and `ramp scan --auto` -- and the
+        TUI's private copy had already gone stale on `mechanical`, still describing it as
+        wanting speed after the ranking was fixed to require it hold main's window.
+        """
+        from ramp.provider.assign import ROLE_DETAIL, ROLES
+
+        assert set(ROLE_DETAIL) == set(ROLES)
+
+
+class TestDuplicateRefs:
+    """Two similar models must not crash the screen.
+
+    `Option(id=ref)` required uniqueness that refs do not have: one endpoint serving
+    `llama3:8b` and `org/llama3:8b` shortens both to the same ref, and OptionList
+    raised DuplicateID while the picker mounted — the models screen crashed the TUI
+    for having two similar models. Identity is by index now.
+    """
+
+    async def test_duplicate_refs_mount_and_select(self, runtime: Runtime) -> None:
+        refs = ("lan/llama3:8b", "lan/llama3:8b", "lan2/other")
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            picked: list[str] = []
+            app.push_screen(ModelPicker("main", refs), picked.append)
+            await pilot.pause()
+
+            assert type(app.screen).__name__ == "ModelPicker", "the screen must mount"
+            await pilot.press("down", "down", "enter")  # third row
+            await pilot.pause()
+            assert picked == ["lan2/other"]
+
+    async def test_selection_returns_the_ref_not_an_id(self, runtime: Runtime) -> None:
+        """Refs with characters an id would reject (slashes, colons) round-trip."""
+        refs = ("lan/unsloth--Qwen3.8-27B-NVFP4", "lan39/model:latest")
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            picked: list[str] = []
+            app.push_screen(ModelPicker("subagent", refs, current=refs[1]), picked.append)
+            await pilot.pause()
+            await pilot.press("enter")  # current pre-highlighted -> single keypress
+            await pilot.pause()
+            assert picked == ["lan39/model:latest"]
+
+
+class TestDispatchNeverBlocksThePump:
+    """/models froze the whole TUI: on_submit awaited dispatch ON the message pump,
+    and the picker's answer callback was queued on that same blocked pump — a
+    deadlock the keyboard could not break (reproduced: 200s, zero paints). Dispatch
+    runs as a worker now; this drives the full typed path and answers the dialogs."""
+
+    async def test_typed_models_command_stays_interactive(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.endpoint import ModelInfo
+
+        async def canned_discovery() -> dict:
+            return {
+                "lan": DiscoveryResult(
+                    address="http://192.0.2.24:8000",
+                    healthy=True,
+                    models=[ModelInfo(id="/app/models/test-model", context_window=65536)],
+                )
+            }
+
+        runtime.providers.discover_all = canned_discovery  # type: ignore[method-assign]
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.prompt.text = "/models"
+            await pilot.press("enter")
+
+            mounted = False
+            for _ in range(80):
+                await asyncio.sleep(0.1)
+                await pilot.pause()
+                if type(app.screen).__name__ == "ModelPicker":
+                    mounted = True
+                    break
+            assert mounted, "the picker must appear"
+
+            # Answer every role picker; a deadlocked pump would ignore the keys.
+            for _ in range(4):
+                if type(app.screen).__name__ != "ModelPicker":
+                    break
+                await pilot.press("escape")
+                for _ in range(20):
+                    await asyncio.sleep(0.1)
+                    await pilot.pause()
+                    if type(app.screen).__name__ != "ModelPicker":
+                        break
+            assert type(app.screen).__name__ != "ModelPicker", "escape must be heard"
+            await asyncio.sleep(0.5)  # let the dispatch worker settle before teardown
+            await pilot.pause()
+
+
+class TestModelsTakesEffectLive:
+    """/models must re-route the RUNNING session, not just the file.
+
+    The recorded failure: a fresh TUI, /models, roles picked and saved — and the very
+    next turn hit the old endpoint anyway, because the loop's model_ref was a string
+    captured at mount that nothing updated. The /model command shipped this exact bug
+    once already; its docstring ("both places, and that is the point") now applies to
+    the plural command too.
+    """
+
+    async def test_picking_updates_the_running_loop(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.endpoint import ModelInfo
+
+        async def canned_discovery() -> dict:
+            return {
+                "lanNEW": DiscoveryResult(
+                    address="http://192.0.2.99:8000",
+                    healthy=True,
+                    models=[ModelInfo(id="/app/models/fresh-model", context_window=65536)],
+                )
+            }
+
+        runtime.providers.discover_all = canned_discovery  # type: ignore[method-assign]
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            before = app.loop.model_ref
+
+            app.prompt.text = "/models"
+            await pilot.press("enter")
+            for _ in range(80):
+                await asyncio.sleep(0.1)
+                await pilot.pause()
+                if type(app.screen).__name__ == "ModelPicker":
+                    break
+            # Enter SELECTS the highlighted option (the one offered model) for each
+            # of the three roles — escape would keep the old assignment.
+            for _ in range(3):
+                await pilot.press("enter")
+                for _ in range(20):
+                    await asyncio.sleep(0.1)
+                    await pilot.pause()
+                    if type(app.screen).__name__ != "ModelPicker":
+                        break
+            await asyncio.sleep(0.5)
+            await pilot.pause()
+
+            assert app.loop.model_ref == "lanNEW/fresh-model", (
+                f"loop still routed to {app.loop.model_ref!r} (was {before!r})"
+            )
+            assert app.model_ref == "lanNEW/fresh-model"
+            assert runtime.config.model.roles["main"][0] == "lanNEW/fresh-model"

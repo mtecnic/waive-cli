@@ -137,7 +137,10 @@ class TestGhostText:
         async with app.run_test() as pilot:
             await pilot.pause()
             app.prompt.suggest("run the tests")
-            assert app.prompt.placeholder == "run the tests"
+            assert app.prompt.placeholder.startswith("run the tests")
+            # The accept hint is part of the offer: the greeting is also ghost text
+            # and reads like a suggestion, so the one that accepts must say so.
+            assert "tab" in app.prompt.placeholder
 
             app.prompt.focus()
             await pilot.press("tab")
@@ -273,3 +276,37 @@ class TestItDoesNotKillTheEventLoop:
                 if "a second turn speaking" in text:
                     return
             raise AssertionError("the event never rendered; the consumer is dead")
+
+
+class TestGhostTextIsHonest:
+    """Two kinds of ghost text; only one accepts on tab, and only that one says so."""
+
+    async def test_the_greeting_never_claims_tab(self, runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert "tab" not in app.prompt.placeholder
+            # And tab on the greeting is a harmless no-op, not an accept.
+            await pilot.press("tab")
+            await pilot.pause()
+            assert app.prompt.text == ""
+
+    async def test_a_real_suggestion_claims_tab_and_delivers(self, runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.prompt.suggest("fix the failing test in test_api.py")
+            assert "tab accepts" in app.prompt.placeholder
+            await pilot.press("tab")
+            await pilot.pause()
+            # The hint is presentation; what lands in the box is the clean suggestion.
+            assert app.prompt.text == "fix the failing test in test_api.py"
+
+    async def test_clearing_restores_the_greeting_without_the_hint(self, runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.prompt.suggest("something")
+            app.prompt.suggest("")
+            assert "tab" not in app.prompt.placeholder
+            assert app.prompt.placeholder == app.prompt.greeting

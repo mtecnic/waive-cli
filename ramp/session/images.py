@@ -25,7 +25,7 @@ from __future__ import annotations
 import base64
 import re
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -147,14 +147,30 @@ def _turn_start(rendered: list[dict[str, Any]]) -> int:
     return start
 
 
-def _eligible(message: dict[str, Any], path: Path, roots: list[Path]) -> bool:
-    """Whether this marker is ours to attach at all -- before any budget is applied."""
-    return message.get("role") != "tool" or _within(path, roots)
+def _eligible(
+    message: dict[str, Any], path: Path, roots: list[Path], trusted: frozenset[str]
+) -> bool:
+    """Whether this marker is ours to attach at all -- before any budget is applied.
+
+    A tool marker attaches when the path is inside ramp's own output roots (browser
+    screenshots) OR when a tool vouched for exactly this path via `ToolResult.images`
+    this session. Both are ramp-authored facts; a marker that merely appears in file
+    content is neither and stays text.
+    """
+    if message.get("role") != "tool":
+        return True
+    if _within(path, roots):
+        return True
+    try:
+        return str(path.resolve()) in trusted
+    except OSError:
+        return False
 
 
 def attach(
     rendered: list[dict[str, Any]],
     trusted_roots: Sequence[Path] = (),
+    trusted_paths: Collection[str] = (),
     max_images: int = MAX_ATTACHED,
 ) -> tuple[list[dict[str, Any]], int]:
     """Turn marker lines into image parts, in place of the messages that carry them.
@@ -181,6 +197,7 @@ def attach(
     and a planted marker does not.
     """
     roots = [root.resolve() for root in trusted_roots]
+    trusted = frozenset(trusted_paths)
     start = _turn_start(rendered)
 
     # Which markers survive the budget. Walked newest-first so the most recent capture
@@ -196,7 +213,7 @@ def attach(
             continue
         for ordinal, match in enumerate(MARKER.finditer(content)):
             path = Path(match.group("path"))
-            if _eligible(message, path, roots):
+            if _eligible(message, path, roots, trusted):
                 candidates.append((index, ordinal, path))
 
     for index, ordinal, path in reversed(candidates):
@@ -235,7 +252,7 @@ def attach(
             cursor = match.end()
 
             path = Path(match.group("path"))
-            if not _eligible(message, path, roots):
+            if not _eligible(message, path, roots, trusted):
                 # Not ours to read. Left as text so it is visible in the transcript.
                 log.warning("ignoring image marker from tool output: %s", path)
                 pieces.append(match.group(0))

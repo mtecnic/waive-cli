@@ -15,13 +15,14 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from ramp.config.schema import DEFAULT_PLAN_NOTES
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.prompt import (
     DELEGATION_SECTION,
-    PLAN_MODE_SECTION,
     SUBAGENT_PROMPT,
     build_base_prompt,
+    plan_mode_section,
 )
 from ramp.tool.builtin.delegate import DelegateTool
 
@@ -42,7 +43,7 @@ class TestTheModelIsToldWhyItMatters:
 
     def test_plan_mode_says_it_too(self) -> None:
         """Investigating is the entire job in plan mode, and it never mentioned it."""
-        assert "delegate" in PLAN_MODE_SECTION.lower()
+        assert "delegate" in plan_mode_section(DEFAULT_PLAN_NOTES).lower()
 
     def test_batching_and_delegating_no_longer_contradict(self) -> None:
         """The batching bullet made self-investigation look free, in the one place

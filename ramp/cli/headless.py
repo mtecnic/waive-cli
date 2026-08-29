@@ -182,6 +182,38 @@ def _summary_line(complete: ev.TurnComplete) -> str:
     return "  " + " · ".join(parts)
 
 
+def make_plan_handler(  # type: ignore[no-untyped-def]
+    console: Console, *, approve: bool, preset: str, quiet: bool = False
+):
+    """The headless PlanHandler: nobody clicks, so the flags decide.
+
+    `--execute` (or an explicit landing mode) means the flag IS the approval; without
+    it the plan is printed and declined, which leaves plan mode intact and the run
+    read-only to the end. `handler.fired` records whether exit_plan ever called it --
+    the CLI's fallback path treats a turn that planned in prose without submitting as
+    a plan too.
+    """
+
+    async def decide(request):  # type: ignore[no-untyped-def]
+        from ramp.agent.plan import PlanDecision
+
+        decide.fired = True  # type: ignore[attr-defined]
+        decide.last_request = request  # type: ignore[attr-defined]
+        if not quiet:
+            console.print(f"\n[bold]plan:[/] {request.title}\n")
+            console.print(request.body)
+            console.print()
+        if approve:
+            console.print(f"[dim]plan approved ({preset}) · executing[/]")
+            return PlanDecision(approved=True, preset=preset, reason="--execute approval")
+        return PlanDecision(approved=False, reason="no --execute; plan recorded only")
+
+    decide.fired = False  # type: ignore[attr-defined]
+    decide.last_request = None  # type: ignore[attr-defined]
+    decide.preset = preset  # type: ignore[attr-defined]
+    return decide
+
+
 def make_confirm_handler(console: Console, assume_yes: bool = False):  # type: ignore[no-untyped-def]
     """A real interactive permission prompt.
 

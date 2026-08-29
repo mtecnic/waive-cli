@@ -68,6 +68,15 @@ SPEED_BAND = 0.10
 
 ROLES = ("main", "subagent", "mechanical")
 
+#: What each role is for, in one line, for anything that has to ask a person to choose.
+#: Here rather than in a UI module because both the CLI wizard and the TUI picker ask the
+#: same question, and two copies of an explanation drift into two different explanations.
+ROLE_DETAIL: dict[str, str] = {
+    "main": "the conversation -- wants the largest context window",
+    "subagent": "delegated work -- runs in parallel, so wants its own endpoint",
+    "mechanical": "compaction and suggestions -- must hold what main produces",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class Candidate:

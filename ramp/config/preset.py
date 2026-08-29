@@ -3,6 +3,11 @@
 The preset is the fallback policy when no explicit rule matches. Actions are the
 coarse verbs tools declare via ``permission_action``; ``None`` means the tool is
 unconditionally allowed and never consults this table.
+
+``external_directory`` governs *reads* outside the workspace only, consulted by
+`ramp.tool.external.resolve_readable`. Writes outside the workspace are hard-refused
+in every mode: `auto` marking this key would otherwise let an unattended session
+write anywhere on disk, which is a bigger grant than a preset entry should carry.
 """
 
 from __future__ import annotations
@@ -16,7 +21,12 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         "write": "ask",
         "bash": "ask",
         "delete": "deny",
-        "external_directory": "deny",
+        # "ask", not "deny": the read-only SHELL can already `ls` any path, so a hard
+        # deny on the structured read tools made two policies answer one question
+        # differently in the same session -- `terminal: ls /usr/bin` succeeded one
+        # message after `list_dir /usr/bin` was refused (observed live, 10 errors).
+        # Unattended, "ask" still resolves to a refusal via non_interactive.
+        "external_directory": "ask",
         "network": "ask",
     },
     "dev": {
@@ -35,6 +45,24 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         "bash": "auto",
         "delete": "ask",
         "external_directory": "auto",
+        "network": "auto",
+    },
+    # Plan mode's preset, and the reason it can run unattended. Plan mode's guarantee has
+    # never come from asking -- the registry withholds every mutating tool outright -- so
+    # a prompt for what survives is a question with only one sensible answer. What does
+    # survive: reads, the network (gathering information is what planning is *for*; the
+    # browser stays withheld because a browser that clicks is not gathering), and the
+    # note files in `permission.plan_notes`, which `write_file`/`patch` enforce per call.
+    # Explicit deny rules still win over every "auto" here -- rules are matched first.
+    "plan": {
+        "read": "auto",
+        "edit": "auto",
+        "write": "auto",
+        "bash": "ask",
+        "delete": "deny",
+        # See "safe": the shell in plan mode reads any path; denying list_dir/read_file
+        # the same path is a contradiction, not a wall.
+        "external_directory": "ask",
         "network": "auto",
     },
 }

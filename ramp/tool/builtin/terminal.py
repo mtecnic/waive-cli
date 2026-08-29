@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
-from ramp.terminal.foreground import DEFAULT_TIMEOUT, backgrounds_a_job, run_command
+from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
 from ramp.terminal.pty import run_in_pty
 from ramp.tool import readonly_shell
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
@@ -88,6 +88,15 @@ class TerminalTool(ToolBase[TerminalInput]):
         read by nobody: the schema took its numbers from the module constants below.
         """
         schema = super().json_schema(context)
+        # The starting directory goes INTO the description the model reads. Without
+        # it, 67% of real terminal calls opened with `cd <the session's own workdir>
+        # && ` -- ~18k tokens a week of the model defensively re-establishing a fact
+        # the harness always knew.
+        workdir = getattr(context, "workdir", None)
+        if workdir is not None:
+            schema["function"]["description"] = (
+                f"{self.description} Commands start in {workdir} -- no need to cd there."
+            )
         config = getattr(context, "config", None)
         terminal = getattr(config, "terminal", None)
         if terminal is None:
@@ -108,17 +117,6 @@ class TerminalTool(ToolBase[TerminalInput]):
         if session is None:
             raise ToolError(
                 ToolErrorKind.EXECUTION_ERROR, "no terminal is available in this context"
-            )
-
-        if not args.background and backgrounds_a_job(args.command):
-            # Refused before spawning, because the alternative is a silent 30-second
-            # stall: the foreground reader waits for EOF on the pipe, and a backgrounded
-            # grandchild holds the write end open long after the shell exits.
-            raise ToolError(
-                ToolErrorKind.INVALID_ARGS,
-                "a shell '&' cannot background anything here -- the command would hang "
-                "until it timed out. Pass background=true instead, then poll it with "
-                "the `process` tool.",
             )
 
         if args.background:
@@ -166,6 +164,7 @@ class TerminalTool(ToolBase[TerminalInput]):
             metadata={
                 "exit_code": result.exit_code,
                 "timed_out": result.timed_out,
+                "background_child": result.background_child,
                 "command": args.command,
                 # Recorded so the next derivation can read the tool's own numbers, and
                 # so the TUI can show what a command actually cost.

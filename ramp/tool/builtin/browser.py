@@ -38,13 +38,14 @@ from ramp.session.images import marker_for
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
-ACTIONS = ("goto", "snapshot", "click", "type", "scroll", "back", "screenshot")
+ACTIONS = ("goto", "snapshot", "click", "type", "press", "scroll", "back", "screenshot", "console")
 
 
 class BrowserInput(BaseModel):
-    action: Literal["goto", "snapshot", "click", "type", "scroll", "back", "screenshot"] = (
-        Field(description="What to do")
-    )
+    action: Literal[
+        "goto", "snapshot", "click", "type", "press", "scroll", "back",
+        "screenshot", "console",
+    ] = Field(description="What to do")
     url: str = Field(default="", description="For 'goto'. http or https only.")
     role: str = Field(
         default="",
@@ -65,6 +66,14 @@ class BrowserInput(BaseModel):
         description="Which one, when the snapshot shows several with the same role and name.",
     )
     text: str = Field(default="", description="For 'type': what to put in the field.")
+    key: str = Field(
+        default="",
+        description=(
+            "For 'press': one keyboard key at page level — 'w', 'ArrowLeft', "
+            "'Escape', 'Control+r'. Use this to drive apps and games that listen for "
+            "window key events; 'type' only fills form fields."
+        ),
+    )
     submit: bool = Field(
         default=False, description="For 'type': press Enter afterwards."
     )
@@ -80,7 +89,8 @@ class BrowserTool(ToolBase[BrowserInput]):
     name = "browser"
     description = (
         "Drive a real browser: open a page, read it, click things, fill fields, take a "
-        "screenshot. The browser stays open between calls, so logins and multi-step "
+        "screenshot, press keys (games and apps that listen for key events), and read "
+        "the page's console output. The browser stays open between calls, so logins and multi-step "
         "flows work. Use this when web_fetch is not enough — a page that needs "
         "javascript, a login, or a second click. Every action returns the page's "
         'accessibility tree; click what it shows you by role and name (`button "Next"` '
@@ -108,6 +118,8 @@ class BrowserTool(ToolBase[BrowserInput]):
             raise ToolError(ToolErrorKind.INVALID_ARGS, "goto needs a url")
         if args.action == "type" and not args.text:
             raise ToolError(ToolErrorKind.INVALID_ARGS, "type needs text")
+        if args.action == "press" and not args.key:
+            raise ToolError(ToolErrorKind.INVALID_ARGS, "press needs a key")
 
         try:
             return await self._act(args, session)
@@ -131,6 +143,14 @@ class BrowserTool(ToolBase[BrowserInput]):
         elif args.action == "type":
             state = await session.type(  # type: ignore[attr-defined]
                 args.role, args.name, args.text, args.index, args.submit
+            )
+        elif args.action == "press":
+            state = await session.press(args.key)  # type: ignore[attr-defined]
+        elif args.action == "console":
+            log_text = await session.console()  # type: ignore[attr-defined]
+            return ToolResult(
+                content=f"<console>\n{log_text}\n</console>",
+                metadata={"action": "console"},
             )
         elif args.action == "scroll":
             state = await session.scroll(args.amount)  # type: ignore[attr-defined]
@@ -174,7 +194,7 @@ def _explain(exc: Exception, args: BrowserInput) -> str:
                 "timeout. Take a snapshot and use a role and name it actually shows."
             )
         return f"{args.action} timed out"
-    return f"{name}: {str(exc).splitlines()[0][:200]}"
+    return f"{name}: {(str(exc).splitlines() or [''])[0][:200]}"
 
 
 register(BrowserTool())

@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.search import OutputMode, render, search_content, search_files
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
-from ramp.util.fs import PathEscapeError, resolve_in_workspace
 
 
 class SearchInput(BaseModel):
@@ -26,7 +26,10 @@ class SearchInput(BaseModel):
     output_mode: str = Field(
         default="content", description="'content', 'files' or 'count'"
     )
-    context: int = Field(default=0, ge=0, le=10, description="Lines of context around matches")
+    # le=50, not 10: the result is already bounded by max_result_chars, so a tight
+    # ceiling here bought nothing but a failed round trip when a model over-asked
+    # (observed live: context beyond the bound -> invalid_arguments -> retry).
+    context: int = Field(default=0, ge=0, le=50, description="Lines of context around matches")
     case_insensitive: bool = Field(default=False)
     limit: int = Field(default=100, ge=1, le=500)
 
@@ -46,12 +49,7 @@ class SearchFilesTool(ToolBase[SearchInput]):
         return args.path
 
     async def run(self, args: SearchInput, context: ToolContext) -> ToolResult:
-        try:
-            root = resolve_in_workspace(
-                args.path, context.workdir, allow_outside=context.allow_outside_workspace
-            )
-        except PathEscapeError as exc:
-            raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
+        root = await resolve_readable(args.path, context)
 
         if not root.exists():
             raise ToolError(ToolErrorKind.NOT_FOUND, f"no such path: {args.path}")

@@ -157,7 +157,7 @@ class TestTrimming:
         msgs = history(10)
         b = Budget(window=65536, parts={"conversation": 100})
         kept, dropped = trim_to_fit(msgs, b)
-        assert dropped == 0
+        assert dropped == []
         assert kept == msgs
 
     def test_the_oldest_go_first(self) -> None:
@@ -165,7 +165,7 @@ class TestTrimming:
         b = Budget(window=10_000, reserve=MIN_RESPONSE, parts={"conversation": 20_000})
         kept, dropped = trim_to_fit(msgs, b)
 
-        assert dropped > 0
+        assert len(dropped) > 0
         assert kept[-1] is msgs[-1], "the newest must survive"
         assert msgs[0] not in kept
 
@@ -180,14 +180,14 @@ class TestTrimming:
         msgs = history(3)
         b = Budget(window=100, reserve=50, parts={"conversation": 10_000})
         kept, dropped = trim_to_fit(msgs, b, keep_recent=4)
-        assert dropped == 0
+        assert dropped == []
         assert kept == msgs
 
     def test_nothing_to_measure_means_nothing_to_trim(self) -> None:
         msgs = history(10)
         b = Budget(window=100, reserve=50, parts={})
         kept, dropped = trim_to_fit(msgs, b)
-        assert dropped == 0
+        assert dropped == []
         assert kept == msgs
 
 

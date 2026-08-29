@@ -70,6 +70,9 @@ class ContextBuilder:
     skills: SkillManager | None = None
     include_planning: bool = True
     plan_mode: bool = False
+    #: The configured `permission.plan_notes` globs, rendered into the plan-mode
+    #: prompt so it never lies about what may be written. Config-fixed, prompt-safe.
+    plan_notes: tuple[str, ...] = ()
     model_ref: str | None = None
     # What the model ref actually resolved to, and where. Set by the agent loop just
     # before the first build -- it resolves the model on the line above, and the answer
@@ -135,6 +138,7 @@ class ContextBuilder:
                     plan_mode=self.plan_mode,
                     non_interactive=self.non_interactive,
                     model_ref=self.model_ref,
+                    plan_notes=self.plan_notes,
                 )
             )
         )

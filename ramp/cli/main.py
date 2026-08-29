@@ -12,6 +12,8 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
+from rich.prompt import Prompt
 from rich.table import Table
 
 from ramp import __version__
@@ -20,6 +22,7 @@ from ramp.cli.headless import (
     make_confirm_handler,
 )
 from ramp.cli.runtime import Runtime
+from ramp.cli.wizard import Wizard
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
 from ramp.config.schema import Config
@@ -33,6 +36,7 @@ from ramp.provider.assign import (
     suggest,
 )
 from ramp.provider.discovery import AutoDiscovery, ScanReport, normalise_address
+from ramp.session.actor import SessionActor
 from ramp.util.log import configure_logging, install_crash_logging
 
 app = typer.Typer(
@@ -145,6 +149,20 @@ def run(
         typer.Option("--until", help="Retry until this command exits 0, e.g. 'pytest -q'"),
     ] = None,
     attempts: Annotated[int, typer.Option("--attempts", help="Max --until attempts")] = 5,
+    extend: Annotated[
+        bool,
+        typer.Option(
+            "--extend", "-e",
+            help="Let the run earn extra iteration blocks past the per-turn ceiling",
+        ),
+    ] = False,
+    execute: Annotated[
+        bool,
+        typer.Option(
+            "--execute",
+            help="With --plan: approve the plan (the flag is the approval) and carry it out",
+        ),
+    ] = False,
 ) -> None:
     """Run the agent on a task, headless.
 
@@ -159,7 +177,12 @@ def run(
         console.print("[red]--auto and --safe are opposites; pick one[/]")
         raise typer.Exit(2)
 
-    resolved_mode, plan = _resolve_mode(mode, auto=auto, safe=safe, plan=plan)
+    resolved_mode, plan, landing = _resolve_mode(mode, auto=auto, safe=safe, plan=plan)
+    if plan and landing is not None and not execute:
+        # An explicit landing mode alongside --plan implies execution: "--plan --auto"
+        # reads as "plan first, AUTO once approved", and approving into a mode you
+        # never run would be a flag that does nothing.
+        execute = True
 
     _run(
         _run_agent(
@@ -168,6 +191,9 @@ def run(
             packs=[p.strip() for p in tools.split(",")] if tools else None,
             until=until,
             attempts=attempts,
+            extend=extend,
+            plan_landing=landing,
+            execute=execute,
         )
     )
 
@@ -186,15 +212,26 @@ async def _run_agent(
     packs: list[str] | None = None,
     until: str | None = None,
     attempts: int = 5,
+    extend: bool = False,
+    plan_landing: str | None = None,
+    execute: bool = False,
 ) -> None:
     from ramp.cli.loop import CommandCheck, run_until
     from ramp.context.references import expand
 
     overrides: dict[str, object] = {}
-    if mode is not None:
+    if mode is not None and not plan_mode:
+        # In plan mode the preset is set by `enter_plan` below, which also remembers
+        # the config's own preset as the default landing -- an override here would
+        # overwrite the config before the memory could be taken.
         overrides["permission"] = {"mode": mode}
     if packs:
         overrides["tool"] = {"packs": packs}
+    if extend:
+        # The config key exists and is honoured; headless just had no switch. The
+        # default stays bounded -- evals and CI must be reproducible -- but unattended
+        # endurance is now choosable instead of impossible.
+        overrides["agent"] = {"auto_extend": True}
 
     # A piped run has nobody at the keyboard. headless.py's _ask already knows this --
     # it answers "" to every question when stdin is not a tty -- so without this the
@@ -212,7 +249,8 @@ async def _run_agent(
         cli_overrides=overrides or None,
         non_interactive=unattended,
     )
-    runtime.plan_mode = plan_mode
+    if plan_mode:
+        runtime.enter_plan(plan_landing, None)
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
@@ -220,7 +258,7 @@ async def _run_agent(
     try:
         expansion = expand(prompt, runtime.workdir)
 
-        session, actor, _ = await runtime.start_session(session_id, model)
+        session, actor, agent_loop = await runtime.start_session(session_id, model)
         if not quiet:
             mode = " · plan mode" if plan_mode else ""
             console.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
@@ -230,6 +268,14 @@ async def _run_agent(
                 console.print(f"[dim]attached: {', '.join(expansion.images)}[/]")
 
         renderer = HeadlessRenderer(console=console, show_reasoning=reasoning, quiet=quiet)
+
+        if plan_mode:
+            await _run_plan_phase(
+                runtime, actor, agent_loop, renderer, expansion.prompt,
+                execute=execute, quiet=quiet,
+            )
+            await actor.stop()
+            return
 
         if until is None:
             await renderer.run(actor, expansion.prompt)
@@ -264,13 +310,92 @@ async def _run_agent(
         await runtime.aclose()
 
 
+async def _run_plan_phase(
+    runtime: Runtime,
+    actor: SessionActor,
+    agent_loop: object,
+    renderer: HeadlessRenderer,
+    prompt: str,
+    *,
+    execute: bool,
+    quiet: bool,
+) -> None:
+    """One planning turn, then -- with --execute -- the handoff and the work.
+
+    Headless has nobody to click, so the flag IS the approval: the handler approves
+    into the landing preset the CLI remembered. Without --execute the handler
+    declines, the plan is printed and written to PLAN.md, and the run says how to
+    carry it out. When the model never calls exit_plan but execution was requested,
+    the turn's final text is treated as the plan (its first line as the title) --
+    a plan the model wrote but forgot to submit is still a plan.
+    """
+    from ramp.agent import plan as plan_module
+    from ramp.cli.headless import make_plan_handler
+
+    handler = make_plan_handler(
+        console, approve=execute, preset=runtime.resume_preset(), quiet=quiet
+    )
+    runtime.set_plan_handler(handler)
+    # The handler is wired after the loop was built, and contexts snapshot it.
+    agent_loop.tool_context.plan_handler = handler  # type: ignore[attr-defined]
+
+    final = await renderer.run(actor, prompt)
+
+    if handler.fired and execute:
+        # The handler only ANSWERS; landing is the caller's act (the TUI's handler
+        # lands inline because its modal is the approval -- headless approves by
+        # flag, so the landing happens here, after the plan turn has ended and
+        # before the execution turn begins). Missing this line was a live bug: the
+        # run printed "approved · executing" and then executed nothing, because
+        # read_only was still on and the plan was never seeded.
+        request = handler.last_request
+        await plan_module.land(
+            runtime, agent_loop, runtime.store, actor.session_id,
+            title=request.title, body=request.body, preset=handler.preset,
+        )
+
+    if not execute:
+        if not handler.fired:
+            plan_module.write_plan_file(runtime.workdir, "Proposed plan", final or "(no plan text)")
+        console.print(
+            "[dim]plan written to PLAN.md — rerun with --execute (or --auto/--safe, "
+            "or open the TUI) to carry it out[/]"
+        )
+        return
+
+    if not handler.fired:
+        # Fallback: the final text is the plan.
+        text = (final or "").strip()
+        if not text:
+            console.print("[red]the planning turn produced no plan[/]")
+            raise typer.Exit(1)
+        first = text.splitlines()[0].lstrip("# ").strip()
+        title = first[:80] if first else "Plan"
+        preset = runtime.resume_preset()
+        await plan_module.land(
+            runtime, agent_loop, runtime.store,
+            actor.session_id,
+            title=title, body=text, preset=preset,
+        )
+        console.print(f"[dim]plan approved ({preset}) · executing[/]")
+
+    await renderer.run(
+        actor,
+        "The plan has been approved. Carry it out now, keeping the task list updated.",
+    )
+
+
 def _resolve_mode(
     name: str | None, *, auto: bool, safe: bool, plan: bool
-) -> tuple[str | None, bool]:
-    """Turn the mode flags into (permission preset, plan mode).
+) -> tuple[str | None, bool, str | None]:
+    """Turn the mode flags into (permission preset, plan mode, landing preset).
 
     --mode takes the friendly names the TUI dial uses, so the two front ends describe
     the same thing the same way.
+
+    The third element is where approval LANDS when planning: `--plan --auto` reads as
+    "plan first, AUTO once approved". A mode name combined with --plan used to drop
+    the plan flag silently; now plan wins and the name becomes the landing.
     """
     from ramp.tui import modes
 
@@ -282,13 +407,22 @@ def _resolve_mode(
             )
             raise typer.Exit(2)
         spec = modes.spec_for(resolved)
-        return spec.permission, spec.plan
+        if plan and not spec.plan:
+            return "plan", True, spec.permission
+        return spec.permission, spec.plan, None
 
+    if plan:
+        # Bare --plan gets plan mode's own preset, same as the dial. Left at the
+        # config's preset, a headless `ramp run --plan` inherited `dev`, where the
+        # network asks -- and with nobody to answer, "ask" is "deny", so an unattended
+        # plan silently lost the web.
+        landing = "auto" if auto else "safe" if safe else None
+        return "plan", True, landing
     if auto:
-        return "auto", plan
+        return "auto", False, None
     if safe:
-        return "safe", plan
-    return None, plan
+        return "safe", False, None
+    return None, False, None
 
 
 @app.command()
@@ -476,7 +610,18 @@ async def _scan(
         console.print("\n[dim]--auto assigns roles and saves; --save adds endpoints only[/]")
         return
 
-    tree = suggest(live, configured) if auto else {}
+    interactive = auto and not yes and sys.stdin.isatty()
+    chosen: dict[str, list[str]] = {}
+    if interactive:
+        wizard = Wizard.build(live, configured, _ask_line, _say_plain)
+        if wizard is None:
+            console.print("[yellow]nothing usable to assign[/]")
+            raise typer.Exit(1)
+        console.print("\n[bold]choose what runs each role[/] [dim]— enter takes the "
+                      "suggestion, d ends a chain[/]")
+        chosen = wizard.run()
+
+    tree = suggest(live, configured) if auto and not interactive else {}
     entries = [
         {"name": name_for(r.address, configured), "url": r.address}
         for r in live
@@ -508,7 +653,14 @@ async def _scan(
             for backup in chain.refs[1:]:
                 console.print(f"  {'':11} [dim]↳ {backup}[/]")
 
-    if not entries and not tree:
+    if chosen:
+        console.print("\n[bold]chosen[/]")
+        for role, refs in chosen.items():
+            console.print(f"  [green]{role:11}[/] {refs[0]}")
+            for backup in refs[1:]:
+                console.print(f"  {'':11} [dim]↳ {backup}[/]")
+
+    if not entries and not tree and not chosen:
         console.print("\n[dim]nothing to change[/]")
         return
 
@@ -520,12 +672,80 @@ async def _scan(
     try:
         if entries:
             merge_list(path, "providers", entries)
-        if tree:
-            set_block(path, "model", "roles", {r: c.refs for r, c in tree.items()})
+        roles = chosen or {r: c.refs for r, c in tree.items()}
+        if roles:
+            set_block(path, "model", "roles", roles)
     except ConfigWriteError as exc:
         console.print(f"[red]could not write config:[/] {exc}")
         raise typer.Exit(1) from exc
     console.print(f"[green]✓[/] wrote {path}")
+
+    if interactive:
+        _reasoning_reminder(config, path)
+
+
+def _say_plain(line: str) -> None:
+    """Print the wizard's own text verbatim.
+
+    Three Rich behaviours all have to be off. `markup=False` because the list is plain
+    text and a bracketed token is markup -- an early version printed its sort hints as
+    `[n]ame` and Rich rendered `ame`, silently, since `n` is not a known style.
+    `highlight=False` because Rich colours anything that looks like a number or an IP, so
+    a table of addresses and context windows comes out as confetti. And `soft_wrap=True`
+    because Rich wraps at the console width, and a wrapped row puts the number on one line
+    and the context window on the next -- a table that reads as unnumbered and out of
+    order, which is exactly how this was first reported.
+    """
+    console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+def _ask_line(prompt: str, default: str) -> str:
+    """One line from the operator, with the suggestion shown as the default."""
+    # `Prompt.ask` has no `markup` switch in rich 15, so the text is escaped instead:
+    # a model name is arbitrary text off an endpoint, and a bracket in one would be
+    # parsed as a style and dropped from the prompt naming the model.
+    return Prompt.ask(escape(prompt), default=default, show_default=True, console=console)
+
+
+def _reasoning_reminder(config: Config, path: Path) -> None:
+    """Name the current reasoning settings, and offer to change them.
+
+    Worth a prompt rather than a printed line: the default effort is `default`, which on
+    Qwen3.8-27B means full-depth reasoning -- measured at 9,425 characters against 3,433
+    for `low` -- and reasoning is decoded and then discarded, so on a long run it is most
+    of the wall time. Someone who has just been told their subagent runs on a separate box
+    for throughput reasons is exactly the person who wants to know that.
+    """
+    from ramp.config.write import set_scalar
+
+    model = config.model
+    console.print(
+        f"\n[bold]reasoning[/]  frequency [cyan]{model.reasoning}[/]"
+        f"  effort [cyan]{model.reasoning_effort}[/]"
+    )
+    console.print(
+        "  [dim]effort `low` removes about three quarters of the reasoning on "
+        "Qwen3.8-27B; `/think` and `/effort` change either mid-session[/]"
+    )
+    if not typer.confirm("  change them now?", default=False):
+        console.print(f"  [dim]left as they are — model.reasoning* in {path}[/]")
+        return
+
+    frequency = Prompt.ask(
+        "  frequency", choices=["off", "low", "hybrid", "high"],
+        default=model.reasoning, console=console,
+    )
+    effort = Prompt.ask(
+        "  effort", choices=["default", "low", "medium", "high"],
+        default=model.reasoning_effort, console=console,
+    )
+    try:
+        set_scalar(path, "model", "reasoning", frequency)
+        set_scalar(path, "model", "reasoning_effort", effort)
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        return
+    console.print(f"  [green]✓[/] reasoning {frequency}, effort {effort}")
 
 
 def _same_host(left: str, right: str) -> bool:
@@ -536,17 +756,20 @@ def _same_host(left: str, right: str) -> bool:
 
 
 def _all_refs(config: Config) -> list[str]:
-    """Every model ref the config names, roles and the pre-roles keys alike."""
-    refs = [
-        config.model.default,
-        config.model.subagent,
-        config.model.mechanical,
-        config.model.compaction_model,
-        *config.model.fallback_chain,
-    ]
-    for chain in config.model.roles.values():
-        refs.extend(chain)
-    return [ref for ref in refs if ref]
+    """Every model ref actually in force -- the routes, not the file's whole contents.
+
+    This used to collect every key the file *names*, superseded ones included, so a
+    `roles:` config with a stale ref left behind in `fallback_chain` printed a red ✗
+    for routing that could never run. A diagnostic that reports non-problems teaches
+    you to skim it. Going through `role_chain` -- the same derivation the router uses --
+    means this check and the routing can never disagree about what counts.
+    """
+    from ramp.provider.assign import ROLES
+
+    refs: list[str] = []
+    for role in ROLES:
+        refs.extend(config.model.role_chain(role))
+    return list(dict.fromkeys(refs))
 
 
 def _print_endpoints(report: ScanReport, configured: dict[str, str]) -> None:
@@ -1494,6 +1717,10 @@ def cron_add(
     deliver: Annotated[
         str, typer.Option("--deliver", help="log | file:/path | command:notify-send ramp")
     ] = "log",
+    extend: Annotated[
+        bool,
+        typer.Option("--extend", help="Allow extra iteration blocks past the per-turn ceiling"),
+    ] = False,
 ) -> None:
     """Schedule a job. The prompt must be self-contained -- nobody is there to answer."""
     from ramp.config.profile import ensure_profile
@@ -1510,6 +1737,7 @@ def cron_add(
             workdir=str((workdir or Path.cwd()).resolve()),
             profile=config.profile,
             deliver=deliver,
+            extend=extend,
         )
     except ScheduleError as exc:
         console.print(f"[red]{exc}[/]")
@@ -1588,6 +1816,7 @@ async def _cron_run(job_id: str | None, watch: bool) -> None:
             workdir=Path(job.workdir) if job.workdir else None,
             profile=job.profile,
             non_interactive=True,
+            cli_overrides={"agent": {"auto_extend": True}} if job.extend else None,
         )
         try:
             _, actor, _ = await runtime.start_session(model_ref=job.model)

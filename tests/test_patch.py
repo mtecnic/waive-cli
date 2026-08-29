@@ -225,3 +225,99 @@ class TestUnicodeAndEdgeCases:
         text = "value = data[.*]\n"
         result = apply_patch(text, "data[.*]", "data[0]")
         assert result.text == "value = data[0]\n"
+
+
+class TestBatchEdits:
+    """Several edits to one file in one call — atomically.
+
+    Round trips are ~99% of an agent turn's wall-clock, so N patch calls where one
+    would do is the costliest habit a tool schema can teach. The batch keeps the
+    single edit's whole contract: any failure leaves the file byte-identical.
+    """
+
+    def _context(self, tmp_path):
+        from ramp.config.schema import PermissionConfig
+        from ramp.permission.manager import PermissionManager
+        from ramp.tool.base import ToolContext
+
+        return ToolContext(
+            session_id="s1",
+            workdir=tmp_path,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+        )
+
+    async def _run(self, tmp_path, **arguments):
+        from ramp.tool.builtin.patch import PatchTool
+
+        tool = PatchTool()
+        return await tool.run(tool.input_model(path="f.py", **arguments), self._context(tmp_path))
+
+    async def test_three_edits_apply_in_one_call(self, tmp_path) -> None:
+        (tmp_path / "f.py").write_text("a = 1\nb = 2\nc = 3\n")
+        result = await self._run(
+            tmp_path,
+            edits=[
+                {"old_string": "a = 1", "new_string": "a = 10"},
+                {"old_string": "b = 2", "new_string": "b = 20"},
+                {"old_string": "c = 3", "new_string": "c = 30"},
+            ],
+        )
+        assert "3 replacements across 3 edits" in result.content
+        assert (tmp_path / "f.py").read_text() == "a = 10\nb = 20\nc = 30\n"
+
+    async def test_a_failing_middle_edit_leaves_the_file_byte_identical(self, tmp_path) -> None:
+        """The batch extends invariant 3, not weakens it: edit 2 of 3 failing must
+        not leave edit 1 applied."""
+        from ramp.error.types import ToolError
+
+        before = "a = 1\nb = 2\n"
+        (tmp_path / "f.py").write_text(before)
+        with pytest.raises(ToolError, match="edit 2 of 3; nothing was applied"):
+            await self._run(
+                tmp_path,
+                edits=[
+                    {"old_string": "a = 1", "new_string": "a = 10"},
+                    {"old_string": "NOT PRESENT", "new_string": "x"},
+                    {"old_string": "b = 2", "new_string": "b = 20"},
+                ],
+            )
+        assert (tmp_path / "f.py").read_text() == before
+
+    async def test_later_edits_see_earlier_results(self, tmp_path) -> None:
+        """Edits apply in order to the evolving text — a rename then a use of the
+        renamed text in one call."""
+        (tmp_path / "f.py").write_text("def old_name():\n    return old_name\n")
+        await self._run(
+            tmp_path,
+            edits=[
+                {"old_string": "def old_name():", "new_string": "def new_name():"},
+                {"old_string": "return old_name", "new_string": "return new_name"},
+            ],
+        )
+        text = (tmp_path / "f.py").read_text()
+        assert "old_name" not in text
+
+    async def test_single_edit_form_still_works(self, tmp_path) -> None:
+        (tmp_path / "f.py").write_text("x = 1\n")
+        result = await self._run(tmp_path, old_string="x = 1", new_string="x = 2")
+        assert "1 replacement" in result.content
+        assert (tmp_path / "f.py").read_text() == "x = 2\n"
+
+    async def test_both_forms_at_once_is_refused(self, tmp_path) -> None:
+        from ramp.error.types import ToolError
+
+        (tmp_path / "f.py").write_text("x = 1\n")
+        with pytest.raises(ToolError, match="not both"):
+            await self._run(
+                tmp_path,
+                old_string="x = 1",
+                new_string="x = 2",
+                edits=[{"old_string": "x = 1", "new_string": "x = 3"}],
+            )
+
+    async def test_neither_form_is_refused(self, tmp_path) -> None:
+        from ramp.error.types import ToolError
+
+        (tmp_path / "f.py").write_text("x = 1\n")
+        with pytest.raises(ToolError, match="old_string is required"):
+            await self._run(tmp_path)

@@ -429,6 +429,7 @@ class RampApp(App[None]):
         self.sub_title = str(self.runtime.workdir)
 
         self.runtime.set_confirm_handler(self._confirm)
+        self.runtime.set_plan_handler(self._approve_plan)
         self.runtime.set_event_sink(self._relay_subagent)
 
         session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
@@ -482,12 +483,21 @@ class RampApp(App[None]):
 
     @on(PromptInput.Submitted)
     async def on_submit(self, event: PromptInput.Submitted) -> None:
+        # `text` is the prompt with pastes expanded -- what the model gets. `display`
+        # keeps the collapsed markers, and is the only form the transcript ever shows:
+        # a 12kb paste is already unreadable in a prompt box, and it does not become
+        # readable by being mounted in the scrollback.
         text = event.text
 
         command = parse(text)
         if command is not None:
-            await self.mount_widget(UserMessage(text))
-            await dispatch(self, *command)
+            await self.mount_widget(UserMessage(event.display))
+            # As a WORKER, never awaited on the message pump. A command that opens a
+            # dialog (`/models`, `/undo`) awaits a future whose resolving callback is
+            # itself queued on this pump -- awaiting dispatch here deadlocked the
+            # entire TUI the moment the dialog appeared, keyboard included. Reproduced
+            # hard: 200 seconds, zero paints, unkillable short of the terminal.
+            self.run_worker(dispatch(self, *command), exclusive=False)
             return
 
         if self.goal_running:
@@ -503,7 +513,7 @@ class RampApp(App[None]):
         expansion = expand(text, self.runtime.workdir)
         self._last_task = text
         self.prompt.suggest("")
-        await self.mount_widget(UserMessage(text))
+        await self.mount_widget(UserMessage(event.display))
         if expansion.included:
             await self.write(f"included: {', '.join(expansion.included)}")
         if expansion.images:
@@ -638,9 +648,11 @@ class RampApp(App[None]):
         await self.set_mode(modes.cycle(self.mode))
 
     async def action_toggle_plan(self) -> None:
-        await self.set_mode(
-            modes.Mode.NORMAL if self.mode is modes.Mode.PLAN else modes.Mode.PLAN
-        )
+        if self.mode is modes.Mode.PLAN:
+            landing = modes.current(self.runtime.resume_preset(), False)
+            await self.set_mode(landing)
+        else:
+            await self.set_mode(modes.Mode.PLAN)
 
     @property
     def mode(self) -> modes.Mode:
@@ -649,18 +661,39 @@ class RampApp(App[None]):
 
     async def set_mode(self, mode: modes.Mode, *, announce: bool = True) -> None:
         spec = modes.spec_for(mode)
-        self.runtime.permission.mode = spec.permission  # type: ignore[assignment]
-        self.runtime.set_plan_mode(spec.plan, self.loop)
+        before = self.mode
+
+        if spec.plan and not self.runtime.plan_mode:
+            # Through the one entry path, so the landing is remembered: a MANUAL user
+            # who plans must exit into MANUAL, not into NORMAL's auto-apply edits.
+            self.runtime.enter_plan(None, self.loop)
+        else:
+            self.runtime.permission.mode = spec.permission  # type: ignore[assignment]
+            self.runtime.set_plan_mode(spec.plan, self.loop)
+            if not spec.plan:
+                self.runtime.pre_plan_preset = None
+
+        # A mid-turn flip leaves the system prompt stale until next turn while the
+        # offered tools change immediately. Say so IN the transcript the model reads,
+        # or it meets unexplained refusals (or unexplained new powers).
+        if self._busy and before is not mode and self.actor is not None:
+            from ramp.agent import notes
+
+            await self.runtime.store.add_message(
+                self.actor.session_id,
+                notes.mode_change_message(before.name, mode.name),
+            )
 
         if announce:
             await self.write(f"{spec.badge}  {spec.summary}")
         self.refresh_status()
 
     async def action_undo(self) -> None:
-        await dispatch(self, "undo", "")
+        # Worker for the same reason as on_submit: /undo opens a confirm dialog.
+        self.run_worker(dispatch(self, "undo", ""), exclusive=False)
 
     async def action_show_diff(self) -> None:
-        await dispatch(self, "diff", "")
+        self.run_worker(dispatch(self, "diff", ""), exclusive=False)
 
     # --- prompting ------------------------------------------------------------------
 
@@ -717,6 +750,61 @@ class RampApp(App[None]):
         outcome = answer or "refused"
         await self.write(f"{question} {styled('muted', safe(f'-> {outcome}'))}")
         return answer
+
+    async def _approve_plan(self, request: object) -> object:
+        """The PlanHandler: show the plan, take one decision, land it.
+
+        Same callback-plus-future shape as `_pick_model`, registered as a PendingAsk
+        so ctrl+c during the modal settles as "tweak" -- a dismissed question is
+        never consent. If plan mode is already off (a second exit_plan in one
+        parallel round, after the first landed), auto-answer approved with no modal.
+        """
+        from ramp.agent import plan as plan_module
+        from ramp.tui.dialogs import PlanDialog
+
+        if not self.runtime.plan_mode:
+            return plan_module.PlanDecision(
+                approved=True, preset=self.runtime.permission.mode,
+                reason="plan already approved this round",
+            )
+
+        resume = self.runtime.resume_preset()
+        resume_label = modes.current(resume, False).name
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+        dialog = PlanDialog(request.title, request.body, resume_label)  # type: ignore[attr-defined]
+        ask = PendingAsk(text=dialog.question_text, future=future, dialog=dialog)
+        self._pending_asks.append(ask)
+
+        def answered(value: str | None) -> None:
+            self._settle(ask, value or "tweak")
+
+        self.push_screen(dialog, answered)
+        answer = await future or "tweak"
+
+        if answer == "tweak":
+            await self.write(
+                "[$ramp-warning]keeping plan mode[/] [$ramp-faint]— describe what to change[/]"
+            )
+            self.prompt.focus()
+            return plan_module.PlanDecision(approved=False, reason="tweak requested")
+
+        preset = {"approve": resume, "auto": "auto", "manual": "safe"}[answer]
+        assert self.loop is not None
+        seeded = await plan_module.land(
+            self.runtime, self.loop, self.runtime.store,
+            self.actor.session_id if self.actor else "",
+            title=request.title, body=request.body, preset=preset,  # type: ignore[attr-defined]
+        )
+        landed = modes.current(preset, False).name
+        await self.write(
+            f"[$ramp-success]plan approved → {landed}[/] "
+            f"[$ramp-faint]· {seeded} task(s) seeded · PLAN.md updated[/]"
+        )
+        self.refresh_todos()
+        self.refresh_status()
+        return plan_module.PlanDecision(approved=True, preset=preset)
 
     async def _pick_model(
         self, role: str, refs: tuple[str, ...], *, current: str = "", detail: str = ""

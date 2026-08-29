@@ -230,12 +230,15 @@ class TestPlanMode:
         names = {t.name for t in registry.available(context(workspace, read_only=True))}
         assert "read_file" in names
         assert "search_files" in names
-        assert "write_file" not in names, "plan mode must not offer a way to change things"
-        assert "patch" not in names
-        # `terminal` is the one exception, and it earns it by gating itself per command:
-        # withholding it outright also withheld `git log`, and a plan written without a
-        # project's history is a worse plan. See tests/test_readonly_shell.py.
-        assert "terminal" in names
+        # Tools with no per-call story stay withheld outright.
+        assert "browser" not in names
+        assert "skill_write" not in names
+        # The self-gating ones are offered, and each carries the guarantee itself:
+        # `terminal` refuses commands that write (tests/test_readonly_shell.py),
+        # `write_file`/`patch` refuse everything but plan notes (tests/test_plan_notes.py),
+        # `memory` writes only to the profile. The registry stops checking for them, so
+        # this test's job is now the *withheld* list plus the refusal below.
+        assert {"terminal", "write_file", "patch", "memory"} <= names
 
     async def test_a_mutating_call_is_refused_even_if_attempted(self, workspace: Path) -> None:
         registry = ToolRegistry()

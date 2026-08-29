@@ -228,14 +228,46 @@ def _find_anchored_fuzzy(lines: list[str], needle: list[str], offsets: list[int]
 # --- public API -------------------------------------------------------------------
 
 
+def _nearest_hint(text: str, old: str) -> str:
+    """The closest-looking region, so a miss becomes a diff instead of a re-read.
+
+    Every real not-found in the mined corpus recovered the same way: re-read the file
+    the model had just read, then retry with near-identical text. The information it
+    went back for -- "what does that region actually look like" -- was in this
+    process's memory the whole time. Cheap heuristic: score lines by word overlap
+    with the needle's first line; perfection is not required, a pointer is.
+    """
+    first = next((line.strip() for line in old.splitlines() if line.strip()), "")
+    if not first:
+        return ""
+    words = set(first.split())
+    if not words:
+        return ""
+    best_score, best_line = 0.0, 0
+    for number, line in enumerate(text.splitlines(), start=1):
+        overlap = len(words & set(line.split()))
+        if overlap == 0:
+            continue
+        score = overlap / len(words)
+        if score > best_score:
+            best_score, best_line = score, number
+    if best_score < 0.5:
+        return ""
+    lines = text.splitlines()
+    lo, hi = max(0, best_line - 2), min(len(lines), best_line + 1)
+    shown = "\n".join(f"{n + 1}: {lines[n][:120]}" for n in range(lo, hi))
+    return f" Closest match near line {best_line}:\n{shown}"
+
+
 def find_match(text: str, old: str) -> tuple[Span, Strategy, int]:
     """Locate ``old`` in ``text``: the first span, the strategy used, and how many
     equally-good candidates that strategy found."""
     spans = _all_matches(text, old)
     if spans is None:
         raise PatchError(
-            "old_string was not found in the file. Read the file again and copy the "
-            "exact text you want to replace, including its indentation."
+            "old_string was not found in the file."
+            + _nearest_hint(text, old)
+            + " Copy the exact text you want to replace, including its indentation."
         )
     found, strategy = spans
     return found[0], strategy, len(found)
@@ -296,13 +328,17 @@ def apply_patch(
     if not old:
         raise PatchError("old_string must not be empty; use write_file to create a file")
     if old == new:
-        raise PatchError("old_string and new_string are identical; nothing to change")
+        raise PatchError(
+            "old_string and new_string are identical; nothing to change. If you meant "
+            "to verify an edit you already made, re-read the file instead of re-sending it."
+        )
 
     matches = _all_matches(text, old)
     if matches is None:
         raise PatchError(
-            "old_string was not found in the file. Read the file again and copy the "
-            "exact text you want to replace, including its indentation."
+            "old_string was not found in the file."
+            + _nearest_hint(text, old)
+            + " Copy the exact text you want to replace, including its indentation."
         )
 
     spans, strategy = matches

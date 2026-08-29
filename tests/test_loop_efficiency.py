@@ -29,10 +29,10 @@ class TestThePrefixIsNotResummarisedEveryIteration:
         A full-prefix completion was started on every one of them."""
         calls = 0
 
-        async def summarise(_text: str) -> str:
+        async def summarise(_instructions: str, _payload: str) -> str:
             nonlocal calls
             calls += 1
-            return "a summary"
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85)
         messages = history(40)
@@ -52,10 +52,10 @@ class TestThePrefixIsNotResummarisedEveryIteration:
         """Gating must not mean never: a prefix that has genuinely moved on is re-read."""
         calls = 0
 
-        async def summarise(_text: str) -> str:
+        async def summarise(_instructions: str, _payload: str) -> str:
             nonlocal calls
             calls += 1
-            return "a summary"
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85)
         messages = history(40)
@@ -75,10 +75,10 @@ class TestThePrefixIsNotResummarisedEveryIteration:
         will have been superseded several times before it is wanted."""
         calls = 0
 
-        async def summarise(_text: str) -> str:
+        async def summarise(_instructions: str, _payload: str) -> str:
             nonlocal calls
             calls += 1
-            return "s"
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85)
         roomy = Budget(window=1_000_000, reserve=0, parts={"conversation": 5_000})
@@ -91,10 +91,10 @@ class TestThePrefixIsNotResummarisedEveryIteration:
         """The parameter is optional; existing callers must not change behaviour."""
         calls = 0
 
-        async def summarise(_text: str) -> str:
+        async def summarise(_instructions: str, _payload: str) -> str:
             nonlocal calls
             calls += 1
-            return "s"
+            return "**Goal:** " + "test summary content. " * 40
 
         engine = CompactionEngine(summarizer=summarise, threshold=0.85)
         engine.schedule_prefix_summary(history(40))

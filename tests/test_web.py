@@ -256,3 +256,38 @@ class TestLiveEndpoint:
         )
         assert result.metadata["results"] > 0
         assert "http" in result.content
+
+
+class TestHonestRouting:
+    """A miss names the working path instead of erroring opaquely.
+
+    Measured: web_fetch failed 43% of its real calls (6/14), and a bundled skill
+    exists that succeeds at exactly what those calls wanted. The narrow-waist answer
+    is not a scraping engine in the builtin — it is the builtin telling the model
+    where the general fetch lives.
+    """
+
+    async def test_a_fetch_miss_names_the_skill(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ramp.error.types import ToolError
+        from ramp.tool.builtin.web import WebFetchTool
+
+        stub(monkeypatch, lambda request: httpx.Response(200, json={"found": False}))
+        tool = WebFetchTool()
+        with pytest.raises(ToolError) as caught:
+            await tool.run(
+                tool.input_model(url="https://example.org/never-indexed"), context()
+            )
+        assert "web-fetch" in str(caught.value)
+        assert "skill" in str(caught.value)
+
+    async def test_an_empty_search_names_the_skill(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ramp.tool.builtin.web import WebSearchTool
+
+        stub(
+            monkeypatch,
+            lambda request: httpx.Response(200, json={"results": [], "ms": 1.0}),
+        )
+        tool = WebSearchTool()
+        result = await tool.run(tool.input_model(query="anything"), context())
+        assert "[no results" in result.content
+        assert "web-search" in result.content

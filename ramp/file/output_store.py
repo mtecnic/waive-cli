@@ -24,7 +24,10 @@ log = get_logger(__name__)
 SPILL_THRESHOLD = 32_000
 # How much of the content still goes inline alongside the path. Head-and-tail is the
 # right sample for a log and the wrong one for source, where the middle is the code --
-# so these are generous enough that spilling stays rare rather than routine.
+# so these are generous enough that spilling stays rare rather than routine. Source has
+# its own answer now: an oversized default `read_file` of a .py renders a skeleton
+# (`ramp/file/skeleton.py`) instead of ever reaching a spill, since the "full output"
+# of a source file already exists on disk at its own path.
 INLINE_HEAD = 6000
 INLINE_TAIL = 2000
 MAX_AGE_SECONDS = 7 * 86400

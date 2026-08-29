@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.write import write_text
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.plan_gate import refuse_unless_plan_note
 from ramp.tool.registry import register
 from ramp.util.fs import PathEscapeError, TextForm, resolve_in_workspace
 
@@ -25,6 +26,9 @@ class WriteFileTool(ToolBase[WriteFileInput]):
     toolset = "file"
     permission_action = "write"
     input_model = WriteFileInput
+    # Offered while planning, but only for the note files in `permission.plan_notes` --
+    # the plan being written, a devlog, a log. run() refuses everything else itself.
+    gates_itself_in_plan_mode = True
 
     def resource_for(self, args: WriteFileInput) -> str | None:
         return args.path
@@ -36,6 +40,9 @@ class WriteFileTool(ToolBase[WriteFileInput]):
             )
         except PathEscapeError as exc:
             raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
+
+        if context.read_only:
+            refuse_unless_plan_note(path, args.path, context)
 
         if path.is_dir():
             raise ToolError(ToolErrorKind.INVALID_ARGS, f"{args.path} is a directory")

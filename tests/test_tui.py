@@ -464,3 +464,197 @@ class TestPromptVisibility:
 
             assert app.prompt.text == "one\ntwo"
             assert "UserMessage" not in transcript_types(app)
+
+
+class TestPasteCollapse:
+    """A large paste becomes a marker in the box and the full text on the wire.
+
+    The blob is the one thing the prompt box holds that the user never wants to read or
+    edit there: it fills the height cap instantly and a stray keystroke inside it
+    corrupts data the user cannot see. Every test drives the real Paste event through
+    the real handler -- the same seam the terminal uses.
+    """
+
+    BLOB = "\n".join(f"line {i}: some pasted content" for i in range(212))
+
+    async def _paste(self, app: RampApp, text: str) -> None:
+        """Deliver the paste the way a terminal does: to the app.
+
+        The app forwards Paste to the focused widget. Posting to the widget directly
+        delivers the event TWICE -- once as posted, once when the bubble reaches the
+        app and is forwarded back down -- which is a test artefact production never
+        sees, measured with a probe widget counting deliveries of one event object.
+        """
+        from textual.events import Paste
+
+        app.prompt.focus()
+        app.post_message(Paste(text))
+
+    async def test_a_large_paste_collapses_to_a_marker(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, self.BLOB)
+            await pilot.pause()
+
+            assert app.prompt.text.startswith("<User pasted #1: 212 lines, ")
+            assert app.prompt.text.endswith("kb>")
+            assert "line 7" not in app.prompt.text
+
+    async def test_a_small_paste_inserts_as_itself(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, "just a path: /tmp/x.py")
+            await pilot.pause()
+
+            assert app.prompt.text == "just a path: /tmp/x.py"
+            assert not app.prompt.pastes
+
+    async def test_submit_sends_the_full_text_and_shows_the_marker(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.prompt.text = "explain this trace: "
+            app.prompt.move_cursor(app.prompt.document.end)
+            await self._paste(app, self.BLOB)
+            await pilot.pause()
+
+            sent: list = []
+            app.prompt.post_message = _capture(app.prompt.post_message, sent)  # type: ignore[method-assign]
+            app.prompt.action_submit()
+
+            submitted = next(m for m in sent if isinstance(m, app.prompt.Submitted))
+            assert "line 211: some pasted content" in submitted.text
+            assert "<User pasted #1" not in submitted.text
+            assert "<User pasted #1" in submitted.display
+            assert "line 211" not in submitted.display
+
+    async def test_the_transcript_shows_the_marker_not_the_blob(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, self.BLOB)
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+
+            message = next(
+                w for w in app.transcript.children if isinstance(w, UserMessage)
+            )
+            assert "<User pasted #1" in message.prompt_text
+            assert "line 211" not in message.prompt_text
+
+    async def test_deleting_the_marker_deletes_the_paste(self, runtime: Runtime) -> None:
+        """The one-keystroke undo for a 12kb mispaste."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, self.BLOB)
+            await pilot.pause()
+            app.prompt.text = "never mind, different question"
+
+            sent: list = []
+            app.prompt.post_message = _capture(app.prompt.post_message, sent)  # type: ignore[method-assign]
+            app.prompt.action_submit()
+
+            submitted = next(m for m in sent if isinstance(m, app.prompt.Submitted))
+            assert submitted.text == "never mind, different question"
+            assert "line 211" not in submitted.text
+
+    async def test_two_pastes_get_distinct_markers_and_both_expand(
+        self, runtime: Runtime
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, "FIRST\n" * 50)
+            await pilot.pause()
+            await self._paste(app, "SECOND\n" * 50)
+            await pilot.pause()
+
+            assert "#1" in app.prompt.text and "#2" in app.prompt.text
+
+            sent: list = []
+            app.prompt.post_message = _capture(app.prompt.post_message, sent)  # type: ignore[method-assign]
+            app.prompt.action_submit()
+            submitted = next(m for m in sent if isinstance(m, app.prompt.Submitted))
+            assert "FIRST" in submitted.text and "SECOND" in submitted.text
+
+    async def test_history_recalls_the_marker_and_it_still_expands(
+        self, runtime: Runtime
+    ) -> None:
+        """The stash outlives the submit, so an up-arrowed prompt is not sent literal."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, self.BLOB)
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+
+            app.prompt.action_history_prev()
+            assert "<User pasted #1" in app.prompt.text
+            assert "line 211" in app.prompt.expand_pastes(app.prompt.text)
+
+    async def test_a_one_line_monster_still_collapses(self, runtime: Runtime) -> None:
+        """Minified blobs are one enormous line -- the char threshold catches them."""
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._paste(app, "x" * 5000)
+            await pilot.pause()
+            assert app.prompt.text.startswith("<User pasted #1: 1 lines, 4.9kb>")
+
+
+def _capture(original, into: list):
+    """Capture posted messages INSTEAD of delivering them.
+
+    Forwarding as well looks harmless and is not: the Submitted message is processed
+    asynchronously, so it lands during the test's teardown, after the prompt widget is
+    unmounted -- and `on_submit` querying for it raises NoMatches inside the app's
+    shutdown. The tests using this assert on the message object, not the app's
+    reaction, so delivery is exactly the part they do not want.
+    """
+    from ramp.tui.input import PromptInput
+
+    def wrapper(message):
+        # Only Submitted is swallowed; TextArea's own internal messages must keep
+        # flowing or the widget's message pump stalls and the test hangs.
+        if isinstance(message, PromptInput.Submitted):
+            into.append(message)
+            return True
+        return original(message)
+
+    return wrapper
+
+
+class TestPasteCollapseRendered:
+    """Render before believing: the marker on the actual screen, not in `.text`."""
+
+    async def test_the_marker_is_what_the_user_sees(
+        self, runtime: Runtime, tmp_path: Path
+    ) -> None:
+        import re
+        from html import unescape
+
+        from textual.events import Paste
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.prompt.focus()
+            app.post_message(Paste("\n".join(f"trace line {i}" for i in range(80))))
+            await pilot.pause()
+
+            shot = tmp_path / "paste.svg"
+            app.save_screenshot(str(shot))
+
+        rows = re.findall(r"<text[^>]*>(.*?)</text>", shot.read_text(), re.S)
+        rendered = " ".join(unescape(r) for r in rows).replace("\xa0", " ")
+        assert "<User pasted #1: 80 lines," in rendered
+        assert "trace line 5" not in rendered

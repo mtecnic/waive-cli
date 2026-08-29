@@ -11,6 +11,7 @@ large tree does not buffer megabytes only to throw most of it away.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shutil
 from dataclasses import dataclass, field
@@ -50,6 +51,10 @@ class SearchOutcome:
     counts: dict[str, int] = field(default_factory=dict)
     truncated: bool = False
     total_found: int = 0
+    #: The pattern did not parse as a regex and was retried as a literal string.
+    #: Rendered as a note: silently changing the semantics would leave the model
+    #: believing its regex worked.
+    literal_fallback: bool = False
 
 
 def ripgrep_available() -> bool:
@@ -91,7 +96,30 @@ async def search_content(
     args.extend(["--max-count", str(limit + 1) if mode is OutputMode.CONTENT else "1000"])
     args.extend(["--", pattern, str(root)])
 
-    stdout = await _run(args, timeout)
+    try:
+        stdout = await _run(args, timeout)
+    except ToolError as exc:
+        # A pattern that does not parse as a regex is nearly always a literal snippet
+        # pasted whole -- `export type { GameState` was the live case, braces and all.
+        # Retrying as a fixed string answers the question actually being asked and
+        # saves the round trip; the outcome carries a flag so the result SAYS the
+        # semantics changed rather than quietly pretending the regex worked.
+        if fixed_string or "regex parse error" not in str(exc):
+            raise
+        literal = await search_content(
+            pattern,
+            root,
+            glob=glob,
+            mode=mode,
+            limit=limit,
+            context=context,
+            case_insensitive=case_insensitive,
+            fixed_string=True,
+            include_hidden=include_hidden,
+            timeout=timeout,
+        )
+        literal.literal_fallback = True
+        return literal
     return _parse_json_output(stdout, root, mode, limit, context)
 
 
@@ -145,7 +173,8 @@ async def _run(args: list[str], timeout: float) -> str:
                 process.communicate(), timeout=timeout
             )
         except TimeoutError:
-            process.kill()
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
             raise ToolError(
                 ToolErrorKind.TIMEOUT, f"search timed out after {timeout:.0f}s"
@@ -240,6 +269,16 @@ def _relative(path: Path, root: Path) -> str:
 
 def render(outcome: SearchOutcome, mode: OutputMode) -> str:
     """Format a search result for the model."""
+    note = (
+        "[the pattern did not parse as a regex, so this searched for it as a "
+        "literal string]\n"
+        if outcome.literal_fallback
+        else ""
+    )
+    return note + _render_body(outcome, mode)
+
+
+def _render_body(outcome: SearchOutcome, mode: OutputMode) -> str:
     if mode is OutputMode.FILES:
         if not outcome.files:
             return "[no matching files]"

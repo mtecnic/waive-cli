@@ -44,6 +44,12 @@ class ToolResult:
     paths: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     is_error: bool = False
+    # Image files this tool VOUCHES for -- the one way a tool can put a picture in
+    # front of the model. `[image: ...]` marker lines inside `content` are untrusted
+    # for tools (content is often somebody else's bytes: a read file, a web page);
+    # this field is the tool's own signed statement "I looked at this path and it is
+    # an image the model should see". The loop trusts these paths and only these.
+    images: list[str] = field(default_factory=list)
 
     @classmethod
     def error(cls, error: ToolError) -> ToolResult:
@@ -109,6 +115,9 @@ class ToolContext:
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.
     read_only: bool = False
+    # PlanHandler wired at the composition root (like the permission ConfirmHandler).
+    # None means nobody can approve a plan here -- subagents, bare tool contexts.
+    plan_handler: Any = None
     hooks: Any = None
     delegator: Any = None
     env: dict[str, str] = field(default_factory=dict)
@@ -137,12 +146,23 @@ class ToolBase(ABC, Generic[InputT]):
     # Whether this tool can change anything. Used by plan mode and by checkpointing.
     mutates: ClassVar[bool] = True
 
-    # A mutating tool that is still offered in plan mode because it can tell, per call,
-    # whether *this* invocation writes. Only `terminal` sets it: refusing every shell
-    # command while planning also refuses `git log`, and a plan written without the
-    # project's history is a worse plan. A tool that opts in MUST refuse the writing
-    # calls itself -- the registry stops checking on its behalf.
+    # A mutating tool that is still offered in plan mode because it can uphold plan
+    # mode's guarantee -- the project does not change -- per call, which the registry's
+    # all-or-nothing gate cannot. A tool that opts in takes the whole obligation: the
+    # registry stops checking on its behalf. Three tools carry it, each differently:
+    # `terminal` refuses any command that writes (refusing all of them also refuses
+    # `git log`, and a plan written without the project's history is a worse plan);
+    # `write_file` and `patch` refuse everything but the note files in
+    # `permission.plan_notes`, via `plan_gate.refuse_unless_plan_note`; `memory` checks
+    # nothing, because its writes land in the profile directory and never the workspace.
     gates_itself_in_plan_mode: ClassVar[bool] = False
+
+    # The inverse of the withhold: a tool that exists ONLY in plan mode. `exit_plan`
+    # is the one setter -- proposing a plan for approval is meaningless anywhere else,
+    # and offering it outside plan mode would put a "finish planning" button in a
+    # session that never planned. The registry gates it on `read_only` AND a wired
+    # `plan_handler`, which also keeps it out of read-only subagents.
+    plan_only: ClassVar[bool] = False
 
     # Service gate: a zero-argument callable, or None for "always available".
     #
