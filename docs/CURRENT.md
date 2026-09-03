@@ -13,7 +13,7 @@ them a season later.*
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
 | Source | 28,320 LOC, 138 files, 17 packages (excl. vendored `ramp/skills/`) |
 | Tests | ~2,000 across 71 files, hermetic + random order, both 3.11 and 3.12 |
-| Built-in tools | 17 · slash commands 25 · CLI subcommands 34 · config keys 63 |
+| Built-in tools | 19 (2026-09-01: + `ask_user`, `code_intel`) · slash commands 25 · CLI subcommands 34 · config keys 63 |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
 
 ## Deliberate deviations from ARCH.md
@@ -99,7 +99,7 @@ they structurally cannot see.
 10. **Size concentration**: `cli/main.py` 1,793 LOC, `tui/app.py` 1,258,
     `session/store.py` 1,044 — 24% of the package in six files.
 
-## Capability gaps (ranked; the top four are being addressed, the rest are named)
+## Capability gaps (ranked; all nine now addressed — dates inline, #8 by deliberate non-tool)
 
 1. ~~Evals cannot fail~~ → corpus extended (TS build, wide refactor, delegation,
    goal-mode endurance) — see `evals/tasks.py`.
@@ -107,14 +107,62 @@ they structurally cannot see.
    `read_file` on image files.
 3. ~~Delegation's whole-diff veto~~ → per-file apply with a skip report.
 4. ~~Todos die on resume~~ → persisted per session in the store.
-5. **No code intelligence** (LSP, rename, find-references); `diagnostics` covers
-   Python/TypeScript only.
-6. **No PDF reading**; no notebook support.
-7. **No way to ask the user a question** besides a permission prompt.
-8. **No git tool** — the shell suffices (106 calls across all history), but nothing
-   structures commit granularity; ramp's own git machinery (checkpoints, worktrees)
-   is deliberately invisible to the model.
+5. ~~No code intelligence~~ → `code_intel` (2026-09-01): definition / references /
+   rename for Python via jedi — a pinned dependency, not an LSP client, because no
+   language server can be assumed on a box and this one has none. Symbols are
+   addressed by path + line + name (models cannot count columns); rename writes
+   through `write_text` and refuses changes outside the workspace. TypeScript
+   remains `diagnostics`/ripgrep, and the tool says so.
+6. ~~No PDF reading~~ → a `documents.py` extractor shelling out to `pdftotext`
+   (2026-09-01); a missing binary names the poppler install line. ~~No notebook
+   support~~ → oversized unranged `.ipynb` reads render a cell view
+   (`file/notebook.py`, skeleton.py's trade): sources whole, outputs trimmed,
+   base64 blobs one line each. The view is unnumbered and never unlocks `patch` —
+   notebook JSON lines are the edit surface, and the header says to range-read them.
+7. ~~No way to ask the user a question~~ → `ask_user` (2026-09-01), built like the
+   plan handoff: an `AskHandler` on `ToolContext`, wired at the composition roots
+   (TUI modal with free text + option buttons; headless reads a line when stdin is
+   a tty). The tool *vanishes* when no handler is wired (`requires_handler` gate) —
+   an unattended run is never offered a tool that would block on a human, per
+   invariant 16 — and a dismissed question comes back as "no answer", never consent.
+8. ~~No git tool~~ → deliberately still no tool; the gap was never access (the shell
+   suffices — 106 calls) but *procedure*, which is the skill rung of the ladder:
+   `skills/structuring-commits.md` (2026-09-01) covers slicing work into reviewable
+   commits when asked, reconciled with checkpoints-and-undo's "committing is the
+   user's call". Checkpoints and worktrees stay invisible to the model.
 9. ~~Compaction discards long-horizon intent~~ → for plans, now a mechanism: an
    approved plan (via `exit_plan`) is re-injected as a per-turn note until its seeded
    task list completes — compaction-immune by construction. DEVLOG remains a
    convention for everything that is not a plan.
+
+## Delegation-first (2026-09-01)
+
+The intended division of labour: main talks, plans and makes judgment edits;
+subagents carry reading, research, document writing, and bulk mechanical edits.
+Measured before the change: `delegate` was 36 of 11,181 tool calls (0.3%); 8 of 15
+read-heavy sessions (≥40 read/search calls) never delegated once; 4 of the 36 calls
+were subagents burning a round on the depth-1 refusal.
+
+- **Steering**: `DELEGATION_SECTION` now states the contract (read yourself only
+  what you are about to edit; surveys, documents and partitioned bulk edits go out;
+  symbol renames go to `code_intel`), and a soft per-iteration advisory
+  (`notes.SURVEY_LIMIT = 12`) fires after 12 undelegated read/search calls —
+  advises, never vetoes (invariant 16); a landed edit or a delegation resets it.
+- **`delegate` is hidden from subagents** via the `requires_handler` gate
+  (`requires_handler = "delegator"`, per-tool `handler_missing` refusal text) —
+  the wasted depth-refusal rounds are structurally gone.
+- **`model.role_effort`** (`{subagent: low}` shipped) with `effort_for(role)`;
+  `/effort subagent <level>` scopes the dial. This also fixed a real bug: subagent
+  loops passed neither `reasoning=` nor `effort=` and ran dataclass defaults
+  whatever the config said. **No `role_reasoning`** — frequency has no measured
+  per-role need; add by the same pattern if measurement ever asks.
+- **Bench-aware endpoint spread**: `scan --bench` now measures prefill separately
+  (`prefill_tok_per_sec`, cache v3) because decode cannot predict it — measured,
+  the AWQ box decodes within 10% of the NVFP4 boxes and prefills 3–4× slower, and
+  prefill *serialises* per box (3 concurrent ~17k prompts: 3.3s → 10.4s each).
+  Concurrent subagents round-robin across `assign.subagent_rotation`'s pool: hard
+  `SUBAGENT_CONTEXT_FLOOR`, prefill ≥ `PREFILL_SPREAD_FRACTION` (0.5) of the
+  fastest, chain head alone when nothing is measured. Rotation happens at loop
+  construction only; `chain_for` keeps failover correct behind the rotated ref.
+- **Eval**: `undirected_survey` — `delegate_survey` minus the directive sentence —
+  measures delegation as *default* rather than compliance.
