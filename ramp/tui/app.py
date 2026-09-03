@@ -430,6 +430,7 @@ class RampApp(App[None]):
 
         self.runtime.set_confirm_handler(self._confirm)
         self.runtime.set_plan_handler(self._approve_plan)
+        self.runtime.set_ask_handler(self._ask_user)
         self.runtime.set_event_sink(self._relay_subagent)
 
         session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
@@ -805,6 +806,37 @@ class RampApp(App[None]):
         self.refresh_todos()
         self.refresh_status()
         return plan_module.PlanDecision(approved=True, preset=preset)
+
+    async def _ask_user(self, request: object) -> str:
+        """The AskHandler: the model's question as a modal, the answer as a string.
+
+        Same callback-plus-future shape as `_choose`, registered as a PendingAsk so
+        ctrl+c during the modal settles as "" -- no answer, never a fabricated one.
+        The transcript keeps the record, because the modal disappears with the
+        question on it.
+        """
+        from ramp.tui.dialogs import AskDialog
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+        dialog = AskDialog(
+            request.question,  # type: ignore[attr-defined]
+            tuple(request.options),  # type: ignore[attr-defined]
+        )
+        ask = PendingAsk(text=dialog.question_text, future=future, dialog=dialog)
+        self._pending_asks.append(ask)
+
+        def answered(value: str | None) -> None:
+            self._settle(ask, value or "")
+
+        self.push_screen(dialog, answered)
+        answer = await future
+        outcome = answer or "no answer"
+        await self.write(
+            f"{styled('accent', safe(dialog.question_text))} "
+            f"{styled('muted', safe(f'-> {outcome}'))}"
+        )
+        return answer
 
     async def _pick_model(
         self, role: str, refs: tuple[str, ...], *, current: str = "", detail: str = ""

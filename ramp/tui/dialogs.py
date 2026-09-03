@@ -32,7 +32,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
 from textual.screen import ModalScreen
-from textual.widgets import Button, Markdown, OptionList, Static
+from textual.widgets import Button, Input, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ramp.tui.markup import safe
@@ -379,3 +379,99 @@ class PlanDialog(ModalScreen[str]):
 
     def action_tweak(self) -> None:
         self.dismiss("tweak")
+
+
+class AskDialog(ModalScreen[str]):
+    """The model's question: quick-answer buttons and a free-text line.
+
+    Modeled on `PlanDialog`, not `ChoiceDialog` -- the options are the model's own
+    words, unbounded in length, so they stack vertically and never clip. Free text is
+    always available underneath, because the options are shortcuts, not the answer
+    space. No letter matching: the `Input` owns the keyboard while focused, so keys
+    navigate (tab/arrows) and enter answers -- a stray keystroke can never answer a
+    question by accident.
+
+    Dismissing with "" is the no-answer path, and every route out that is not an
+    explicit answer takes it: escape, ctrl-c, a cancelled turn.
+    """
+
+    DEFAULT_CSS = """
+    AskDialog {
+        align: center middle;
+    }
+    AskDialog > #dialog {
+        width: 80%;
+        max-width: 100;
+        height: auto;
+        border: round $ramp-accent;
+        background: $surface;
+        padding: 1 2;
+    }
+    AskDialog #question {
+        color: $ramp-text;
+        margin: 0 0 1 0;
+    }
+    AskDialog .ask-option {
+        width: 100%;
+        margin: 0 0 0 0;
+    }
+    AskDialog #answer {
+        margin: 1 0 0 0;
+    }
+    AskDialog #ask-hint {
+        color: $ramp-faint;
+        margin: 1 0 0 0;
+    }
+    """
+
+    BINDINGS: ClassVar = [Binding("escape", "refuse", "No answer", show=False)]
+
+    def __init__(self, question: str, options: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        #: Kept for tests: Textual 8.x `Static` does not expose its content back.
+        self.question_text = question
+        self.options = options
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(safe(self.question_text), id="question")
+            # Identity by INDEX, like ModelPicker: option text is arbitrary and two
+            # options may render identically, but the index is unique by construction.
+            for index, option in enumerate(self.options):
+                yield Button(
+                    option,
+                    id=f"option-{index}",
+                    classes="ask-option",
+                    variant="primary" if index == 0 else "default",
+                    compact=True,
+                )
+            yield Input(placeholder="type an answer…", id="answer")
+            yield Static(
+                styled("faint", "enter answers · tab moves · esc = no answer"),
+                id="ask-hint",
+            )
+
+    def on_mount(self) -> None:
+        # First option focused when there are options, so the common case is one
+        # keypress; otherwise the text line, so typing starts immediately.
+        if self.options:
+            self.query_one("#option-0", Button).focus()
+        else:
+            self.query_one("#answer", Input).focus()
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        index = int((event.button.id or "option-0").removeprefix("option-"))
+        event.stop()
+        self.dismiss(self.options[index])
+
+    @on(Input.Submitted)
+    def _submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        # Enter on an empty line is a no-op, not a refusal: refusing takes an
+        # explicit escape, so a reflexive enter cannot dismiss the question.
+        if event.value.strip():
+            self.dismiss(event.value.strip())
+
+    def action_refuse(self) -> None:
+        self.dismiss("")

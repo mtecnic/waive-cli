@@ -214,6 +214,30 @@ def make_plan_handler(  # type: ignore[no-untyped-def]
     return decide
 
 
+def make_ask_handler(console: Console):  # type: ignore[no-untyped-def]
+    """The headless AskHandler: the question on the terminal, the answer off stdin.
+
+    Only wired when stdin is a tty -- an unattended run never gets one, which keeps
+    the `ask_user` tool out of its schema entirely (the registry's `requires_handler`
+    gate). So the empty-answer path here is for EOF and a user who just hits enter,
+    both of which mean "no answer", never consent to anything.
+    """
+
+    async def ask(request) -> str:  # type: ignore[no-untyped-def]
+        console.print()
+        console.print(f"[bold]question:[/] {escape(request.question)}")
+        for index, option in enumerate(request.options, start=1):
+            console.print(f"  [dim]{index}.[/] {escape(option)}")
+        hint = "  answer (number or text, empty for none): " if request.options else "  answer: "
+        answer = (await _ask(console, hint)).strip()
+        # A bare number picks the option it labels; anything else is the answer.
+        if answer.isdigit() and request.options and 1 <= int(answer) <= len(request.options):
+            return str(request.options[int(answer) - 1])
+        return answer
+
+    return ask
+
+
 def make_confirm_handler(console: Console, assume_yes: bool = False):  # type: ignore[no-untyped-def]
     """A real interactive permission prompt.
 

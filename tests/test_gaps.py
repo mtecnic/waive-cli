@@ -589,7 +589,7 @@ class TestUnattendedRuns:
             loop = runtime.build_loop("session-1")
             prompt = await loop.context_builder.build("do the thing")
             assert "no human operator" not in prompt
-            assert "stop and ask one specific question" in prompt
+            assert "ask one specific question with the `ask_user` tool" in prompt
         finally:
             await runtime.aclose()
 

@@ -424,10 +424,10 @@ class TestHeadlessVariant:
         """Given both "ask when blocked" and "never ask", a local model picks whichever
         it read last. The bullet has to go, not be argued with."""
         attended = await ContextBuilder(workdir=workspace).build("task")
-        assert "stop and ask one specific question" in attended
+        assert "ask one specific question with the `ask_user` tool" in attended
 
         unattended = await ContextBuilder(workdir=workspace, non_interactive=True).build("t")
-        assert "stop and ask one specific question" not in unattended
+        assert "ask one specific question" not in unattended
 
 
 class TestSubagentPrompt:
