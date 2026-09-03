@@ -51,6 +51,8 @@ class Kind(StrEnum):
     WEB = "web"
     BROWSE = "browse"
     DELEGATE = "delegate"
+    ASK = "ask"
+    CODE = "code"
     OTHER = "other"
 
 
@@ -70,6 +72,8 @@ _VERBS: dict[Kind, tuple[str, str]] = {
     Kind.WEB: ("Searching", "Searched"),
     Kind.BROWSE: ("Browsing", "Browsed"),
     Kind.DELEGATE: ("Delegating", "Delegated"),
+    Kind.ASK: ("Asking", "Asked"),
+    Kind.CODE: ("Resolving", "Resolved"),
     Kind.OTHER: ("Working", "Did"),
 }
 
@@ -87,6 +91,8 @@ _NOUNS: dict[Kind, tuple[str, str]] = {
     Kind.WEB: ("page", "pages"),
     Kind.BROWSE: ("page", "pages"),
     Kind.DELEGATE: ("subagent", "subagents"),
+    Kind.ASK: ("question", "questions"),
+    Kind.CODE: ("symbol", "symbols"),
     Kind.OTHER: ("step", "steps"),
 }
 
@@ -323,6 +329,38 @@ def _web(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     return ""
 
 
+def _ask(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    """`'question' · answered` -- the question is the headline, the body has the answer."""
+    del workdir
+    question = str(meta.get("question") or "").strip()
+    if not question:
+        return ""
+    if len(question) > 50:
+        question = question[:50] + "…"
+    answered = meta.get("answered")
+    tail = "" if answered is None else (" · answered" if answered else " · no answer")
+    return f"{question!r}{tail}"
+
+
+def _code_intel(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    del workdir
+    symbol = str(meta.get("symbol") or "").strip()
+    if not symbol:
+        return ""
+    action = str(meta.get("action") or "")
+    if action == "rename":
+        new_name = str(meta.get("new_name") or "").strip()
+        head = f"{symbol} → {new_name}" if new_name else symbol
+        files = meta.get("files_changed")
+        if files:
+            return f"{head} · {files} file{'' if files == 1 else 's'}"
+        return head
+    count = meta.get("count")
+    if action == "references" and count is not None:
+        return f"{symbol} · {count} reference{'' if count == 1 else 's'}"
+    return symbol
+
+
 def _bare(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     """Fall back to the first line of content, for tools with nothing structured."""
     first = result.content.strip().split("\n", 1)[0]
@@ -348,6 +386,8 @@ PRESENTATIONS: dict[str, Presentation] = {
     "browser": Presentation(Kind.BROWSE, _browser),
     "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
+    "ask_user": Presentation(Kind.ASK, _ask),
+    "code_intel": Presentation(Kind.CODE, _code_intel),
 }
 
 

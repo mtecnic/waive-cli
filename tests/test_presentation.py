@@ -270,6 +270,39 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"action": "screenshot", "title": "Home"})
         assert describe("browser", result, tmp_path) == "Browsed Home · screenshot"
 
+    def test_ask_user_headline_is_the_question(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="The user answered: 8080",
+            metadata={"question": "Which port should the server use?", "answered": True},
+        )
+        assert describe("ask_user", result, tmp_path) == (
+            "Asked 'Which port should the server use?' · answered"
+        )
+
+    def test_ask_user_dismissed_says_no_answer(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="[The user dismissed the question without answering.]",
+            metadata={"question": "Deploy?", "answered": False},
+        )
+        assert describe("ask_user", result, tmp_path) == "Asked 'Deploy?' · no answer"
+
+    def test_code_intel_references(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="a.py:1: def greet",
+            metadata={"action": "references", "symbol": "greet", "count": 4},
+        )
+        assert describe("code_intel", result, tmp_path) == "Resolved greet · 4 references"
+
+    def test_code_intel_rename_counts_files(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="renamed",
+            metadata={
+                "action": "rename", "symbol": "greet", "new_name": "salute",
+                "files_changed": 2,
+            },
+        )
+        assert describe("code_intel", result, tmp_path) == "Resolved greet → salute · 2 files"
+
     def test_every_registry_entry_has_a_test(self) -> None:
         """A table nobody reads the output of is the failure this module documents."""
         tested = {

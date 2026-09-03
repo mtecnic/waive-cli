@@ -29,6 +29,12 @@ dependencies = [
     "croniter==6.2.4",         # cron expression parsing
     "python-dotenv==1.2.2",    # .env loading
     "typing-extensions==4.16.0",
+    # Python code intelligence (definition / references / rename) for the code_intel
+    # tool. A real dependency, unlike the document parsers: no LSP server can be
+    # assumed on a box (this one has none), and a code tool that begins "first install
+    # jedi" is a tool the model reads about and cannot use. Pure Python; its one
+    # transitive dep (parso) comes with it.
+    "jedi==0.19.2",
     # The one dependency here that is not just Python. `playwright install chromium`
     # downloads a ~150 MB browser on first use, which is why the browser tool reports
     # that as an instruction rather than failing with an import error. Pinned like
@@ -124,7 +130,7 @@ no_implicit_optional = true
 strict_equality = true
 
 [[tool.mypy.overrides]]
-module = ["croniter.*", "shellingham.*"]
+module = ["croniter.*", "shellingham.*", "jedi.*"]
 ignore_missing_imports = true
 
 # Optional document parsers. Deliberately not dependencies: three libraries to read a
