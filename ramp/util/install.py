@@ -110,6 +110,7 @@ _PACKAGES: dict[str, dict[str, str]] = {
     "npx": {"apt-get": "nodejs", "dnf": "nodejs", "*": "node"},
     "npm": {"apt-get": "nodejs", "dnf": "nodejs", "*": "node"},
     "sg": {"*": "ast-grep"},
+    "pdftotext": {"apt-get": "poppler-utils", "dnf": "poppler-utils", "*": "poppler"},
     "pip": {"apt-get": "python3-pip", "dnf": "python3-pip", "*": "python-pip"},
 }
 

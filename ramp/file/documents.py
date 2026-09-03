@@ -13,17 +13,22 @@ Two deliberate limits:
 - **The parsers are optional imports.** ramp pins its dependencies exactly and stays
   lean; three document libraries to read a file type most projects do not contain is a
   bad trade. Missing one produces an error naming the install command, which is still
-  strictly better than "binary file".
+  strictly better than "binary file". PDF follows the same rule with a *program*
+  instead of a package: ``pdftotext`` (poppler) does the extraction, so a missing
+  converter names the package-manager line rather than a pip install.
 - **Notebooks are not handled here**, even though the conversion is free. ``.ipynb`` is
   JSON, so ``read_file`` already reads it and ``patch`` can already edit it. Converting
   it to prose would make a notebook readable and no longer editable, which is a worse
   trade than the noisy JSON. The rule this module follows is: extract only what could
-  not be read at all.
+  not be read at all. (A notebook too large to read raw — usually base64 output blobs —
+  gets a *rendered view* from ``ramp/file/notebook.py`` instead, the same trade
+  ``skeleton.py`` makes for oversized source.)
 """
 
 from __future__ import annotations
 
 import io
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -34,18 +39,28 @@ from ramp.util import install
 MAX_ROWS = 1000
 MAX_COLS = 50
 MAX_SLIDES = 200
+MAX_PDF_PAGES = 200
+PDF_TIMEOUT = 30.0
 
 
 class MissingDependency(Exception):
-    """A parser for this format is not installed."""
+    """A parser for this format is not installed.
 
-    def __init__(self, package: str, extension: str) -> None:
+    ``program=True`` means the parser is an executable on PATH rather than a Python
+    package, so the remedy is a package manager line, not a pip install.
+    """
+
+    def __init__(self, package: str, extension: str, *, program: bool = False) -> None:
         super().__init__(package)
         self.package = package
         self.extension = extension
+        self.program = program
 
     def __str__(self) -> str:
-        return install.missing(self.package, f"reading .{self.extension} files")
+        purpose = f"reading .{self.extension} files"
+        if self.program:
+            return install.missing_program(self.package, purpose)
+        return install.missing(self.package, purpose)
 
 
 def _docx_to_text(raw: bytes) -> str:
@@ -118,11 +133,48 @@ def _rtf_to_text(raw: bytes) -> str:
     return str(rtf_to_text(raw.decode("utf-8", errors="replace")))
 
 
+def _pdf_to_text(raw: bytes) -> str:
+    # pdftotext reads stdin with `-` and writes stdout with `-`, so the bytes never
+    # touch disk. `-layout` keeps tables and columns readable; `-l` bounds the work
+    # the way MAX_ROWS bounds a spreadsheet. Pages arrive separated by form feeds,
+    # which become headers in the same style as the sheet/slide extractors above.
+    try:
+        completed = subprocess.run(
+            ["pdftotext", "-layout", "-q", "-l", str(MAX_PDF_PAGES), "-", "-"],
+            input=raw,
+            capture_output=True,
+            timeout=PDF_TIMEOUT,
+            start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        raise MissingDependency("pdftotext", "pdf", program=True) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"pdftotext gave up after {PDF_TIMEOUT:.0f}s") from exc
+    if completed.returncode != 0:
+        stderr = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(stderr.splitlines()[0] if stderr else "pdftotext failed")
+
+    text = completed.stdout.decode("utf-8", errors="replace")
+    pages = [page.strip("\n") for page in text.split("\f")]
+    while pages and not pages[-1].strip():
+        pages.pop()
+    if len(pages) <= 1:
+        return pages[0] if pages else ""
+    parts = []
+    for number, page in enumerate(pages, start=1):
+        parts.append(f"### Page {number}")
+        parts.append(page)
+    if len(pages) == MAX_PDF_PAGES:
+        parts.append(f"[… more pages truncated at {MAX_PDF_PAGES}]")
+    return "\n".join(parts)
+
+
 EXTRACTORS: dict[str, Callable[[bytes], str]] = {
     "docx": _docx_to_text,
     "xlsx": _xlsx_to_text,
     "pptx": _pptx_to_text,
     "rtf": _rtf_to_text,
+    "pdf": _pdf_to_text,
 }
 
 

@@ -8,6 +8,7 @@ converted .docx as read would let an edit write plain text over the archive.
 
 from __future__ import annotations
 
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -224,6 +225,61 @@ class TestRealParsers:
 
         with pytest.raises(Exception):  # noqa: B017 - the library's own error type
             documents.extract(path, path.read_bytes())
+
+
+#: A complete one-page PDF saying "Hello Ramp PDF". Handwritten, because the point is
+#: to exercise pdftotext, not a PDF-producing library the project does not have.
+MINIMAL_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length 60>>stream
+BT /F1 18 Tf 72 720 Td (Hello Ramp PDF) Tj ET
+endstream
+endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+"""
+
+
+class TestPdf:
+    def test_pdf_is_a_document(self) -> None:
+        assert documents.is_document(Path("paper.pdf"))
+
+    @pytest.mark.skipif(
+        shutil.which("pdftotext") is None, reason="pdftotext not installed"
+    )
+    async def test_text_comes_back_readable(self, tmp_path: Path) -> None:
+        path = tmp_path / "doc.pdf"
+        path.write_bytes(MINIMAL_PDF)
+        content = await read(path, tmp_path)
+        assert "Hello Ramp PDF" in content
+        assert "cannot be edited" in content
+
+    def test_pages_become_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """pdftotext separates pages with form feeds; readers get headers instead."""
+
+        class Done:
+            returncode = 0
+            stdout = b"first page\x0csecond page\x0c"
+            stderr = b""
+
+        monkeypatch.setattr(documents.subprocess, "run", lambda *a, **k: Done())
+        text = documents._pdf_to_text(b"%PDF-fake")
+        assert "### Page 1" in text
+        assert "### Page 2" in text
+        assert "second page" in text
+
+    def test_a_missing_converter_names_the_package(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def gone(*args: object, **kwargs: object) -> None:
+            raise FileNotFoundError("pdftotext")
+
+        monkeypatch.setattr(documents.subprocess, "run", gone)
+        with pytest.raises(documents.MissingDependency) as excinfo:
+            documents._pdf_to_text(b"%PDF-fake")
+        assert "poppler" in str(excinfo.value)
 
 
 class TestEmptyDocuments:

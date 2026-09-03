@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.documents import MissingDependency, extract, is_document
+from ramp.file.notebook import looks_like_notebook, render_notebook
 from ramp.file.skeleton import number_line, render_skeleton
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.external import resolve_readable
@@ -37,8 +38,8 @@ class ReadFileTool(ToolBase[ReadFileInput]):
         "Read a range of a text file: `offset` + `limit` return exactly the lines you "
         "ask for, each with its real line number -- prefer this over shell "
         "`sed -n`/`cat`, whose output has no numbers to anchor edits on. Reads the "
-        "whole file when no range is given. Word, Excel, PowerPoint and RTF files are "
-        "converted to text so they can be read; the conversion is one-way, so they "
+        "whole file when no range is given. PDF, Word, Excel, PowerPoint and RTF files "
+        "are converted to text so they can be read; the conversion is one-way, so they "
         "cannot then be edited."
     )
     toolset = "file"
@@ -136,6 +137,35 @@ class ReadFileTool(ToolBase[ReadFileInput]):
         # verbatim: the model requesting lines gets lines.
         asked_range = bool({"offset", "limit"} & args.model_fields_set)
         estimated = len(text) + 7 * total  # 7 ≈ the "%6d\t" prefix per line
+
+        # A big notebook read with no explicit window becomes a cell view: source in
+        # full, outputs trimmed, base64 blobs reduced to a line naming what was elided
+        # -- one executed plot cell is megabytes of JSON in which the code is a
+        # rounding error. Unlike the skeleton below, the rendered lines are NOT file
+        # lines (notebook source lives inside JSON string escaping), so the view is
+        # unnumbered, file state is deliberately not recorded, and the header says to
+        # read the raw JSON with a range before editing.
+        if (
+            not asked_range
+            and not converted
+            and path.suffix == ".ipynb"
+            and estimated > context.max_result_chars
+            and looks_like_notebook(text)
+        ):
+            rendered_nb = render_notebook(text)
+            if rendered_nb is not None and len(rendered_nb) <= context.max_result_chars:
+                header = (
+                    f"[notebook view of {args.path}: {total} lines of JSON rendered as "
+                    "cells, outputs trimmed. This view has no file line numbers -- "
+                    "before editing, read the raw JSON with "
+                    f"read_file(path='{args.path}', offset=N, limit=M).]"
+                )
+                return ToolResult(
+                    content=f"{header}\n{rendered_nb}",
+                    paths=[str(path)],
+                    metadata={"notebook": True, "total_lines": total, "shown": 0},
+                )
+
         if (
             not asked_range
             and not converted
