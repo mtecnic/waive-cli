@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.util import install
+from ramp.util.fs import relative_to_root
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -145,7 +146,7 @@ async def search_files(
 
     stdout = await _run(args, timeout)
     paths = [line for line in stdout.splitlines() if line]
-    relative = [_relative(Path(p), root) for p in paths]
+    relative = [relative_to_root(Path(p), root) for p in paths]
 
     return SearchOutcome(
         files=relative[:limit],
@@ -209,7 +210,7 @@ def _parse_json_output(
         data = event.get("data", {})
 
         if kind == "match":
-            path = _relative(Path(_text_of(data.get("path"))), root)
+            path = relative_to_root(Path(_text_of(data.get("path"))), root)
             outcome.total_found += 1
 
             if mode is OutputMode.FILES:
@@ -258,13 +259,6 @@ def _text_of(node: object) -> str:
 
             return base64.b64decode(node["bytes"]).decode("utf-8", "replace")
     return str(node) if node is not None else ""
-
-
-def _relative(path: Path, root: Path) -> str:
-    try:
-        return str(path.resolve().relative_to(root.resolve()))
-    except ValueError:
-        return str(path)
 
 
 def render(outcome: SearchOutcome, mode: OutputMode) -> str:

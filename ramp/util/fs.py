@@ -131,6 +131,18 @@ class TextForm:
         return _UTF8_BOM + raw if self.has_bom else raw
 
 
+def relative_to_root(path: Path, root: Path) -> str:
+    """``path`` relative to ``root`` when it is inside it, else unchanged.
+
+    For model- and user-facing rendering: the leading directories are the part
+    nobody reads, and a path outside the root is more honest left absolute.
+    """
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        return str(path)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write via a temp file in the same directory, then rename.
 
