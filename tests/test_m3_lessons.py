@@ -600,7 +600,9 @@ class TestSubagentsGetCompaction:
 
         from ramp.cli import runtime as runtime_module
 
-        source = inspect.getsource(runtime_module.Runtime._run_subagent)
+        # The loop construction moved into its own seam (2026-09-01); the lesson
+        # rides with it.
+        source = inspect.getsource(runtime_module.Runtime._subagent_loop)
         assert "if tree is not None else None" not in source
         assert "self._build_compaction()" in source
 

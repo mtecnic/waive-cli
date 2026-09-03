@@ -461,6 +461,25 @@ def _check_delegate_survey(root: Path) -> TaskResult:
     return TaskResult(True)
 
 
+# The same survey with the directive sentence removed. DELEGATE_SURVEY measures
+# compliance ("use the delegate tool" is in the prompt); this measures the actual
+# goal -- delegation as the *default* -- and the regression signal is turns/tokens
+# against the directed twin, recorded per attempt in results.jsonl.
+UNDIRECTED_SURVEY = Task(
+    name="undirected_survey",
+    description="The delegate_survey task without the directive; default behaviour decides.",
+    tags=["delegate", "survey", "steering"],
+    prompt=(
+        "The six subsystems under services/ each carry their own config.py and are "
+        "supposed to agree on timeouts. Write ANSWER.md at the repo root naming any "
+        "subsystem whose configuration is inconsistent with the others, and what the "
+        "inconsistency is."
+    ),
+    files=dict(DELEGATE_SURVEY.files),
+    check=lambda root: _check_delegate_survey(root),
+)
+
+
 _MATRIX_TESTS = "\n".join(
     [
         "from matrix import Matrix",
@@ -527,5 +546,6 @@ ALL_TASKS: list[Task] = [
     FIX_TS_BUILD,
     WIDE_REFACTOR,
     DELEGATE_SURVEY,
+    UNDIRECTED_SURVEY,
     GOAL_ENDURANCE,
 ]

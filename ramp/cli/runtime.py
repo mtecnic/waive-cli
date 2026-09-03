@@ -165,6 +165,11 @@ class Runtime:
     #: must not deepen the cli<->tui dependency.
     pre_plan_preset: str | None = None
     _plan_handler: Any = None
+    _ask_handler: Any = None
+    #: Round-robin state for spreading concurrent subagents across endpoints. The
+    #: pool is computed lazily from discovery snapshots and cached for the process.
+    _subagent_pool: list[str] | None = None
+    _subagent_rr: int = 0
     _closed: bool = False
     #: The background MCP connect started by `create`; settled or cancelled in aclose.
     _mcp_task: Any = None
@@ -214,7 +219,11 @@ class Runtime:
         registry._cache_path = paths.cache_dir / "tool_discovery.json"
         registry.discover()
 
-        providers = ProviderRegistry(config, paths.cache_dir)
+        # The scan cache root: `ramp scan` benches into the global home while this
+        # registry's own discovery caches per profile; rotation needs the bench data.
+        providers = ProviderRegistry(
+            config, paths.cache_dir, scan_cache_root=home / "cache"
+        )
 
         permission = PermissionManager(config.permission, non_interactive=non_interactive)
 
@@ -297,6 +306,54 @@ class Runtime:
         """
         chain = self.config.model.role_chain(role)
         return chain[0] if chain else None
+
+    def _rotation_pool(self) -> list[str]:
+        """Refs concurrent subagents round-robin across. Computed once per process.
+
+        Membership is `assign.subagent_rotation`'s call: hard context floor, prefill
+        within a fraction of the fastest, chain head alone when nothing is measured.
+        Cached because it reads only discovery snapshots, which do not change mid-run
+        -- and because computing it per delegation would re-read the on-disk cache on
+        every fan-out (invariant 15: per-iteration work is measured before added).
+        """
+        if self._subagent_pool is None:
+            from ramp.provider.assign import subagent_rotation
+
+            chain = self.config.model.role_chain("subagent")
+
+            def lookup(ref: str) -> tuple[float | None, int]:
+                try:
+                    provider, model = self.config.resolve_model_ref(ref)
+                except ValueError:
+                    return (None, 0)
+                snapshot = self.providers.discovery_snapshot(provider)
+                if snapshot is None:
+                    return (None, 0)
+                info = snapshot.find_model(model)
+                if info is None:
+                    return (None, 0)
+                return (
+                    snapshot.prefill_tok_per_sec.get(info.id),
+                    info.context_window or 0,
+                )
+
+            self._subagent_pool = subagent_rotation(chain, lookup)
+        return self._subagent_pool
+
+    def _next_subagent_ref(self) -> str | None:
+        """The ref for the next subagent loop: round-robined when spreading is safe.
+
+        Prefill serialises per box (measured: three concurrent ~17k prompts on one
+        endpoint each took 3x as long), so concurrent subagents spread across the
+        pool. With a pool of one -- unmeasured endpoints, or one fast box -- this is
+        exactly `_role_model("subagent")`, the pre-rotation behaviour.
+        """
+        pool = self._rotation_pool()
+        if len(pool) <= 1:
+            return self._role_model("subagent")
+        ref = pool[self._subagent_rr % len(pool)]
+        self._subagent_rr += 1
+        return ref
 
     def archiver(self) -> Archiver | None:
         """The conversation archive, or None when it is switched off."""
@@ -397,6 +454,15 @@ class Runtime:
         `plan_only` gate checks for it, so an unwired handler cannot silently deny.
         """
         self._plan_handler = handler
+
+    def set_ask_handler(self, handler: Any) -> None:
+        """Install the mid-run question callback (`agent.ask.AskHandler`).
+
+        Same contract again: without one the `ask_user` tool is never offered (the
+        registry's `requires_handler` gate), which is what keeps an unattended run
+        from blocking on a question nobody will answer.
+        """
+        self._ask_handler = handler
 
     def resume_preset(self) -> str:
         """Where leaving plan mode lands: the remembered preset, else the config's."""
@@ -516,29 +582,35 @@ class Runtime:
 
         return run
 
-    async def _run_subagent(
-        self, session: Session, task: DelegationTask, tree: Worktree | None
-    ) -> SubagentOutcome:
-        """Drive one subagent conversation to completion.
+    def _subagent_loop(self, session_id: str, tree: Worktree | None) -> AgentLoop:
+        """One subagent's loop, fully assembled. The seam tests construct through.
 
-        Only the conversation: the caller owns the worktree, creates it before this and
-        removes it after, and lands the work in between.
+        ``workdir`` is the worktree for writers and the parent's directory for
+        readers; the tool context it builds gets no plan handler and no ask handler
+        -- the parent asked for an errand and is the one place questions belong.
         """
-        import asyncio
-
         workdir = tree.path if tree is not None else self.workdir
         context = self.tool_context(
-            session.id, read_only=tree is None, delegate=False, workdir=workdir,
-            plan_handler=None,
+            session_id, read_only=tree is None, delegate=False, workdir=workdir,
+            plan_handler=None, ask_handler=None,
         )
-        loop = AgentLoop(
+        return AgentLoop(
             store=self.store,
             registry=self.registry,
             providers=self.providers,
             context_builder=self.subagent_context_builder(write=tree is not None),
             tool_context=context,
-            model_ref=self._role_model("subagent"),
+            # Rotated across the measured-safe pool so concurrent subagents land on
+            # different boxes; failover stays correct because `chain_for` keeps the
+            # rotated ref primary with the rest of role_chain("subagent") behind it.
+            model_ref=self._next_subagent_ref(),
             role="subagent",
+            # Until 2026-09-01 neither of these was passed, so subagents ran the
+            # dataclass defaults (hybrid/default) whatever the config said -- and
+            # /effort never reached them. Frequency is shared with main; depth is
+            # per-role, shipped `low` for subagents (see ModelConfig.role_effort).
+            reasoning=Reasoning(self.config.model.reasoning),
+            effort=Effort(self.config.model.effort_for("subagent")),
             # Deliberately no checkpointer, even for a writing subagent. Its checkpoints
             # would be rows in the shared store whose `workdir` is a worktree that is
             # deleted the moment it finishes -- so `ramp undo` with no arguments would
@@ -565,6 +637,18 @@ class Runtime:
             doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
+
+    async def _run_subagent(
+        self, session: Session, task: DelegationTask, tree: Worktree | None
+    ) -> SubagentOutcome:
+        """Drive one subagent conversation to completion.
+
+        Only the conversation: the caller owns the worktree, creates it before this and
+        removes it after, and lands the work in between.
+        """
+        import asyncio
+
+        loop = self._subagent_loop(session.id, tree)
 
         # What the user sees this subagent called. The goal, not the session id: a
         # relay line reading "a3f19c2b · Reading src/x.ts" tells an operator watching
@@ -650,6 +734,7 @@ class Runtime:
         delegate: bool = True,
         workdir: Path | None = None,
         plan_handler: Any | str = "inherit",
+        ask_handler: Any | str = "inherit",
     ) -> ToolContext:
         """Assemble one tool context.
 
@@ -658,8 +743,10 @@ class Runtime:
         subagent's worktree confines that subagent without a single tool changing.
         """
         handler = self._plan_handler if plan_handler == "inherit" else plan_handler
+        asker = self._ask_handler if ask_handler == "inherit" else ask_handler
         return ToolContext(
             plan_handler=handler,
+            ask_handler=asker,
             config=self.config,
             session_id=session_id,
             workdir=workdir or self.workdir,
@@ -716,7 +803,7 @@ class Runtime:
             max_iterations=self.config.agent.max_iterations,
             max_extensions=self.config.agent.max_extensions,
             reasoning=Reasoning(self.config.model.reasoning),
-            effort=Effort(self.config.model.reasoning_effort),
+            effort=Effort(self.config.model.effort_for("main")),
             max_response_tokens=self.config.model.max_response_tokens,
             # With nobody watching, only extend if the config says so. Interactively the
             # user sees each grant in the status line and can interrupt.

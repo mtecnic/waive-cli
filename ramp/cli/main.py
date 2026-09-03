@@ -19,6 +19,7 @@ from rich.table import Table
 from ramp import __version__
 from ramp.cli.headless import (
     HeadlessRenderer,
+    make_ask_handler,
     make_confirm_handler,
 )
 from ramp.cli.runtime import Runtime
@@ -254,6 +255,11 @@ async def _run_agent(
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    # The question handler is NOT unconditional: wiring it for a piped run would put
+    # `ask_user` in the schema of a session whose every question EOFs to "no answer".
+    # Unwired, the registry never offers the tool at all.
+    if not unattended:
+        runtime.set_ask_handler(make_ask_handler(console))
 
     try:
         expansion = expand(prompt, runtime.workdir)
@@ -1037,6 +1043,8 @@ async def _goal(
 
     runtime = await Runtime.create(workdir=workdir)
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    if sys.stdin.isatty():
+        runtime.set_ask_handler(make_ask_handler(console))
 
     try:
         _, actor, _ = await runtime.start_session(model_ref=model)
@@ -1563,6 +1571,8 @@ async def _watch(
 
     runtime = await Runtime.create(workdir=workdir)
     runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    if sys.stdin.isatty():
+        runtime.set_ask_handler(make_ask_handler(console))
 
     try:
         state = WatchState(

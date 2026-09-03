@@ -137,6 +137,11 @@ class Budget:
 #: once and reused, rather than either paying a `/tokenize` round-trip every turn or
 #: living with an estimate. Measured against the real payload, estimating overshot the
 #: exact count by 42%, which is slack taken directly out of the conversation.
+#:
+#: Keyed by payload, not by endpoint: rotated subagents may count against different
+#: boxes, and the shared entry is correct while a role chain serves one model family
+#: (same tokenizer). If heterogeneous models ever join a chain, this is the trade to
+#: revisit -- deliberate, not an oversight.
 _SCHEMA_CACHE: dict[str, int] = {}
 
 

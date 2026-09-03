@@ -283,6 +283,80 @@ class TestBench:
 
         assert result.tokens_per_sec == {}
 
+    async def test_prefill_speed_is_recorded_separately(self, tmp_path: Path) -> None:
+        """Decode speed cannot predict prefill: measured, the AWQ box decodes in-band
+        and prefills 3-4x slower. The bench asks a second, prompt-heavy question."""
+        import json as jsonlib
+
+        bodies: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(jsonlib.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3000, "completion_tokens": 8},
+                },
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+        result = DiscoveryResult(
+            address="http://10.0.0.1:8000", healthy=True, models=list(await _one_model())
+        )
+        await discovery.bench([result])
+        await client.aclose()
+
+        from ramp.provider.discovery import PREFILL_MAX_TOKENS
+
+        assert result.prefill_tok_per_sec["/app/models/big"] > 0
+        assert len(bodies) == 2, "decode bench and prefill bench"
+        assert bodies[1]["max_tokens"] == PREFILL_MAX_TOKENS
+        assert bodies[1]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    async def test_absent_usage_records_no_prefill_figure(self, tmp_path: Path) -> None:
+        """The prompt token count comes from the server or not at all -- a guessed
+        count would grade endpoints against different rulers."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "OK"}}], "usage": {}}
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        discovery = AutoDiscovery(tmp_path, DiscoveryConfig(), client=client)
+        result = DiscoveryResult(
+            address="http://10.0.0.1:8000", healthy=True, models=list(await _one_model())
+        )
+        await discovery.bench([result])
+        await client.aclose()
+
+        assert result.prefill_tok_per_sec == {}
+
+
+class TestCacheVersioning:
+    async def test_a_current_entry_roundtrips_with_prefill(self) -> None:
+        from ramp.provider.cache import DiscoveryResult
+
+        result = DiscoveryResult(
+            address="http://10.0.0.1:8000",
+            healthy=True,
+            tokens_per_sec={"m": 80.0},
+            prefill_tok_per_sec={"m": 5000.0},
+        )
+        restored = DiscoveryResult.from_dict(result.to_dict())
+        assert restored is not None
+        assert restored.prefill_tok_per_sec == {"m": 5000.0}
+
+    async def test_an_old_version_is_discarded_not_migrated(self) -> None:
+        """The file's stated policy: a version bump discards; re-probing costs 20ms."""
+        from ramp.provider.cache import DiscoveryResult
+
+        payload = DiscoveryResult(address="http://10.0.0.1:8000", healthy=True).to_dict()
+        payload["version"] = 2
+        assert DiscoveryResult.from_dict(payload) is None
+
 
 async def _one_model():
     from ramp.provider.endpoint import parse_models_payload

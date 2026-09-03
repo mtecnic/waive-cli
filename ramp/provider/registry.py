@@ -15,7 +15,7 @@ from pathlib import Path
 from ramp.config.schema import Config, ProviderConfig
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
-from ramp.provider.cache import DiscoveryResult
+from ramp.provider.cache import DiscoveryCache, DiscoveryResult
 from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import EndpointHealth, FallbackChain
@@ -52,11 +52,20 @@ class ResolvedModel:
 class ProviderRegistry:
     """Manages endpoints and resolves model references against them."""
 
-    def __init__(self, config: Config, cache_root: Path) -> None:
+    def __init__(
+        self, config: Config, cache_root: Path, *, scan_cache_root: Path | None = None
+    ) -> None:
         self.config = config
         self._endpoints: dict[str, Endpoint] = {}
         self._discovery = AutoDiscovery(cache_root, config.discovery)
         self._discovered: dict[str, DiscoveryResult] = {}
+        # `ramp scan` caches under the global home while a runtime's discovery caches
+        # per profile -- two stores describing one network. Bench figures (prefill
+        # speed above all) land only in the scan's store, so `discovery_snapshot`
+        # consults it as a fallback when the composition root says where it is.
+        self._scan_cache = (
+            DiscoveryCache(scan_cache_root) if scan_cache_root is not None else None
+        )
         # Shared across every chain this registry builds. See FallbackChain.__init__.
         self._health: dict[str, EndpointHealth] = {}
 
@@ -156,6 +165,29 @@ class ProviderRegistry:
             result = await self._discovery.discover(endpoint.url)
             self._discovered[name] = result
         return result.models
+
+    def discovery_snapshot(self, provider_name: str) -> DiscoveryResult | None:
+        """What is already known about one provider's endpoint. Never probes.
+
+        Exists for the subagent rotation pool, which is computed once per process
+        and must not pay a network round trip -- an endpoint nothing has discovered
+        simply reports ``None`` and stays out of the rotation.
+
+        A result carrying prefill figures wins over one without, because only
+        ``ramp scan --bench`` measures prefill and its results live in the shared
+        scan cache -- an ordinary runtime discovery of the same endpoint is fresher
+        but blind to speed, and freshness is not what rotation needs.
+        """
+        endpoint = self._endpoints.get(provider_name)
+        candidates = [self._discovered.get(provider_name)]
+        if endpoint is not None:
+            candidates.append(self._discovery.cache.load(endpoint.url))
+            if self._scan_cache is not None:
+                candidates.append(self._scan_cache.load(endpoint.url))
+        for result in candidates:
+            if result is not None and result.prefill_tok_per_sec:
+                return result
+        return next((result for result in candidates if result is not None), None)
 
     # --- model resolution ----------------------------------------------------------
 

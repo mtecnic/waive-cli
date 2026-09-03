@@ -42,7 +42,7 @@ worse than assigning it to the only thing there is.
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -66,6 +66,16 @@ SUBAGENT_CONTEXT_FLOOR = 65536
 #: command whose output an operator is being asked to approve.
 SPEED_BAND = 0.10
 
+#: Rotation membership: a subagent endpoint must prefill at least this fraction of the
+#: fastest pool member's speed to receive round-robined work. Measured 2026-09-01: the
+#: two NVFP4 boxes prefill within ~1.3x of each other and must rotate together, while
+#: the AWQ box decodes in-band yet prefills 3-4x slower -- rotating onto it made a
+#: 3-goal fan-out *slower* than queueing on one box. A fraction of the fastest rather
+#: than SPEED_BAND's 10% quantisation because the good boxes differ by ~23% and still
+#: belong in one pool. A module constant, not a config key: a knob nobody can set well
+#: is worse than a constant with provenance.
+PREFILL_SPREAD_FRACTION = 0.5
+
 ROLES = ("main", "subagent", "mechanical")
 
 #: What each role is for, in one line, for anything that has to ask a person to choose.
@@ -87,6 +97,9 @@ class Candidate:
     address: str
     context_window: int = 0
     tokens_per_sec: float | None = None
+    #: Prefill speed, measured separately because decode cannot predict it (see
+    #: PREFILL_SPREAD_FRACTION). None when the bench has not run against this box.
+    prefill_tok_per_sec: float | None = None
     server: str | None = None
     #: What to write in config for this model. vLLM reports ids like
     #: ``/app/models/unsloth--Qwen3.8-27B-NVFP4``, so the obvious ``provider/id`` gives
@@ -118,6 +131,12 @@ class Candidate:
         if self.tokens_per_sec is None or fastest <= 0:
             return -1
         return int(self.tokens_per_sec / fastest / SPEED_BAND)
+
+    def prefill_band(self, fastest: float) -> int:
+        """Prefill speed quantised the same way, for the subagent ordering."""
+        if self.prefill_tok_per_sec is None or fastest <= 0:
+            return -1
+        return int(self.prefill_tok_per_sec / fastest / SPEED_BAND)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +201,7 @@ def candidates(
                     address=result.address,
                     context_window=model.context_window or 0,
                     tokens_per_sec=result.tokens_per_sec.get(model.id),
+                    prefill_tok_per_sec=result.prefill_tok_per_sec.get(model.id),
                     server=result.server,
                     label=model.short_name if unique else model.id,
                 )
@@ -206,11 +226,51 @@ def _fmt(number: int) -> str:
 
 
 def _speed_note(candidate: Candidate) -> str:
-    return (
-        f"{candidate.tokens_per_sec:.0f} tok/s"
-        if candidate.tokens_per_sec is not None
-        else "not benchmarked"
-    )
+    if candidate.tokens_per_sec is None:
+        return "not benchmarked"
+    note = f"{candidate.tokens_per_sec:.0f} tok/s"
+    if candidate.prefill_tok_per_sec is not None:
+        note += f", prefill {candidate.prefill_tok_per_sec:.0f} tok/s"
+    return note
+
+
+def subagent_rotation(
+    chain_refs: Sequence[str],
+    lookup: Callable[[str], tuple[float | None, int]],
+) -> list[str]:
+    """Refs safe to round-robin concurrent subagents across.
+
+    ``lookup(ref) -> (prefill_tok_per_sec | None, context_window)``. Membership:
+
+    - ``context_window >= SUBAGENT_CONTEXT_FLOOR`` is a HARD floor here, unlike the
+      ranking above where floors are preferences: a rotated-onto box is chosen at
+      runtime with nobody watching, so "it was all there was" never applies.
+    - prefill measured AND at least ``PREFILL_SPREAD_FRACTION`` of the fastest
+      member's. Decode speed deliberately plays no part -- it cannot see the 3-4x
+      prefill gap that made blind rotation slower than queueing.
+    - If no member has prefill data, the answer is ``[chain head]`` alone: never
+      rotate blind.
+
+    Chain order is preserved, head first, so with a one-member pool the behaviour is
+    exactly the pre-rotation behaviour.
+    """
+    measured: dict[str, tuple[float, int]] = {}
+    for ref in chain_refs:
+        prefill, window = lookup(ref)
+        if prefill is not None:
+            measured[ref] = (prefill, window)
+    if not measured:
+        return [chain_refs[0]] if chain_refs else []
+
+    fastest = max(prefill for prefill, _ in measured.values())
+    pool = [
+        ref
+        for ref in chain_refs
+        if ref in measured
+        and measured[ref][1] >= SUBAGENT_CONTEXT_FLOOR
+        and measured[ref][0] >= PREFILL_SPREAD_FRACTION * fastest
+    ]
+    return pool or ([chain_refs[0]] if chain_refs else [])
 
 
 def suggest(
@@ -230,8 +290,19 @@ def suggest(
     # role is allowed to fall back to. Getting that wrong leaves a role with a single
     # entry and no failover at all, which is the situation this module exists to end.
     fastest = max((c.speed for c in pool), default=0.0)
+    fastest_prefill = max(
+        (c.prefill_tok_per_sec for c in pool if c.prefill_tok_per_sec is not None),
+        default=0.0,
+    )
     by_main = sorted(pool, key=lambda c: (c.context_window, c.band(fastest)), reverse=True)
-    by_sub = sorted(pool, key=lambda c: (c.band(fastest), c.context_window), reverse=True)
+    # Prefill leads the subagent order: a subagent's workload is big-prompt/short-
+    # answer, so a box that prefills 3-4x slower belongs last in its chain however
+    # well it decodes.
+    by_sub = sorted(
+        pool,
+        key=lambda c: (c.prefill_band(fastest_prefill), c.band(fastest), c.context_window),
+        reverse=True,
+    )
 
     # --- main: the window is what runs out first --------------------------------------
     main = by_main[0]

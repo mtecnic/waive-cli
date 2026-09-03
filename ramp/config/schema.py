@@ -57,6 +57,11 @@ class DiscoveryConfig(BaseModel):
     probe_timeout: float = 2.0
 
 
+def _default_role_effort() -> dict[str, EffortLevel]:
+    """See ModelConfig.role_effort. A function so mypy sees the Literal values."""
+    return {"subagent": "low"}
+
+
 class ModelConfig(BaseModel):
     default: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
@@ -115,6 +120,17 @@ class ModelConfig(BaseModel):
     # saying so needs a chain per role. Empty means "derive from the keys above", so a
     # config that predates this behaves exactly as it did.
     roles: dict[str, list[str]] = Field(default_factory=dict)
+    # How hard each role thinks; unset roles use `reasoning_effort`. Ships with
+    # `subagent: low` because a survey does not need deliberation and measured `low`
+    # removes ~75% of reasoning output (see reasoning_effort above) -- and because
+    # until 2026-09-01 subagents ignored the effort config entirely (they ran
+    # dataclass defaults), so no existing config's expressed intent is overridden
+    # by shipping a default here.
+    role_effort: dict[str, EffortLevel] = Field(default_factory=_default_role_effort)
+
+    def effort_for(self, role: str) -> EffortLevel:
+        """Thinking depth for ``role``: its own entry, else the flat key."""
+        return self.role_effort.get(role, self.reasoning_effort)
 
     def role_chain(self, role: str) -> list[str]:
         """Ordered refs for ``role``, falling back to the pre-`roles` keys.
@@ -144,6 +160,19 @@ class ModelConfig(BaseModel):
                     raise ValueError(
                         f"model.roles.{role}: {ref!r} is not a provider/model reference"
                     )
+        return value
+
+    @field_validator("role_effort")
+    @classmethod
+    def _validate_role_effort(cls, value: dict[str, EffortLevel]) -> dict[str, EffortLevel]:
+        # A typoed role must fail loudly: with `extra: "forbid"` everywhere else, a
+        # key that silently does nothing would be the one exception.
+        for role in value:
+            if role not in ("main", "subagent", "mechanical"):
+                raise ValueError(
+                    f"model.role_effort: unknown role {role!r} "
+                    "(expected main, subagent or mechanical)"
+                )
         return value
 
 

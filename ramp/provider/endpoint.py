@@ -280,15 +280,27 @@ class Endpoint:
             LLMErrorKind.MALFORMED_RESPONSE, "stream produced no completion", self.name
         )
 
-    async def complete_nonstreaming(self, request: ChatRequest) -> Completion:
+    async def complete_nonstreaming(
+        self, request: ChatRequest, *, timeout: float | None = None
+    ) -> Completion:
         """Single-shot request for servers or situations where streaming is unwanted.
 
         Used by compaction summarisation, where nothing renders the tokens anyway.
+        ``timeout`` overrides the client's own for this one request: the discovery
+        bench shares the scan's short-timeout client, and a cold prefill on a slow
+        box legitimately takes longer than a probe is allowed to.
         """
         try:
-            response = await self._client.post(
-                f"{self.url}{CHAT_PATH}", json=request.to_payload(stream=False)
-            )
+            if timeout is None:
+                response = await self._client.post(
+                    f"{self.url}{CHAT_PATH}", json=request.to_payload(stream=False)
+                )
+            else:
+                response = await self._client.post(
+                    f"{self.url}{CHAT_PATH}",
+                    json=request.to_payload(stream=False),
+                    timeout=timeout,
+                )
         except httpx.HTTPError as exc:
             raise classify_exception(exc, self.name) from exc
 

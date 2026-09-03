@@ -42,8 +42,20 @@ PREFIX = "[ramp, not the user]"
 # catch a run of greps, high enough that ordinary back-and-forth never trips it.
 SOLO_LIMIT = 5
 
+# Read/search/list calls since the last delegation or landed edit before the survey
+# advisory appears. Well under the 40-call mark that defined "read-heavy" in the
+# archived sessions, high enough that a normal read-then-edit cycle (which resets the
+# counter) never sees it.
+SURVEY_LIMIT = 12
 
-def render(todos: Any = None, *, solo_rounds: int = 0, plan: str | None = None) -> str:
+
+def render(
+    todos: Any = None,
+    *,
+    solo_rounds: int = 0,
+    undelegated_reads: int = 0,
+    plan: str | None = None,
+) -> str:
     """The note for this request, or "" when there is nothing worth saying.
 
     Empty is the common case and matters: a note on every request would change the tail
@@ -77,6 +89,17 @@ def render(todos: Any = None, *, solo_rounds: int = 0, plan: str | None = None) 
             "reads, searches and shell checks can go in one round -- up to 4 run at "
             "once, and each round costs a full model call. Batch the ones that do not "
             "depend on each other."
+        )
+
+    if undelegated_reads >= SURVEY_LIMIT:
+        # Recomputed per request while the counter stays high, never stored --
+        # advice, not a veto (invariant 16). The counter resets when a delegation
+        # runs or an edit lands, so this only describes a genuine survey.
+        blocks.append(
+            f"You have made {undelegated_reads} read and search calls this turn "
+            "without delegating. Survey work belongs in `delegate`: send the open "
+            "questions out as subagents and keep your own context for the answers "
+            "and the files you are actually editing."
         )
 
     return "\n\n".join(blocks)

@@ -21,7 +21,8 @@ log = get_logger(__name__)
 
 # 2: added connect_ms, auth_required and tokens_per_sec. A version bump discards
 # old entries rather than migrating them -- re-probing an endpoint costs 20ms.
-CACHE_VERSION = 2
+# 3: added prefill_tok_per_sec.
+CACHE_VERSION = 3
 
 
 @dataclass(slots=True)
@@ -47,6 +48,11 @@ class DiscoveryResult:
     #: the thing actually generates is not, and two 27B quantisations are not comparable
     #: from their names.
     tokens_per_sec: dict[str, float] = field(default_factory=dict)
+    #: Measured prefill speed, by model id. A separate number because decode speed
+    #: cannot predict it: measured 2026-09-01, the AWQ box decodes within 10% of the
+    #: NVFP4 boxes and prefills 3-4x slower -- and prefill is the dominant cost of a
+    #: subagent's big-prompt/short-answer workload.
+    prefill_tok_per_sec: dict[str, float] = field(default_factory=dict)
 
     def age_seconds(self, now: float | None = None) -> float:
         return (now if now is not None else time.time()) - self.discovered_at
@@ -97,6 +103,7 @@ class DiscoveryResult:
                 connect_ms=payload.get("connect_ms"),
                 auth_required=bool(payload.get("auth_required")),
                 tokens_per_sec=dict(payload.get("tokens_per_sec") or {}),
+                prefill_tok_per_sec=dict(payload.get("prefill_tok_per_sec") or {}),
             )
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("discarding malformed discovery cache entry: %s", exc)

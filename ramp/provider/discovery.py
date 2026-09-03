@@ -56,6 +56,24 @@ TCP_CONCURRENCY = 256
 BENCH_TOKENS = 16
 BENCH_PROMPT = "Reply with the numbers one through twenty, separated by spaces."
 
+# The prefill bench: a ~3k-token prompt, almost no decode. Prefill is measured
+# separately because decode speed cannot predict it -- measured 2026-09-01 on this
+# LAN, the AWQ box decodes within 10% of the NVFP4 boxes and prefills 3-4x slower,
+# and prefill is what a subagent's big-prompt/short-answer workload actually pays.
+# Deterministic filler, repeated: the content is irrelevant, only its token count.
+# `prefill_prompt()` prepends a per-call nonce because vLLM's prefix cache otherwise
+# turns every scan after the first into a warm-cache measurement -- observed live:
+# the slow box "prefilled" 5x faster the second time the same bytes arrived.
+PREFILL_PROMPT = (
+    "The quick brown fox jumps over the lazy dog near the riverbank at dawn. " * 300
+    + "Reply with the single word OK."
+)
+PREFILL_MAX_TOKENS = 8
+
+
+def prefill_prompt() -> str:
+    return f"[bench {time.time_ns()}] {PREFILL_PROMPT}"
+
 
 async def tcp_probe(
     host: str, port: int, *, timeout: float = TCP_TIMEOUT
@@ -360,7 +378,9 @@ class AutoDiscovery:
             )
             started = time.monotonic()
             try:
-                completion = await endpoint.complete_nonstreaming(request)
+                completion = await endpoint.complete_nonstreaming(
+                    request, timeout=endpoint.timeout
+                )
             except (LLMError, httpx.HTTPError) as exc:
                 log.debug("bench failed for %s on %s: %s", model.id, result.address, exc)
             else:
@@ -369,6 +389,34 @@ class AutoDiscovery:
                 emitted = emitted or BENCH_TOKENS
                 if elapsed > 0:
                     result.tokens_per_sec[model.id] = round(emitted / elapsed, 1)
+
+            prefill_request = ChatRequest(
+                model=model.id,
+                messages=[{"role": "user", "content": prefill_prompt()}],
+                max_tokens=PREFILL_MAX_TOKENS,
+                temperature=0.0,
+                extra={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+            started = time.monotonic()
+            try:
+                # The endpoint's own timeout, not the shared probe client's 2s: a
+                # cold ~5k-token prefill on a slow box takes seconds, and timing out
+                # on it is how the slow box escaped measurement entirely.
+                completion = await endpoint.complete_nonstreaming(
+                    prefill_request, timeout=endpoint.timeout
+                )
+            except (LLMError, httpx.HTTPError) as exc:
+                log.debug(
+                    "prefill bench failed for %s on %s: %s", model.id, result.address, exc
+                )
+            else:
+                elapsed = time.monotonic() - started
+                # The prompt token count comes from the server or not at all: a guessed
+                # count would grade endpoints against different rulers. The <=8 decoded
+                # tokens inside `elapsed` are noise against ~3k of prefill.
+                prompt_tokens = completion.usage.prompt_tokens if completion.usage else 0
+                if prompt_tokens and elapsed > 0:
+                    result.prefill_tok_per_sec[model.id] = round(prompt_tokens / elapsed, 1)
             if progress is not None:
                 progress("bench", done, len(targets))
 

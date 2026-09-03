@@ -305,3 +305,84 @@ class TestAllRefsHonoursSupersession:
             roles={"main": ["lan/a"], "subagent": ["lan/a"], "mechanical": ["lan/a"]}
         )
         assert self._refs(config) == ["lan/a"]
+
+
+class TestSubagentRotation:
+    """Which refs may receive round-robined subagents. Prefill decides, not decode:
+    measured 2026-09-01, the AWQ box decodes in-band and prefills 3-4x slower, and
+    rotating onto it made a 3-goal fan-out slower than queueing on one box."""
+
+    @staticmethod
+    def _lookup(table: dict[str, tuple[float | None, int]]):  # type: ignore[no-untyped-def]
+        return lambda ref: table.get(ref, (None, 0))
+
+    def test_the_measured_network_rotates_across_the_nvfp4_boxes_only(self) -> None:
+        from ramp.provider.assign import subagent_rotation
+
+        chain = ["lan2/nvfp4", "lan/nvfp4", "lan39/awq"]
+        pool = subagent_rotation(
+            chain,
+            self._lookup({
+                "lan2/nvfp4": (6200.0, 65536),   # measured 2.7s for ~17k tokens
+                "lan/nvfp4": (4800.0, 262144),   # 3.5s
+                "lan39/awq": (1550.0, 163840),   # 10.8s -- excluded
+            }),
+        )
+        assert pool == ["lan2/nvfp4", "lan/nvfp4"]
+
+    def test_a_mildly_slower_box_stays_in_the_pool(self) -> None:
+        """The two good boxes differ by ~23% and must rotate together -- the reason
+        the rule is fraction-of-fastest, not SPEED_BAND's 10% quantisation."""
+        from ramp.provider.assign import subagent_rotation
+
+        pool = subagent_rotation(
+            ["a/m", "b/m"],
+            self._lookup({"a/m": (5000.0, 100000), "b/m": (3900.0, 100000)}),
+        )
+        assert pool == ["a/m", "b/m"]
+
+    def test_the_context_floor_is_hard_here(self) -> None:
+        """Unlike ranking, where floors are preferences: a rotated-onto box is chosen
+        at runtime with nobody watching, so 'all there is' never applies."""
+        from ramp.provider.assign import subagent_rotation
+
+        pool = subagent_rotation(
+            ["a/m", "b/m"],
+            self._lookup({"a/m": (5000.0, 100000), "b/m": (6000.0, 32768)}),
+        )
+        assert pool == ["a/m"]
+
+    def test_no_prefill_data_means_no_rotation(self) -> None:
+        """Never rotate blind: the chain head alone is the pre-rotation behaviour."""
+        from ramp.provider.assign import subagent_rotation
+
+        pool = subagent_rotation(["a/m", "b/m"], self._lookup({}))
+        assert pool == ["a/m"]
+
+    def test_chain_order_is_preserved(self) -> None:
+        from ramp.provider.assign import subagent_rotation
+
+        pool = subagent_rotation(
+            ["b/m", "a/m"],
+            self._lookup({"a/m": (5000.0, 100000), "b/m": (4900.0, 100000)}),
+        )
+        assert pool == ["b/m", "a/m"]
+
+    def test_an_empty_chain_is_an_empty_pool(self) -> None:
+        from ramp.provider.assign import subagent_rotation
+
+        assert subagent_rotation([], self._lookup({})) == []
+
+
+class TestPrefillLeadsTheSubagentOrder:
+    def test_a_slow_prefill_box_sorts_last_however_well_it_decodes(self) -> None:
+        results = the_network()
+        # Give every box a prefill figure: the AWQ box decodes respectably but
+        # prefills at a quarter of the speed.
+        results[0].prefill_tok_per_sec = {"/app/models/unsloth--Qwen3.8-27B-NVFP4": 4800.0}
+        results[1].prefill_tok_per_sec = {"/app/models/unsloth--Qwen3.8-27B-NVFP4": 6200.0}
+        results[2].prefill_tok_per_sec = {"/app/models/cyankiwi--Qwen3.8-27B-AWQ-INT4": 1550.0}
+        chains = suggest(results, CONFIGURED)
+        assert chains["subagent"].refs[-1].startswith("192.0.2.39/") or (
+            "AWQ" in chains["subagent"].refs[-1]
+        )

@@ -118,6 +118,10 @@ class ToolContext:
     # PlanHandler wired at the composition root (like the permission ConfirmHandler).
     # None means nobody can approve a plan here -- subagents, bare tool contexts.
     plan_handler: Any = None
+    # AskHandler (agent/ask.py), same contract: None means nobody is there to answer
+    # a question -- unattended runs, cron, subagents -- and the `ask_user` tool is
+    # then simply never offered.
+    ask_handler: Any = None
     hooks: Any = None
     delegator: Any = None
     env: dict[str, str] = field(default_factory=dict)
@@ -163,6 +167,19 @@ class ToolBase(ABC, Generic[InputT]):
     # session that never planned. The registry gates it on `read_only` AND a wired
     # `plan_handler`, which also keeps it out of read-only subagents.
     plan_only: ClassVar[bool] = False
+
+    # Name of a ToolContext attribute that must be wired (non-None) for this tool to
+    # exist at all -- `ask_user` names "ask_handler", `delegate` names "delegator".
+    # The registry hides the tool from the schema when the attribute is None, so a
+    # run with nobody in it is never offered a tool that would wait on a human
+    # (invariant 16) and a subagent is never offered delegation it cannot have, and
+    # an unwired handler can never silently deny (the exit_plan lesson, generalised).
+    requires_handler: ClassVar[str | None] = None
+
+    # What the model is told if it calls the tool anyway (hidden is not unreachable:
+    # a model may emit any name). Each tool owns its wording because the useful
+    # refusal says what to do instead, and that differs per tool.
+    handler_missing: ClassVar[str | None] = None
 
     # Service gate: a zero-argument callable, or None for "always available".
     #

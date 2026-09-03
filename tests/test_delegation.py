@@ -467,6 +467,61 @@ class TestPlanMode:
         assert "auth.py" in result.content
 
 
+class TestDepthOne:
+    """A subagent never sees `delegate` at all.
+
+    Before the `requires_handler` gate, 4 of the first 36 recorded delegate calls
+    were subagents burning a whole round on the refusal. Hidden beats refused."""
+
+    def _context(self, workspace: Path, delegator: object = None):  # type: ignore[no-untyped-def]
+        from ramp.tool.base import ToolContext
+
+        return ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            delegator=delegator,
+        )
+
+    def test_hidden_without_a_delegator(self, workspace: Path) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        offered = {t.name for t in registry.available(self._context(workspace))}
+        assert "delegate" not in offered
+
+    def test_offered_with_one(self, workspace: Path) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        async def runner(task: DelegationTask) -> SubagentOutcome:
+            return SubagentOutcome(summary="ok")
+
+        registry = ToolRegistry()
+        registry.discover()
+        offered = {
+            t.name
+            for t in registry.available(self._context(workspace, Delegator(runner)))
+        }
+        assert "delegate" in offered
+
+    async def test_calling_it_anyway_gets_the_delegate_refusal(
+        self, workspace: Path
+    ) -> None:
+        """Hidden is not unreachable; the refusal must be delegation's own words,
+        not ask_user's."""
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "delegate", {"goals": ["look around"]}, self._context(workspace)
+        )
+        assert result.is_error
+        assert "cannot delegate again" in result.content
+        assert "nobody is present" not in result.content
+
+
 class TestTheSharedPermissionModal:
     async def test_concurrent_asks_are_serialised(self) -> None:
         """One instance, one handler, four subagents. Racing, the user sees four

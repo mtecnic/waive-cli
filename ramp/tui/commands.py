@@ -278,8 +278,10 @@ async def _think(app: RampApp, rest: str) -> None:
         await app.write_block([
             f"  frequency  [$ramp-accent]{model.reasoning}[/]"
             "   [$ramp-faint]off | low | hybrid | high — how often it thinks[/]",
-            f"  effort     [$ramp-accent]{model.reasoning_effort}[/]"
+            f"  effort     [$ramp-accent]{model.effort_for('main')}[/]"
             "   [$ramp-faint]default | low | medium | high — how hard[/]",
+            f"  subagents  [$ramp-accent]{model.effort_for('subagent')}[/]"
+            "   [$ramp-faint]effort for delegated work — `/effort subagent <level>`[/]",
             f"  ceiling    [$ramp-accent]{model.max_response_tokens:,}[/]"
             " tokens [$ramp-faint]per response, reasoning included[/]",
             "  [$ramp-faint]/reasoning <frequency>  |  /reasoning effort <level>[/]",
@@ -287,16 +289,35 @@ async def _think(app: RampApp, rest: str) -> None:
         return
 
     if words[0] == "effort":
-        wanted = words[1] if len(words) > 1 else ""
+        # `effort subagent low` scopes the dial to delegated work. Subagent loops
+        # are constructed fresh per delegation and read config at construction, so
+        # the change takes effect on the next `delegate` call with no plumbing.
+        role = None
+        levels = words[1:]
+        if levels and levels[0] in ("main", "subagent", "mechanical"):
+            role = levels[0]
+            levels = levels[1:]
+        wanted = levels[0] if levels else ""
         try:
             effort = Effort(wanted)
         except ValueError:
             await app.write(
                 f"[$ramp-warning]unknown effort {wanted!r}[/] "
-                "[$ramp-faint]default | low | medium | high[/]"
+                "[$ramp-faint]default | low | medium | high — optionally scoped: "
+                "`effort subagent low`[/]"
+            )
+            return
+        if role is not None and role != "main":
+            model.role_effort[role] = effort.value
+            await app.write(
+                f"[$ramp-success]{role} effort set to {effort.value}[/] "
+                "[$ramp-faint](next delegation)[/]"
             )
             return
         model.reasoning_effort = effort.value
+        # An explicit main entry would win over the flat key and make this dial
+        # look dead; the user speaking now is the precedence.
+        model.role_effort.pop("main", None)
         if app.loop is not None:
             app.loop.effort = effort
         await app.write(

@@ -73,36 +73,42 @@ class TestItIsActuallyOffered:
     """Never tested before, and the whole diagnosis turned on it: the tool is available
     in every default configuration, so the 0.4% was a choice and not a filter."""
 
-    def test_delegate_is_in_a_default_session(self) -> None:
+    @staticmethod
+    def _context(read_only: bool = False):  # type: ignore[no-untyped-def]
+        from ramp.agent.delegation import Delegator, SubagentOutcome
         from ramp.config.schema import PermissionConfig
         from ramp.permission.manager import PermissionManager
         from ramp.tool.base import ToolContext
+
+        async def runner(task):  # type: ignore[no-untyped-def]
+            return SubagentOutcome(summary="ok")
+
+        # A wired Delegator, because that is what every main session has: since the
+        # `requires_handler` gate, a context without one models a *subagent*, where
+        # the tool is hidden by design (tests in test_delegation.py::TestDepthOne).
+        return ToolContext(
+            session_id="s1",
+            workdir=Path("/tmp"),
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            delegator=Delegator(runner),
+            read_only=read_only,
+        )
+
+    def test_delegate_is_in_a_default_session(self) -> None:
         from ramp.tool.registry import ToolRegistry
 
         registry = ToolRegistry()
         registry.discover()
-        context = ToolContext(
-            session_id="s1",
-            workdir=Path("/tmp"),
-            permission=PermissionManager(PermissionConfig(mode="auto")),
-        )
+        context = self._context()
 
         assert "delegate" in {t["function"]["name"] for t in registry.schemas(context)}
 
     def test_plan_mode_keeps_it(self) -> None:
-        from ramp.config.schema import PermissionConfig
-        from ramp.permission.manager import PermissionManager
-        from ramp.tool.base import ToolContext
         from ramp.tool.registry import ToolRegistry
 
         registry = ToolRegistry()
         registry.discover()
-        context = ToolContext(
-            session_id="s1",
-            workdir=Path("/tmp"),
-            permission=PermissionManager(PermissionConfig(mode="auto")),
-            read_only=True,
-        )
+        context = self._context(read_only=True)
 
         assert "delegate" in {t["function"]["name"] for t in registry.schemas(context)}
 
@@ -142,10 +148,102 @@ class TestASubagentIsCheapEnoughToBeWorthIt:
 class TestTheSubagentPromptIsHonest:
     def test_it_no_longer_claims_tools_it_actually_has(self) -> None:
         """It said 'you cannot run commands... those tools are not available to you'
-        while `terminal` sat in its schema, refusing only at call time."""
-        assert "cannot edit files or delegate further" in SUBAGENT_PROMPT
+        while `terminal` sat in its schema, refusing only at call time. Since the
+        `requires_handler` gate, `delegate` really is absent from its schema, and the
+        prompt says that rather than 'those are refused'."""
+        assert "you have no `delegate` tool" in SUBAGENT_PROMPT
+        assert "those are refused" not in SUBAGENT_PROMPT
         assert "run commands, or delegate" not in SUBAGENT_PROMPT
 
     def test_it_encourages_reading_widely(self) -> None:
         """The whole economic point: its reading is free to the parent."""
         assert "stops with you" in SUBAGENT_PROMPT
+
+
+class TestTheContractNamesEveryKindOfWork:
+    """The user's split: main talks, plans and makes judgment edits; subagents read,
+    research, write documents, and grind bulk edits."""
+
+    def test_reading_is_scoped_to_what_will_be_edited(self) -> None:
+        assert "read yourself only what you are about to edit" in DELEGATION_SECTION
+
+    def test_documents_are_named_as_delegatable(self) -> None:
+        assert "reports, docs" in DELEGATION_SECTION
+
+    def test_bulk_edits_are_named_with_the_partition_rule(self) -> None:
+        assert "Bulk mechanical edits" in DELEGATION_SECTION
+        assert "no two subagents touch the same file" in DELEGATION_SECTION
+
+    def test_symbol_renames_are_sent_to_code_intel_instead(self) -> None:
+        assert "code_intel" in DELEGATION_SECTION
+
+
+class TestTheSurveyAdvisory:
+    """Soft, per-iteration, invariant 16: advises, never vetoes, never stored."""
+
+    def test_silent_below_the_limit(self) -> None:
+        from ramp.agent import notes
+
+        assert notes.render(undelegated_reads=notes.SURVEY_LIMIT - 1) == ""
+
+    def test_speaks_at_the_limit_and_repeats_while_high(self) -> None:
+        from ramp.agent import notes
+
+        first = notes.render(undelegated_reads=notes.SURVEY_LIMIT)
+        again = notes.render(undelegated_reads=notes.SURVEY_LIMIT + 3)
+        assert "without delegating" in first
+        assert "delegate" in first
+        assert "without delegating" in again, "recomputed each request, not one-shot"
+
+    async def test_a_long_survey_earns_the_advisory_in_the_request(
+        self, harness  # type: ignore[no-untyped-def]
+    ) -> None:
+        """Behavioural: twelve real reads through the real loop, and the next request
+        the provider sees carries the advisory."""
+        import json as jsonlib
+
+        from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
+
+        store, build, workspace = harness
+        for index in range(12):
+            (workspace / f"f{index}.py").write_text(f"x = {index}\n")
+        bodies = [
+            tool_turn((f"c{index}", "read_file", {"path": f"f{index}.py"})) for index in range(12)
+        ]
+        bodies.append(text_turn("done"))
+        provider = ScriptedProvider(*bodies)
+        loop = build(provider)
+
+        await run_turn(store, loop, "survey the repo", session_id="survey-1")
+
+        final = jsonlib.dumps(provider.requests[-1])
+        assert "without delegating" in final
+        assert "delegate" in final
+
+    async def test_a_landed_edit_keeps_it_quiet(
+        self, harness  # type: ignore[no-untyped-def]
+    ) -> None:
+        """Reads that precede an edit are the legitimate kind: the same reads with a
+        write landing among them never draw the advisory."""
+        import json as jsonlib
+
+        from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
+
+        store, build, workspace = harness
+        for index in range(12):
+            (workspace / f"g{index}.py").write_text(f"x = {index}\n")
+        bodies = [tool_turn((f"c{index}", "read_file", {"path": f"g{index}.py"})) for index in range(6)]
+        bodies.append(tool_turn(("cw", "write_file", {"path": "out.py", "content": "y = 1\n"})))
+        bodies.extend(
+            tool_turn((f"c{index}", "read_file", {"path": f"g{index}.py"})) for index in range(6, 12)
+        )
+        bodies.append(text_turn("done"))
+        provider = ScriptedProvider(*bodies)
+        loop = build(provider)
+
+        await run_turn(store, loop, "edit the repo", session_id="survey-2")
+
+        assert all(
+            "without delegating" not in jsonlib.dumps(request)
+            for request in provider.requests
+        )

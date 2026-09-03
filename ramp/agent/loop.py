@@ -81,6 +81,12 @@ READ_ONLY_TOOLS = frozenset(
     {"read_file", "list_dir", "search_files", "todo", "process", "diagnostics"}
 )
 
+# The calls the survey advisory counts (see TurnStats.undelegated_reads). Deliberately
+# narrower than READ_ONLY_TOOLS: `terminal` and `diagnostics` repeat by necessity in
+# the edit loop, and counting them would fire the advisory on a turn that is editing
+# perfectly well.
+SURVEY_TOOLS = frozenset({"read_file", "search_files", "list_dir"})
+
 
 class Cancelled(Exception):
     """Raised internally to unwind a turn that the user cancelled."""
@@ -107,6 +113,11 @@ class TurnStats:
     # session 67% of tool-issuing rounds carried a single call; in the one that hit the
     # iteration ceiling six times it was 83%, with `max_parallel_tools` sitting at 4.
     solo_rounds: int = 0
+    # Read/search/list calls since the turn last delegated or landed an edit. Feeds
+    # the survey advisory in notes.render: 8 of 15 read-heavy archived sessions never
+    # delegated once (worst: 179 inline reads), and the reads that precede an edit are
+    # the legitimate kind -- hence the reset on progress, not just on delegation.
+    undelegated_reads: int = 0
     checkpoint: Checkpoint | None = None
     prompt: str = ""
     files_changed: list[str] = field(default_factory=list)
@@ -285,6 +296,7 @@ class AgentLoop:
             note = notes.render(
                 self.tool_context.todos,
                 solo_rounds=stats.solo_rounds,
+                undelegated_reads=stats.undelegated_reads,
                 plan=self.active_plan,
             )
             usage = await self._measure(history, system, resolved, note=note)
@@ -610,6 +622,20 @@ class AgentLoop:
         else:
             stats.solo_rounds = 0
 
+        # Survey accounting for the delegation advisory. Bump on successful survey
+        # reads; a successful delegate call zeroes it (the reads went out instead).
+        # Bookkeeping tools neither bump nor reset -- a `todo` between reads must not
+        # launder the count (invariant 16). The progress reset is below, beside
+        # `made_progress`, because an edit landing proves the reads were the
+        # read-to-edit kind.
+        for call, result, _ in results:
+            if result.is_error:
+                continue
+            if call.name in SURVEY_TOOLS:
+                stats.undelegated_reads += 1
+            elif call.name == "delegate":
+                stats.undelegated_reads = 0
+
         # Outcomes recorded before the progress check on purpose: the runs survive
         # `progressed()` either way, and the reminder list must exist before the
         # injection gate below splits on kind.
@@ -653,6 +679,7 @@ class AgentLoop:
         )
         if made_progress:
             doom.progressed()
+            stats.undelegated_reads = 0
 
         for call, result, duration in results:
             stats.tool_calls += 1

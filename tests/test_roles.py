@@ -22,6 +22,105 @@ from ramp.provider.endpoint import Endpoint
 from ramp.provider.fallback import FallbackChain
 
 
+class TestRoleEffort:
+    """Per-role thinking depth: explicit entry wins, else the flat key."""
+
+    def test_shipped_default_is_low_for_subagents(self) -> None:
+        model = ModelConfig()
+        assert model.effort_for("subagent") == "low"
+        assert model.effort_for("main") == "default"
+
+    def test_the_flat_key_covers_unset_roles(self) -> None:
+        model = ModelConfig(reasoning_effort="medium", role_effort={})
+        assert model.effort_for("main") == "medium"
+        assert model.effort_for("subagent") == "medium"
+
+    def test_an_explicit_entry_wins_over_the_flat_key(self) -> None:
+        model = ModelConfig(reasoning_effort="high", role_effort={"subagent": "low"})
+        assert model.effort_for("subagent") == "low"
+        assert model.effort_for("main") == "high"
+
+    def test_a_typoed_role_fails_loudly(self) -> None:
+        import pytest
+
+        with pytest.raises(ValueError, match="unknown role"):
+            ModelConfig(role_effort={"subagnt": "low"})
+
+    def test_it_loads_from_yaml_under_extra_forbid(self) -> None:
+        config = Config.model_validate(
+            {"model": {"role_effort": {"subagent": "medium", "mechanical": "low"}}}
+        )
+        assert config.model.effort_for("subagent") == "medium"
+        assert config.model.effort_for("mechanical") == "low"
+
+
+class TestSubagentLoopsReadTheConfig:
+    """Regression: until 2026-09-01 `_run_subagent` passed neither `reasoning=` nor
+    `effort=`, so subagents ran the dataclass defaults (hybrid/default) whatever
+    the config said."""
+
+    async def test_the_subagent_loop_carries_configured_dials(
+        self, workspace, isolated_home  # type: ignore[no-untyped-def]
+    ) -> None:
+        from ramp.agent.reasoning import Effort, Reasoning
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            runtime.config.model.reasoning = "off"
+            runtime.config.model.role_effort = {"subagent": "high"}
+            loop = runtime._subagent_loop("sub-1", None)
+            assert loop.reasoning is Reasoning.OFF
+            assert loop.effort is Effort.HIGH
+        finally:
+            await runtime.aclose()
+
+
+class TestSubagentRotationAtRuntime:
+    """Concurrent subagents spread across the measured-safe pool, one ref per loop
+    construction -- never mid-turn, because resolution and budget are per-turn."""
+
+    async def test_consecutive_loops_alternate_over_the_pool(
+        self, workspace, isolated_home  # type: ignore[no-untyped-def]
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            runtime._subagent_pool = ["lan2/nvfp4", "lan/nvfp4"]
+            refs = [runtime._subagent_loop(f"sub-{i}", None).model_ref for i in range(4)]
+            assert refs == ["lan2/nvfp4", "lan/nvfp4", "lan2/nvfp4", "lan/nvfp4"]
+        finally:
+            await runtime.aclose()
+
+    async def test_a_pool_of_one_is_the_pre_rotation_behaviour(
+        self, workspace, isolated_home  # type: ignore[no-untyped-def]
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            runtime._subagent_pool = ["only/m"]
+            loop = runtime._subagent_loop("sub-1", None)
+            assert loop.model_ref == runtime._role_model("subagent")
+        finally:
+            await runtime.aclose()
+
+    async def test_undiscovered_endpoints_never_rotate(
+        self, workspace, isolated_home  # type: ignore[no-untyped-def]
+    ) -> None:
+        """A bare config has no discovery snapshots, so the pool degrades to the
+        chain head and rotation is a no-op -- never a guess."""
+        from ramp.cli.runtime import Runtime
+
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            runtime.config.model.roles = {"subagent": ["lan/x", "lan2/y"]}
+            assert len(runtime._rotation_pool()) <= 1
+        finally:
+            await runtime.aclose()
+
+
 class TestRoleResolution:
     def test_unset_roles_fall_back_to_the_default(self) -> None:
         from ramp.cli.runtime import Runtime

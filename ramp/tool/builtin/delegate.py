@@ -50,20 +50,25 @@ class DelegateTool(ToolBase[DelegateInput]):
         "for the rest of the turn; delegating costs you a paragraph. Ask several "
         "independent questions at once and they run in parallel. With write=true they "
         "make changes instead, each in its own private copy of the repository, applied "
-        "to yours when they finish."
+        "to yours when they finish -- which is also how documents, reports and "
+        "repetitive multi-file edits get written: partition the work so no two "
+        "subagents touch one file, and review what comes back."
     )
     toolset = "planning"
     permission_action = None
     mutates = False
+    # Hidden wherever no Delegator is wired -- which is every subagent (depth stays
+    # 1). Before this gate, 4 of the first 36 recorded delegate calls were subagents
+    # burning a round on the refusal below; hiding the tool costs nothing.
+    requires_handler = "delegator"
+    handler_missing = "delegation is not available here (a subagent cannot delegate again)"
     input_model = DelegateInput
 
     async def run(self, args: DelegateInput, context: ToolContext) -> ToolResult:
         delegator = context.delegator
         if delegator is None:
-            raise ToolError(
-                ToolErrorKind.SERVICE_UNAVAILABLE,
-                "delegation is not available here (a subagent cannot delegate again)",
-            )
+            # The registry refuses before run() -- this is for bare contexts.
+            raise ToolError(ToolErrorKind.SERVICE_UNAVAILABLE, self.handler_missing or "")
 
         goals = [g.strip() for g in args.goals if g.strip()]
         if not goals:

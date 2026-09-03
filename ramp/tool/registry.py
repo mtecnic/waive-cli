@@ -200,6 +200,12 @@ class ToolRegistry:
                 context is None or not context.read_only or context.plan_handler is None
             ):
                 continue
+            # A tool that needs a wired handler (ask_user) vanishes when nobody is
+            # there to answer -- unattended runs, cron, subagents.
+            if tool.requires_handler is not None and (
+                context is None or getattr(context, tool.requires_handler, None) is None
+            ):
+                continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
             visible.append(tool)
@@ -256,6 +262,18 @@ class ToolRegistry:
                         if context.plan_handler is not None
                         else "."
                     ),
+                )
+            )
+
+        if (
+            tool is not None
+            and tool.requires_handler is not None
+            and getattr(context, tool.requires_handler, None) is None
+        ):
+            return ToolResult.error(
+                ToolError(
+                    ToolErrorKind.PERMISSION_DENIED,
+                    tool.handler_missing or f"{name} is unavailable here.",
                 )
             )
 

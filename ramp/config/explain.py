@@ -22,6 +22,10 @@ DESCRIPTIONS: dict[str, str] = {
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
     "model.retry_attempts": "Times the provider chain is retried before giving up.",
     "model.reasoning_effort": "How hard it thinks when it thinks.",
+    "model.role_effort": (
+        "Per-role thinking depth; unset roles use model.reasoning_effort. "
+        "Ships with subagent: low."
+    ),
     "model.max_response_tokens": "Ceiling on one response, reasoning included.",
     "model.reasoning": "How often the model thinks: off | low | hybrid | high.",
     "model.subagent": "Where subagents run. Empty keeps them on the main model.",
@@ -155,8 +159,15 @@ def undocumented(config: Config | None = None) -> list[str]:
     return sorted(
         key
         for key in present - known
-        # List entries flatten to indexed paths; their container is documented.
-        if not any(key.startswith(f"{parent}.") for parent in ("providers", "hooks", "permission.rules"))
+        # List entries flatten to indexed paths, and role-keyed mappings flatten to
+        # per-role paths; in both cases the container is what carries the doc.
+        if not any(
+            key.startswith(f"{parent}.")
+            for parent in (
+                "providers", "hooks", "permission.rules",
+                "model.roles", "model.role_effort",
+            )
+        )
     )
 
 
