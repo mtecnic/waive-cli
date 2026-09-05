@@ -59,6 +59,7 @@ READ_ONLY_PROGRAMS = frozenset({
     "echo", "printf", "date", "env", "printenv", "which", "type", "whoami", "uname",
     "python3", "python", "node",  # only with a flag that cannot write; see below
     "git", "hg", "svn",           # subcommand-gated below
+    "gh",                         # subcommand-gated below; `gh api` can POST
     "jq", "yq", "xmllint",
     "du", "df", "ps", "top", "uptime", "id", "hostname",
     "man", "help", "true", "false",
@@ -79,6 +80,20 @@ READ_ONLY_GIT = frozenset({
 # git global options that consume the NEXT word as their argument. `git -C /repo diff`
 # was refused because `/repo` was read as the subcommand.
 _GIT_OPTION_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+
+# `git config` flags that write however few positional arguments follow them.
+# `git config --unset user.name` passed the positional-count check and wrote.
+_GIT_CONFIG_WRITE_FLAGS = frozenset({
+    "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e",
+    "--remove-section", "--rename-section",
+})
+
+# `gh` command groups whose `list`/`view`/`diff`/`checks`/`status` forms only read.
+# Everything else under gh is refused: `gh api` can POST, `gh pr merge` merges, and
+# the create/edit/delete verbs are exactly what plan mode exists to withhold.
+READ_ONLY_GH_GROUPS = frozenset({
+    "pr", "issue", "repo", "run", "release", "workflow", "label", "gist",
+})
 
 # An interpreter can write anything, so only the forms that cannot.
 # `-v` is node's actual version flag; only `-V` was listed, and the model asked
@@ -287,18 +302,54 @@ def _check_segment(segment: str) -> str | None:
             return None  # bare `git` prints usage
         if sub not in READ_ONLY_GIT:
             return f"'git {sub}' writes"
-        args_after = [w for w in words[1:] if not w.startswith("-")]
-        # `git config --global x y` writes; a lone key reads.
-        if sub == "config" and len(args_after) > 2:
-            return "'git config' with a value writes"
-        # These read only in their listing forms: `git tag` lists, `git tag v1` creates.
+        # Positionals AFTER the subcommand, not after `git`: counting from `git` made
+        # `-C /repo`'s value shift every later position, so `git -C /repo stash list`
+        # was judged on the wrong word.
+        actions = [w for w in words[words.index(sub) + 1 :] if not w.startswith("-")]
+        if sub == "config":
+            # `git config user.name` reads; a value writes -- and so do these flags
+            # however few positionals follow, which the count alone missed.
+            flags = {w.split("=", 1)[0] for w in words[1:] if w.startswith("-")}
+            if flags & _GIT_CONFIG_WRITE_FLAGS:
+                return "'git config' with a write flag writes"
+            if len(actions) > 1:
+                return "'git config' with a value writes"
+            return None
+        # Bare `git stash` IS `git stash push` -- it takes the working tree's changes
+        # away, during the one mode whose promise is that nothing changes. So stash
+        # demands an explicit read form where the others may run bare: `git tag`
+        # lists, `git reflog` shows, but bare stash writes.
+        if sub == "stash" and (not actions or actions[0] not in ("list", "show")):
+            return "'git stash' writes; only 'git stash list' and 'git stash show' read"
+        # These read only in their listing forms: `git tag` lists, `git tag v1`
+        # creates, `git reflog` shows, `git reflog expire` destroys undo history.
         if (
-            sub in ("stash", "worktree", "tag", "branch", "remote")
-            and len(args_after) > 1
-            and args_after[1] not in ("list", "show")
+            sub in ("worktree", "tag", "branch", "remote", "reflog")
+            and actions
+            and actions[0] not in ("list", "show")
         ):
-            return f"'git {sub} {args_after[1]}' writes"
+            return f"'git {sub} {actions[0]}' writes"
         return None
+
+    if program == "gh":
+        # Subcommand-gated like git. Flags are skipped the simple way; a flag value
+        # mistaken for a positional fails closed, never open.
+        actions = [w for w in words[1:] if not w.startswith("-")]
+        if not actions:
+            return None  # bare `gh` prints usage
+        group = actions[0]
+        if group in ("status", "search"):
+            return None
+        verb = actions[1] if len(actions) > 1 else None
+        if group == "auth":
+            if verb == "status":
+                return None
+            return f"'gh auth {verb or ''}' changes credentials"
+        if group in READ_ONLY_GH_GROUPS:
+            if verb in ("list", "view", "diff", "checks", "status"):
+                return None
+            return f"'gh {group} {verb or ''}' is not a read"
+        return f"'gh {group}' is not on the read-only list"
 
     if program in ("python3", "python", "node"):
         if words[1:] and all(w in SAFE_INTERPRETER_FLAGS for w in words[1:]):
