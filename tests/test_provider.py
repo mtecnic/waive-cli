@@ -222,6 +222,29 @@ class TestFallbackChain:
         assert secondary.calls == 1
         assert events[-1].completion.text == "secondary done"  # type: ignore[union-attr]
 
+    async def test_the_completion_names_who_actually_served(self) -> None:
+        """Provenance, not intent: the loop stores this ref on the assistant message.
+
+        With a dead primary a whole session was transcribed under the primary's name
+        while a fallback wrote every reply.
+        """
+        primary = FakeEndpoint("primary", fail=LLMError(LLMErrorKind.NETWORK, "refused"))
+        secondary = FakeEndpoint("secondary")
+        chain = FallbackChain(
+            [primary, secondary], models={"secondary": "/app/models/other-model"}
+        )
+
+        events = [e async for e in chain.stream(ChatRequest(model="m", messages=[]))]
+
+        assert events[-1].completion.served_by == "secondary/other-model"  # type: ignore[union-attr]
+
+    async def test_the_primary_is_credited_when_it_serves(self) -> None:
+        chain = FallbackChain([FakeEndpoint("primary")])
+
+        events = [e async for e in chain.stream(ChatRequest(model="m", messages=[]))]
+
+        assert events[-1].completion.served_by == "primary/m"  # type: ignore[union-attr]
+
     async def test_does_not_fail_over_after_emitting_output(self) -> None:
         """The rule that prevents splicing two responses into one turn."""
         primary = FakeEndpoint(

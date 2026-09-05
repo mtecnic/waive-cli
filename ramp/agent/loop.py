@@ -355,7 +355,10 @@ class AgentLoop:
                 role=Role.ASSISTANT,
                 content=completion.text,
                 reasoning=completion.reasoning,
-                model=resolved.ref,
+                # Who answered, not who was asked. After a failover these differ, and
+                # a session with a dead primary once recorded every reply under the
+                # primary's name while a fallback did all the work.
+                model=completion.served_by or resolved.ref,
                 tool_calls=[
                     ToolCallRecord(id=c.id, name=c.name, arguments=c.raw_arguments)
                     for c in completion.tool_calls

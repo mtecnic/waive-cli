@@ -87,6 +87,11 @@ class Completion:
     finish_reason: str | None = None
     usage: Usage | None = None
     model: str | None = None
+    #: Provider-qualified ref of the endpoint that actually answered, stamped by
+    #: `FallbackChain` -- the only party that knows. `model` above is what the server
+    #: echoed; after a failover the two disagree, and a transcript that credits the
+    #: requested primary hides which model wrote the reply.
+    served_by: str | None = None
 
     @property
     def truncated(self) -> bool:

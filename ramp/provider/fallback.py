@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.endpoint import ChatRequest, Endpoint
-from ramp.provider.stream import StreamEvent
+from ramp.provider.stream import CompletionDone, StreamEvent
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -186,6 +186,15 @@ class FallbackChain:
                     if not committed:
                         committed = True
                         health.record_success()
+                    if isinstance(event, CompletionDone):
+                        # `_aim` has already pointed `request.model` at what this
+                        # endpoint serves, so the pair is the true provenance even
+                        # after a failover; the caller's resolved ref is only who it
+                        # *asked*. Short name, because that is what refs carry --
+                        # vLLM ids are filesystem paths.
+                        event.completion.served_by = (
+                            f"{endpoint.name}/{request.model.rsplit('/', 1)[-1]}"
+                        )
                     yield event
                 served[0] = True
                 return
@@ -211,8 +220,6 @@ class FallbackChain:
 
     async def complete(self, request: ChatRequest):  # type: ignore[no-untyped-def]
         """Non-streaming variant with the same failover semantics."""
-        from ramp.provider.stream import CompletionDone
-
         async for event in self.stream(request):
             if isinstance(event, CompletionDone):
                 return event.completion
