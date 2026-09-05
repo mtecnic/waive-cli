@@ -216,6 +216,33 @@ class TestAShellThatCouldNotFindTheProgram:
         assert hint is not None
         assert "shellcheck" in hint and "brew install shellcheck" in hint
 
+    def test_python_points_at_python3_rather_than_a_package_manager(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Debian ships no bare `python`; the fix is retyping, not installing. A live
+        session was told `brew install python` on a box with python3 on PATH."""
+        monkeypatch.setattr(
+            install.shutil,
+            "which",
+            lambda name: "/usr/bin/python3" if name == "python3" else "/opt/brew",
+        )
+
+        hint = install.shell_hint(127, "/bin/bash: line 2: python: command not found")
+
+        assert hint is not None
+        assert "use python3" in hint and "Install it with" not in hint
+
+    def test_with_no_alias_present_python_still_gets_install_advice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            install.shutil, "which", lambda name: "/opt/brew" if name == "brew" else None
+        )
+
+        hint = install.shell_hint(127, "/bin/bash: line 2: python: command not found")
+
+        assert hint == "python is not installed. Install it with: brew install python"
+
 
 class TestItReachesTheModel:
     async def test_a_missing_command_is_explained_in_the_tool_output(

@@ -166,6 +166,23 @@ def not_found_in(stderr: str) -> str | None:
     return match.group("after") or match.group("before")
 
 
+# Programs that are usually already present under another name. `python` fails on a
+# box where `python3` has been there all along -- Debian and Ubuntu ship no bare
+# `python` -- and "install it with brew" sends the model off to a package manager when
+# retyping the command would do. A live session hit exactly that.
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "python": ("python3",),
+    "pip": ("pip3",),
+}
+
+
+def _present_alias(program: str) -> str | None:
+    for alias in _ALIASES.get(program, ()):
+        if shutil.which(alias) is not None:
+            return alias
+    return None
+
+
 def shell_hint(exit_code: int, stderr: str) -> str | None:
     """Advice for a command that failed because the program is not installed.
 
@@ -177,6 +194,8 @@ def shell_hint(exit_code: int, stderr: str) -> str | None:
     program = not_found_in(stderr)
     if program is None:
         return None
+    if (alias := _present_alias(program)) is not None:
+        return f"{program} is not installed, but {alias} is -- use {alias} instead."
     fix = program_remedy(program)
     if fix is None:
         return f"{program} is not installed."
