@@ -210,7 +210,21 @@ def merge_list(path: Path, key: str, entries: list[dict[str, Any]]) -> None:
     body = lines[section_at + 1 : end] if section_at is not None else []
     existing = "\n".join(body)
 
-    fresh = [entry for entry in entries if not _already_listed(entry, existing)]
+    fresh = []
+    for entry in entries:
+        if _already_listed(entry, existing):
+            continue
+        name = entry.get("name")
+        if name is not None and _field_listed("name", name, existing):
+            # The name is taken but the URL is not: this entry points somewhere else.
+            # Skipping it silently is how a scan once wrote role refs against a
+            # provider whose URL never landed in the file -- every session then
+            # resolved those refs to the wrong port.
+            raise ConfigWriteError(
+                f"provider name {name!r} already names a different url in {path}; "
+                f"rename one of them"
+            )
+        fresh.append(entry)
     if not fresh:
         log.info("no new %s entries for %s", key, path)
         return
@@ -235,24 +249,33 @@ def merge_list(path: Path, key: str, entries: list[dict[str, Any]]) -> None:
 
 
 def _already_listed(entry: dict[str, Any], body: str) -> bool:
-    """Is this mapping already in the list, by name or by url?
+    """Is this mapping already in the list?
+
+    Identity is the **url** -- the same endpoint under an operator's own name is still
+    the same endpoint. The name alone only counts when the entry carries no url; a name
+    match with a *different* url is a conflict, and ``merge_list`` raises on it rather
+    than treating the entry as present.
+    """
+    url = entry.get("url")
+    if url is not None:
+        return _field_listed("url", url, body)
+    name = entry.get("name")
+    return name is not None and _field_listed("name", name, body)
+
+
+def _field_listed(field: str, value: Any, body: str) -> bool:
+    """Does ``field: value`` appear in the section body, quoted or not?
 
     The quotes are the whole difficulty. `_render` quotes a url because it contains a
     colon, so the file says `url: "http://host:8000"` while the entry being merged holds
     the bare string -- and an exact-value match therefore never fires, re-adding an
     endpoint the operator had already named. Matching either form fixes it.
     """
-    for field in ("name", "url"):
-        value = entry.get(field)
-        if value is None:
-            continue
-        pattern = (
-            rf"(?:^|[\s,{{]){re.escape(field)}\s*:\s*[\"\']?"
-            rf"{re.escape(str(value))}[\"\']?\s*(?:$|[\s,}}])"
-        )
-        if re.search(pattern, body, re.MULTILINE):
-            return True
-    return False
+    pattern = (
+        rf"(?:^|[\s,{{]){re.escape(field)}\s*:\s*[\"\']?"
+        rf"{re.escape(str(value))}[\"\']?\s*(?:$|[\s,}}])"
+    )
+    return re.search(pattern, body, re.MULTILINE) is not None
 
 
 def _indent_of(lines: list[str], section_at: int, end: int) -> str:

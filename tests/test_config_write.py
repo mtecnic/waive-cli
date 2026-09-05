@@ -159,6 +159,17 @@ class TestMergeList:
 
         assert yaml.safe_load(path.read_text())["providers"][0]["name"] == "lan"
 
+    def test_a_taken_name_with_a_different_url_raises(self, config_file: Path) -> None:
+        """Silently skipping the entry is the bug: the roles a scan writes next would
+        reference a provider whose URL never landed in the file, and every session
+        would resolve those refs against the wrong endpoint."""
+        before = config_file.read_text()
+        with pytest.raises(ConfigWriteError, match="lan"):
+            merge_list(
+                config_file, "providers", [{"name": "lan", "url": "http://192.0.2.24:9999"}]
+            )
+        assert config_file.read_text() == before
+
     def test_nothing_to_add_writes_nothing(self, config_file: Path) -> None:
         before = config_file.read_text()
         merge_list(config_file, "providers", [])

@@ -159,22 +159,58 @@ def name_for(address: str, configured: dict[str, str] | None = None) -> str:
     it, so a configured name always wins. Generated names are ``lan<last octet>`` for
     private addresses, which stays stable as long as the DHCP lease does and reads as a
     machine rather than a URL.
+
+    A generated name already claimed for a *different* address gets the port appended.
+    One machine really does serve two engines on two ports -- vLLM on 8000, llama.cpp on
+    8080 -- and the bare name made both of them ``lan42``: the scan's role refs pointed
+    at the llama.cpp model while ``merge_list`` saw the name as already present and
+    never wrote the second URL, so every session resolved the ref against the wrong
+    port and silently failed over.
     """
-    for name, url in (configured or {}).items():
+    taken = configured or {}
+    for name, url in taken.items():
         if _same_address(url, address):
             return name
 
     host = urlparse(address).hostname or address
     if host in ("127.0.0.1", "localhost", "::1"):
-        return "local"
-    try:
-        parsed = ipaddress.ip_address(host)
-    except ValueError:
-        # A hostname: its first label is a better name than anything we could invent.
-        return host.split(".")[0].replace("-", "") or "endpoint"
-    if isinstance(parsed, ipaddress.IPv4Address):
-        return f"lan{str(parsed).rsplit('.', 1)[-1]}"
-    return "endpoint"
+        base = "local"
+    else:
+        try:
+            parsed = ipaddress.ip_address(host)
+        except ValueError:
+            # A hostname: its first label is a better name than anything we could invent.
+            base = host.split(".")[0].replace("-", "") or "endpoint"
+        else:
+            base = (
+                f"lan{str(parsed).rsplit('.', 1)[-1]}"
+                if isinstance(parsed, ipaddress.IPv4Address)
+                else "endpoint"
+            )
+    if base in taken:
+        return f"{base}-{urlparse(address).port or 80}"
+    return base
+
+
+def names_for(
+    addresses: Sequence[str], configured: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Name every address in one batch, so two ports on one host cannot share a name.
+
+    ``name_for`` can only see collisions with what is already configured; two
+    *unconfigured* endpoints on the same host would each generate the bare name. Naming
+    them together threads each assignment into the taken set for the next, so the batch
+    comes out distinct. Assignment runs over the *sorted* addresses, not input order:
+    the scan table, the written entries and the role refs each name the batch
+    themselves, and if input order chose who kept the bare name they could disagree.
+    """
+    taken = dict(configured or {})
+    names: dict[str, str] = {}
+    for address in sorted(set(addresses)):
+        name = name_for(address, taken)
+        names[address] = name
+        taken.setdefault(name, address)
+    return names
 
 
 def _same_address(left: str, right: str) -> bool:
@@ -186,11 +222,12 @@ def candidates(
     results: Sequence[DiscoveryResult], configured: dict[str, str] | None = None
 ) -> list[Candidate]:
     """Flatten a scan into rankable candidates, healthy endpoints only."""
+    names = names_for([r.address for r in results if r.healthy], configured)
     found: list[Candidate] = []
     for result in results:
         if not result.healthy:
             continue
-        provider = name_for(result.address, configured)
+        provider = names[result.address]
         shorts = [m.short_name for m in result.models]
         for model in result.models:
             unique = shorts.count(model.short_name) == 1

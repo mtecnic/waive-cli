@@ -32,7 +32,7 @@ from ramp.provider.assign import (
     MIN_USABLE_CONTEXT,
     ROLES,
     candidates,
-    name_for,
+    names_for,
     stale_refs,
     suggest,
 )
@@ -628,8 +628,13 @@ async def _scan(
         chosen = wizard.run()
 
     tree = suggest(live, configured) if auto and not interactive else {}
+    # names_for, not name_for: the roles below come out of candidates(), which names
+    # the same batch the same way -- per-address naming here let a second port on a
+    # configured host reuse its name, and the roles then referenced a provider whose
+    # URL was never written.
+    names = names_for([r.address for r in live], configured)
     entries = [
-        {"name": name_for(r.address, configured), "url": r.address}
+        {"name": names[r.address], "url": r.address}
         for r in live
         if not any(_same_host(url, r.address) for url in configured.values())
     ]
@@ -790,6 +795,7 @@ def _print_endpoints(report: ScanReport, configured: dict[str, str]) -> None:
     table.add_column("tok/s", justify="right", no_wrap=True)
     table.add_column("connect", justify="right", no_wrap=True)
 
+    names = names_for([r.address for r in report.endpoints if r.healthy], configured)
     for result in sorted(report.endpoints, key=lambda r: r.address):
         where = result.address.removeprefix("http://").removeprefix("https://")
         if result.auth_required:
@@ -797,7 +803,7 @@ def _print_endpoints(report: ScanReport, configured: dict[str, str]) -> None:
             continue
         if not result.healthy:
             continue
-        name = name_for(result.address, configured)
+        name = names[result.address]
         connect = f"{result.connect_ms:.0f}ms" if result.connect_ms is not None else ""
         for index, info in enumerate(result.models):
             speed = result.tokens_per_sec.get(info.id)

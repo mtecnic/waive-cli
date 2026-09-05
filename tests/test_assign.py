@@ -14,6 +14,7 @@ from ramp.provider.assign import (
     SUBAGENT_CONTEXT_FLOOR,
     candidates,
     name_for,
+    names_for,
     stale_refs,
     suggest,
 )
@@ -61,6 +62,45 @@ class TestNaming:
 
     def test_a_hostname_keeps_its_first_label(self) -> None:
         assert name_for("http://workstation.lan:8000") == "workstation"
+
+    def test_a_second_port_on_a_named_host_gets_the_port_appended(self) -> None:
+        """vLLM on :8000 and llama.cpp on :8080 are one machine, two endpoints.
+
+        The bare name made both of them `lan42`: role refs pointed at the llama.cpp
+        model while merge_list saw the name as already configured and never wrote the
+        second URL, so every session resolved the refs against the wrong port.
+        """
+        taken = {"lan42": "http://192.0.2.42:8000"}
+        assert name_for("http://192.0.2.42:8000", taken) == "lan42"
+        assert name_for("http://192.0.2.42:8080", taken) == "lan42-8080"
+
+    def test_a_batch_names_two_unconfigured_ports_distinctly(self) -> None:
+        """Configured collisions aside, two fresh ports on one host must differ too."""
+        both = ["http://10.0.0.7:8080", "http://10.0.0.7:8000"]
+        assert names_for(both) == {
+            "http://10.0.0.7:8000": "lan7",
+            "http://10.0.0.7:8080": "lan7-8080",
+        }
+
+    def test_batch_naming_does_not_depend_on_input_order(self) -> None:
+        """The scan table, the entries and the role refs each name the batch alone."""
+        both = ["http://10.0.0.7:8080", "http://10.0.0.7:8000"]
+        assert names_for(both) == names_for(list(reversed(both)))
+
+    def test_candidates_on_two_ports_of_one_host_get_distinct_refs(self) -> None:
+        """The live shape of the bug: a scan of one machine serving two engines."""
+        results = [
+            endpoint("http://192.0.2.42:8000", "old-vllm-model", 131072),
+            DiscoveryResult(
+                address="http://192.0.2.42:8080",
+                healthy=True,
+                models=[ModelInfo(id="qwen-flash", context_window=261888, owned_by="llamacpp")],
+                server="llama.cpp",
+                tokens_per_sec={},
+            ),
+        ]
+        found = candidates(results, {"lan42": "http://192.0.2.42:8000"})
+        assert {c.provider for c in found} == {"lan42", "lan42-8080"}
 
 
 class TestRefs:
