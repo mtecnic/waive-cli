@@ -102,13 +102,24 @@ class Endpoint:
         api_key: str | None = None,
         timeout: float = 120.0,
         connect_timeout: float = 5.0,
+        stall_timeout: float = 600.0,
         streaming: bool = True,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.name = name
         self.url = url.rstrip("/")
         self.api_key = api_key
+        #: Bounds the connect and the wait for a turn's first output. Prefill of a long
+        #: context is the slow part, and a server that hangs shows up here.
         self.timeout = timeout
+        self._connect_timeout = connect_timeout
+        #: Longest silence tolerated after output has started. Once tokens are flowing
+        #: a gap is almost never a hang: vLLM buffers an array- or object-typed tool
+        #: argument until it is complete and sends it as one chunk, so a large `patch`
+        #: call is silent for its whole generation -- minutes at long-context decode
+        #: speeds. The per-read timeout used to be `timeout`, which killed every one of
+        #: those turns after emitting output, where the chain cannot fail over.
+        self.stall_timeout = stall_timeout
         #: Whether to ask for a token stream. `provider.streaming` was declared in the
         #: config schema and passed to nothing, so a server that streams badly could not
         #: be told to stop. Off, the turn arrives in one response and is replayed through
@@ -131,6 +142,12 @@ class Endpoint:
 
     def __repr__(self) -> str:
         return f"Endpoint(name={self.name!r}, url={self.url!r})"
+
+    def _generation_timeout(self) -> httpx.Timeout:
+        """Per-request timeout for a chat turn: quick to connect, patient once reading."""
+        return httpx.Timeout(
+            self.timeout, connect=self._connect_timeout, read=self.stall_timeout
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -242,13 +259,30 @@ class Endpoint:
 
         try:
             async with self._client.stream(
-                "POST", f"{self.url}{CHAT_PATH}", json=payload
+                "POST",
+                f"{self.url}{CHAT_PATH}",
+                json=payload,
+                timeout=self._generation_timeout(),
             ) as response:
                 if response.status_code != 200:
                     body = (await response.aread()).decode("utf-8", "replace")
                     raise classify_status(response.status_code, body, self.name)
 
-                async for event in parse_sse(response.aiter_lines()):
+                events = parse_sse(response.aiter_lines())
+                # The server answers with headers at once and the first chunk after
+                # prefill, so this wait -- not the socket read timeout, which is the
+                # stall limit -- is what bounds a hung or overloaded server.
+                try:
+                    first = await asyncio.wait_for(events.__anext__(), self.timeout)
+                except TimeoutError as exc:
+                    raise LLMError(
+                        LLMErrorKind.TIMEOUT,
+                        f"no output within {self.timeout:.0f}s",
+                        self.name,
+                        source=exc,
+                    ) from exc
+                yield first
+                async for event in events:
                     yield event
 
         except LLMError:
@@ -292,8 +326,12 @@ class Endpoint:
         """
         try:
             if timeout is None:
+                # One silent read for the whole generation: the stall limit, not the
+                # first-output one, is the honest bound.
                 response = await self._client.post(
-                    f"{self.url}{CHAT_PATH}", json=request.to_payload(stream=False)
+                    f"{self.url}{CHAT_PATH}",
+                    json=request.to_payload(stream=False),
+                    timeout=self._generation_timeout(),
                 )
             else:
                 response = await self._client.post(

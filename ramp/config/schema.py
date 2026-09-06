@@ -24,7 +24,13 @@ class ProviderConfig(BaseModel):
     name: str
     url: str
     api_key: str | None = None
+    #: Bounds connecting and the wait for the first output of a turn (prefill).
     timeout: int = 120
+    #: Longest silence tolerated once output has started. vLLM holds an array or
+    #: object tool argument until it is complete and sends it as one chunk, so a
+    #: large `patch` call is silent for its whole generation; bounding that with
+    #: `timeout` killed every edit over ~2k tokens on a slow box.
+    stall_timeout: int = 600
     streaming: bool = True
     # Optional override; normally discovered from /v1/models -> max_model_len.
     context_window: int | None = None

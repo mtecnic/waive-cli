@@ -47,6 +47,14 @@ one line here; the full arguments live as comments at the named sites.
   the remembered pre-plan mode, seeds todos from the plan's checkboxes, writes
   PLAN.md, checkpoints, and injects the plan per-turn until done. Headless:
   `ramp run --plan [--execute]`. See `ramp/agent/plan.py`.
+- **A provider has two timeouts, not one** (2026-09-06; ARCH's `Endpoint` had a single
+  `timeout`). `timeout` bounds connecting and the wait for a turn's first output;
+  `stall_timeout` (default 600) bounds silence once output is flowing. vLLM holds an
+  array- or object-typed tool argument until it is complete and sends it as one chunk,
+  so a large `patch` is silent for its whole generation, and the single bound killed
+  every edit over ~2k tokens on a slow box -- after output had started, where the
+  chain cannot fail over. `provider/endpoint.py:_generation_timeout`,
+  `tests/test_endpoint_timeouts.py`.
 - **Unspecified packages that earned their place:** `archive/` (git conversation
   mirror), `browser/` (persistent Playwright session), plus ~47 module files the spec
   never named — the pattern table is the contract, not the file list.

@@ -39,7 +39,11 @@ DESCRIPTIONS: dict[str, str] = {
     "model.mechanical": "Model for summaries and suggestions. Empty uses the default.",
     "model.compaction_model": "Smaller model for summarising history. Empty uses the default.",
     # providers
-    "providers": "Endpoints to talk to. Each needs a name and url; api_key is optional.",
+    "providers": (
+        "Endpoints to talk to. Each needs a name and url; api_key is optional. "
+        "timeout bounds connecting and the first output; stall_timeout the longest "
+        "silence once output is flowing."
+    ),
     # discovery
     "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
     "discovery.scan_ports": "Ports `ramp scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
