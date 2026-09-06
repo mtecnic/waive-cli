@@ -72,6 +72,14 @@ class TestTheTaskPrompt:
         assert "Investigate and report back" in prompt
         assert "private copy" not in prompt
 
+    def test_a_reading_task_is_told_where_a_long_answer_goes(self) -> None:
+        """The subagent's reply lands whole in the parent's context, uncapped."""
+        reading = DelegationTask(goal="list every route").to_prompt()
+        writing = DelegationTask(goal="add a route", write=True).to_prompt()
+
+        assert "write it to your scratch directory" in reading
+        assert "scratch directory" not in writing
+
 
 class TestTheWritingPrompt:
     def test_it_does_not_claim_the_subagent_cannot_edit(self) -> None:

@@ -133,7 +133,9 @@ class ContextBuilder:
         parts = PromptParts(
             base=(
                 build_subagent_prompt(
-                    model_ref=self.model_ref, write=self.subagent_write
+                    model_ref=self.model_ref,
+                    write=self.subagent_write,
+                    scratch=self.scratch_dir is not None,
                 )
                 if self.subagent
                 else build_base_prompt(
@@ -142,6 +144,7 @@ class ContextBuilder:
                     non_interactive=self.non_interactive,
                     model_ref=self.model_ref,
                     plan_notes=self.plan_notes,
+                    scratch=self.scratch_dir is not None,
                 )
             )
         )

@@ -150,3 +150,13 @@ class TestRollingUpdate:
         grown = [*base, *(Message(id=100 + i, role=Role.USER, content="x") for i in range(14))]
         await engine._summarise_prefix(grown)
         assert engine._prefix_summary == cached, "garbage must not replace a good cache"
+
+
+class TestTheSummaryKeepsScratchPointers:
+    def test_scratch_paths_are_asked_for_verbatim(self) -> None:
+        """After compaction the only route back to a parked note is its exact path."""
+        from ramp.agent.compaction import SUMMARY_PROMPT, UPDATE_PROMPT
+
+        assert "scratch-directory paths, verbatim" in SUMMARY_PROMPT
+        assert "scratch paths verbatim" in UPDATE_PROMPT
+

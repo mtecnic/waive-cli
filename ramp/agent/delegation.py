@@ -49,7 +49,9 @@ class DelegationTask:
             parts.append(
                 "\nInvestigate and report back. You are answering a question for another "
                 "agent, not talking to a person: give the findings, the file paths, and "
-                "the specifics. No preamble, no offer to help further."
+                "the specifics. No preamble, no offer to help further. If the answer "
+                "is more than a screen, write it to your scratch directory and reply "
+                "with the path and a short summary."
             )
         return "\n".join(parts)
 

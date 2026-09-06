@@ -58,7 +58,10 @@ one line here; the full arguments live as comments at the named sites.
 - **A session scratch directory** (2026-09-06; not in ARCH). The one place to write
   outside the workspace, under the cache dir, shared with subagents, named in the
   frozen prompt, pruned whole by age. Working notes and probe scripts had been going
-  into the user's tree. `Runtime.scratch_dir_for`, `tests/test_scratch.py`.
+  into the user's tree. The prompt states why (survives compaction; large results and
+  subagent answers travel by path), gated on the directory existing; the summariser is
+  told to keep scratch paths verbatim; scratch writes are not "changed files".
+  `Runtime.scratch_dir_for`, `tests/test_scratch.py`, `tests/test_context.py`.
 - **Tool calls run in waves, not all at once** (2026-09-06; ARCH #12 said parallel).
   Non-mutating calls overlap; a mutating call runs alone in the model's order. A shell
   write followed by a read of the same file raced. `AgentLoop._waves`.

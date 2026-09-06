@@ -86,9 +86,11 @@ reply that does not begin with it will be discarded.
 Preserve, in this order of priority:
 1. The user's goal and any explicit constraints or preferences they stated.
 2. Files examined or modified, with their paths, and what was changed in each.
-3. Decisions made and the reasoning behind them.
-4. Commands run and what their output showed -- especially failures.
-5. What remains unfinished.
+3. Any scratch-directory paths, verbatim: notes and results parked there are the only \
+copy, and a path you paraphrase cannot be opened.
+4. Decisions made and the reasoning behind them.
+5. Commands run and what their output showed -- especially failures.
+6. What remains unfinished.
 
 Omit conversational filler entirely. Write compact prose or a terse list. Do not \
 invent anything that is not in the transcript. Do not address the user.
@@ -97,8 +99,8 @@ invent anything that is not in the transcript. Do not address the user.
 UPDATE_PROMPT = """\
 Below is the summary of a coding session so far, followed by newer messages. Produce \
 ONE updated summary that covers both -- fold the new material into the old summary, \
-keeping the same priorities (goal, files touched, decisions, command results, what \
-remains). Drop nothing that is still relevant; drop everything that is superseded.
+keeping the same priorities (goal, files touched, scratch paths verbatim, decisions, \
+command results, what remains). Drop nothing that is still relevant; drop everything that is superseded.
 
 Your reply MUST begin with the marker `**Goal:**`. A reply that does not begin with \
 it will be discarded.

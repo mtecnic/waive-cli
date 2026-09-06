@@ -461,3 +461,48 @@ class TestSubagentPrompt:
         sub = await ContextBuilder(workdir=workspace, subagent=True).build("find auth")
         main = await ContextBuilder(workdir=workspace).build("find auth")
         assert len(sub) < len(main)
+
+
+class TestScratchGuidance:
+    """The scratch directory is only worth having if the model knows why it exists.
+    Every line here is gated on the directory actually existing: a prompt that promises
+    a place to write it did not name is the "has it and believes it does not" failure
+    in reverse."""
+
+    async def test_the_main_prompt_says_why(self, workspace: Path, tmp_path: Path) -> None:
+        prompt = await ContextBuilder(workdir=workspace, scratch_dir=tmp_path / "s").build("t")
+        assert "survives compaction" in prompt
+        assert "it is yours to write" in prompt
+        assert "reports the path" in prompt
+
+    async def test_without_a_directory_there_is_no_section(self, workspace: Path) -> None:
+        prompt = await ContextBuilder(workdir=workspace).build("t")
+        assert "# Your scratch directory" not in prompt
+        assert "survives compaction" not in prompt
+        assert "Scratch directory" not in prompt
+
+    async def test_a_reading_subagent_is_told_it_may_write_there(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        prompt = await ContextBuilder(
+            workdir=workspace, subagent=True, scratch_dir=tmp_path / "s"
+        ).build("find auth")
+        assert "the one place you may write" in prompt
+        assert "reply with the path and a short summary" in prompt
+        assert "cannot edit files in the workspace" in prompt
+
+    async def test_a_reading_subagent_without_one_is_not_promised_one(
+        self, workspace: Path
+    ) -> None:
+        prompt = await ContextBuilder(workdir=workspace, subagent=True).build("find auth")
+        assert "the one place you may write" not in prompt
+
+    async def test_a_writing_subagent_gets_the_absolute_path_exception(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        prompt = await ContextBuilder(
+            workdir=workspace, subagent=True, subagent_write=True, scratch_dir=tmp_path / "s"
+        ).build("do it")
+        assert "The one absolute path that is yours is the scratch directory" in prompt
+        assert "the one place you may write" not in prompt, "that rider is the reader's"
+

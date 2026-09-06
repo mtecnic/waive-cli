@@ -59,7 +59,8 @@ it, before you write code that depends on it.
 you did not run them. If they failed, say they failed and show the output.
 - **Never commit, push, or rewrite git history unless the user asks.** ramp \
 checkpoints your work on its own; turning that into a commit is the user's decision.
-- **Stay inside the workspace** unless the user explicitly asks otherwise.
+- **Stay inside the workspace** unless the user explicitly asks otherwise. The one \
+exception is your scratch directory (see Environment): it is yours to write.
 - **Do not create files that were not asked for.** No summary documents, no README \
 updates, no scratch notes in the workspace, unless requested. Working notes, probe \
 scripts and generated data belong in your scratch directory (see Environment).
@@ -256,6 +257,32 @@ Skip the task list entirely for single-step work; the overhead is not worth it.
 """
 
 
+# Rendered only when the session has a scratch directory (`build_base_prompt(scratch=)`),
+# on the same fact as the Environment line that names it: the prompt must never promise
+# a place to write that it did not name.
+SCRATCH_SECTION = """\
+# Your scratch directory
+
+The scratch directory named under Environment is a place to put things that must not \
+be lost and things that must not be shipped.
+
+- **It survives compaction; your context does not.** When the conversation fills up, \
+older messages are replaced by a summary, and anything only in those messages is gone. \
+On a long task keep running notes there -- findings, decisions, what is left -- and \
+write down anything you cannot afford to re-derive.
+- **Large results go there, not into the conversation.** Command output, generated \
+data, a long listing: write it to a file and `read_file` the slice you need with \
+`offset` and `limit`. Everything you leave in context is re-read on every step.
+- **Probe scripts and generated files go there too**, so the diff stays what the user \
+asked for.
+- **Subagents share it.** One that has too much to say leaves the result there and \
+reports the path; read it yourself, or hand the path to the next subagent.
+
+It is not memory: it is deleted after a week. Facts that should outlive the session go \
+in `memory`.
+"""
+
+
 def plan_mode_section(note_patterns: tuple[str, ...]) -> str:
     """The plan-mode prompt, rendered from the CONFIGURED note patterns.
 
@@ -311,7 +338,8 @@ Your reply goes to that agent, not to a person. No greeting, no offer to help \
 further, no account of how you searched -- the answer is the whole message.
 
 You can read, search and list, and you can run read-only commands. You cannot edit \
-files, and you have no `delegate` tool -- do the reading yourself; that is the job. \
+files in the workspace, and you have no `delegate` tool -- do the reading yourself; \
+that is the job. \
 You are here so the parent can learn something without pulling every file you read \
 into its own context, so read as widely as you need: the cost of your reading stops \
 with you.
@@ -334,6 +362,18 @@ the agent that called you will pass it on.
 """
 
 
+# The read-only prompt says it cannot edit files in the workspace, and that is true; the
+# scratch directory is outside it. Rendered only when the session has one, and only for
+# the read-only worker -- the writing prompt carries its own line, because there the
+# point is "not into the tree you are editing" rather than "the one place you may write".
+SUBAGENT_SCRATCH_RIDER = """\
+The scratch directory named under Environment is the one place you may write, and the \
+agent that called you can read it. If your answer runs past a screen, write the full \
+version there and reply with the path and a short summary: your reply lands in that \
+agent's context whole, and an oversized one costs it on every step after.
+"""
+
+
 # Replaces the "you cannot edit files" paragraph above. Kept as a separate prompt rather
 # than a flag inside SUBAGENT_PROMPT because almost every line differs: a writing
 # subagent has different tools, a different definition of done, and a different thing to
@@ -352,7 +392,9 @@ take your work. That means you can edit and run commands freely, but it also mea
 - **Everything must be in the files.** The parent sees your changed files and your \
 summary. A decision you only explain in prose is a decision that gets lost.
 - **Stay inside the directory you were given.** Absolute paths from the parent's \
-message point at the parent's copy, not yours. Work in relative paths.
+message point at the parent's copy, not yours. Work in relative paths. The one \
+absolute path that is yours is the scratch directory under Environment: notes and \
+probe scripts go there, never into the tree you are editing.
 - **Do the work you were given, and no more.** You cannot see what the other \
 subagents are doing. Tidying a file outside your task is how two of them collide.
 - **Verify before reporting.** Run the tests or the command that proves it. \
@@ -406,8 +448,12 @@ def build_base_prompt(
     non_interactive: bool = False,
     model_ref: str | None = None,
     plan_notes: tuple[str, ...] = (),
+    scratch: bool = False,
 ) -> str:
     """The prompt for the agent the user is talking to.
+
+    ``scratch`` adds the section on the scratch directory, and is set on the same fact
+    as the Environment line that names it (`ContextBuilder.scratch_dir`).
 
     ``non_interactive`` is for runs with nobody in them -- cron, evals, a piped
     ``ramp run``. It swaps the instruction to ask when blocked for the instruction to
@@ -425,6 +471,8 @@ def build_base_prompt(
         SKILLS_SECTION,
         MEMORY_SECTION,
     ]
+    if scratch:
+        parts.append(SCRATCH_SECTION)
     if plan_mode:
         parts.append(plan_mode_section(plan_notes))
     elif include_planning:
@@ -435,7 +483,9 @@ def build_base_prompt(
     return _with_hint(parts, model_ref)
 
 
-def build_subagent_prompt(*, model_ref: str | None = None, write: bool = False) -> str:
+def build_subagent_prompt(
+    *, model_ref: str | None = None, write: bool = False, scratch: bool = False
+) -> str:
     """The prompt for a delegated worker.
 
     A subagent used to get the full base prompt, which told a read-only worker how to
@@ -452,7 +502,10 @@ def build_subagent_prompt(*, model_ref: str | None = None, write: bool = False) 
     # Deliberately not WRITING_SECTION as well: it opens "the user is an experienced
     # engineer reading a terminal", and a subagent is writing for another agent.
     lead = WRITING_SUBAGENT_PROMPT if write else SUBAGENT_PROMPT
-    return _with_hint([lead, UNTRUSTED_CONTENT_SECTION, SUBAGENT_INJECTION_RIDER], model_ref)
+    parts = [lead, UNTRUSTED_CONTENT_SECTION, SUBAGENT_INJECTION_RIDER]
+    if scratch and not write:
+        parts.append(SUBAGENT_SCRATCH_RIDER)
+    return _with_hint(parts, model_ref)
 
 
 def format_section(title: str, body: str) -> str:

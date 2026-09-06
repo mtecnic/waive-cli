@@ -146,6 +146,40 @@ class TestFilesChanged:
 
         assert stats.files_changed == ["edited.py"]
 
+    def test_a_scratch_write_is_not_a_change(self, workspace: Path, tmp_path: Path) -> None:
+        """The scratch directory is outside the project; a note written there must not
+        reach the `changed:` line, the goal runner or the suggestion prompt."""
+        from ramp.agent.loop import AgentLoop, TurnStats
+        from ramp.provider.stream import ToolCall
+        from ramp.tool.base import ToolContext
+
+        scratch = tmp_path / "cache" / "scratch" / "s"
+        scratch.mkdir(parents=True)
+        loop = AgentLoop(
+            store=None,  # type: ignore[arg-type]
+            registry=None,  # type: ignore[arg-type]
+            providers=None,  # type: ignore[arg-type]
+            context_builder=None,  # type: ignore[arg-type]
+            tool_context=ToolContext(
+                session_id="s", workdir=workspace, permission=None,  # type: ignore[arg-type]
+                scratch_dir=scratch,
+            ),
+        )
+        stats = TurnStats()
+
+        loop._record_touched(
+            ToolCall(id="1", name="write_file"),
+            ToolResult(content="", paths=[str(scratch / "notes.md")]),
+            stats,
+        )
+        loop._record_touched(
+            ToolCall(id="2", name="write_file"),
+            ToolResult(content="", paths=[str(workspace / "real.py")]),
+            stats,
+        )
+
+        assert stats.files_changed == ["real.py"]
+
 
 class TestTokensAreShown:
     def test_token_text_is_compact(self) -> None:

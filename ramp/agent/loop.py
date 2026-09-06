@@ -799,10 +799,19 @@ class AgentLoop:
 
         read_file also reports paths, so filtering on the tool rather than on the
         presence of paths is what keeps this a list of changes rather than of reads.
+
+        A write into the scratch directory is not a change to the user's project and
+        is left out: this list is the headless `changed:` line, the goal runner's
+        progress signal and the suggestion prompt's input.
         """
         if result.is_error or call.name in READ_ONLY_TOOLS:
             return
+        scratch = self.tool_context.scratch_dir
+        if scratch is not None:
+            scratch = scratch.resolve()
         for path in result.paths:
+            if scratch is not None and (Path(path) == scratch or scratch in Path(path).parents):
+                continue
             name = _relative_to(path, self.tool_context.workdir)
             if name not in stats.files_changed:
                 stats.files_changed.append(name)
