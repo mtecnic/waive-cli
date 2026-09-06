@@ -15,7 +15,7 @@ ramp tui                                  # interactive
 
 The script installs uv if it is missing — asking first — syncs the environment from
 `uv.lock`, and links `.venv/bin/ramp` into `~/.local/bin`. `--dev` adds the test
-tooling, `--pip` skips uv entirely, `--uninstall` reverses all of it. Doing it by hand
+tooling and the chromium the browser tests drive, `--pip` skips uv entirely, `--uninstall` reverses all of it. Doing it by hand
 is `uv tool install --editable .`, which is a second environment and carries the
 staleness trap described under [Development](#development).
 
@@ -157,7 +157,7 @@ guarantee. Keep the remote private.
 ## Development
 
 ```bash
-./scripts/install.sh --dev                # the venv the tests run in, and `ramp` on PATH
+./scripts/install.sh --dev                # the venv the tests run in, chromium, and `ramp` on PATH
 
 uv run pytest tests/          # ~2,100 tests, hermetic, random order
 uv run pytest -m live         # against a real endpoint

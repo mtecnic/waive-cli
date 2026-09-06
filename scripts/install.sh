@@ -8,8 +8,8 @@
 # no reinstall step.
 #
 #   ./scripts/install.sh                 # runtime only
-#   ./scripts/install.sh --dev           # + pytest / ruff / mypy
-#   ./scripts/install.sh --dev --browser # + the ~150 MB chromium the browser tool needs
+#   ./scripts/install.sh --browser       # + the ~150 MB chromium the browser tool needs
+#   ./scripts/install.sh --dev           # + pytest / ruff / mypy, and chromium: the suite needs it
 #   ./scripts/install.sh --uninstall     # remove the link and the venv
 #
 # Exit codes: 0 installed, 1 a prerequisite could not be satisfied.
@@ -50,7 +50,8 @@ usage() {
 
 Options:
   --dev        install the dev extra (pytest, pytest-randomly, ruff, mypy). The env is
-               synced to match, so a later run without --dev removes them again
+               synced to match, so a later run without --dev removes them again.
+               Implies --browser: tests/test_browser.py drives a real chromium
   --browser    download chromium for the `browser` tool (~150 MB, once)
   --scan       run `ramp scan --auto` afterwards to find models and assign roles
   --pip        skip uv even if it is installed; use python -m venv + pip
@@ -67,7 +68,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --dev)       WANT_DEV=1 ;;
+        --dev)       WANT_DEV=1; WANT_BROWSER=1 ;;
         --browser)   WANT_BROWSER=1 ;;
         --scan)      WANT_SCAN=1 ;;
         --pip)       FORCE_PIP=1 ;;
