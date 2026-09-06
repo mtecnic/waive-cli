@@ -1,2 +1,2 @@
-endpoint: http://192.0.2.24:8000
+endpoint: a LAN vLLM 0.27.1 box (address withheld)
 model: /app/models/unsloth--Qwen3.8-27B-NVFP4

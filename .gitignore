@@ -8,3 +8,18 @@ __pycache__/
 dist/
 build/
 .env
+
+# Local state ramp writes into a workdir, and per-machine notes. None of it belongs
+# in a checkout: providers, LAN addresses, sessions, plans.
+.ramp/
+.ramp.yaml
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+PLAN.md
+DEVLOG.md
+CLAUDE.local.md
+.claude/settings.local.json
+# Verbatim system prompts of other products, kept for reference and never published.
+docs/system-prompts.md

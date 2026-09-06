@@ -726,7 +726,7 @@ class TestSoftwareGlNotice:
 
 
 class TestPressAndConsole:
-    """The two missing capabilities that made an agent edit meridian's shipping
+    """The two missing capabilities that made an agent edit a game's shipping
     source: it could not send key events, and the SwiftShader notice's own advice
     ("verify through the console") had no action to follow it."""
 

@@ -13,7 +13,7 @@ Depth is `reasoning_effort`, and it only works *inside* `chat_template_kwargs` -
 variable handed to the Jinja chat template, not a sampling parameter. An earlier
 measurement here concluded it was inert and said so in this docstring; that test put it
 at the top level of the request body and read the difference through temperature noise.
-At temperature 0 with a fixed seed, against 192.0.2.24:8000, every setting produces a
+At temperature 0 with a fixed seed, against the primary vLLM box, every setting produces a
 distinct output:
 
     baseline                            9,425 chars of reasoning

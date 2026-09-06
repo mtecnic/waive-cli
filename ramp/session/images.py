@@ -53,7 +53,7 @@ MAX_BYTES = 8 * 1024 * 1024
 
 # How many images one request may carry.
 #
-# Two is **measured, not chosen**. Against 192.0.2.24:8000 (Qwen3.8-27B-NVFP4,
+# Two is **measured, not chosen**. Against the primary vLLM box (Qwen3.8-27B-NVFP4,
 # vLLM 0.27.1), three 1280x720 images in one request answer:
 #
 #     HTTP 400: Failed to apply Qwen3VLProcessor on data={'text':

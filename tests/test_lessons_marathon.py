@@ -216,7 +216,7 @@ class TestTheTerminal:
         """The `&` refusal is gone, on the strength of two kinds of evidence: the hang
         it guarded against was fixed at the root (`_read_until_exit` returns the moment
         the shell exits), and a live session then paid two failed round trips to the
-        refusal for commands that would simply have worked. The original Meridian
+        refusal for commands that would simply have worked. The original
         repro now completes in the time its real work takes."""
         log = tmp_path / "v.log"
         result = await run_command(

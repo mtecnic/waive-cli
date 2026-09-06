@@ -19,7 +19,8 @@ The sections are separate constants rather than one string because two callers n
 different subsets: a subagent gets the untrusted-content rules but not the editing
 guidance, and a headless run gets no instruction to ask the user anything.
 
-Compared against the shipped prompts of four other agents in docs/system-prompts.md.
+Compared against the shipped prompts of four other agents (Grok Build, Hermes, OpenCode,
+Claude Code), surveyed 2026-08; the verbatim notes stay out of the repo.
 Where a rule here matches one of theirs, it is because all four independently found it
 necessary.
 """

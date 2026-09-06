@@ -26,7 +26,7 @@ from ramp.tui.phases import (
 )
 
 CORPUS = json.loads(
-    (Path(__file__).parent / "fixtures" / "reasoning_sentences.json").read_text()
+    (Path(__file__).parent / "fixtures" / "reasoning_corpus.json").read_text()
 )["sentences"]
 
 
@@ -36,12 +36,12 @@ class TestItNamesStatedIntent:
         [
             ("Wait — TS 7.0!", Phase.RECONSIDERING),
             ("Actually, rereading the system prompt, that is not what it says.", Phase.RECONSIDERING),
-            ("Hmm, but in the doldrums the direction is already noise-based.", Phase.RECONSIDERING),
+            ("Hmm, but in the fallback path the direction is already noise-based.", Phase.RECONSIDERING),
             ("Let me count the categories:", Phase.VERIFYING),
             ("Let me check whether /ramp already exists.", Phase.VERIFYING),
-            ("Let me re-read the spec lines 94-108 for the aground rule.", Phase.READING),
+            ("Let me re-read the spec lines 94-108 for the retry rule.", Phase.READING),
             ("Let me look at the directory listing to see what else is there.", Phase.READING),
-            ("I'll implement `steerAutopilot(state, input, dt)` in sailing.ts:", Phase.DRAFTING),
+            ("I'll implement `applyBackoff(state, input, dt)` in client.ts:", Phase.DRAFTING),
             ("Let's write the file.", Phase.DRAFTING),
             ("Let me think about the ordering before I touch anything.", Phase.DELIBERATING),
             ("the user explicitly asked me to track steps with the todo tool", Phase.RECALLING),
@@ -90,7 +90,8 @@ class TestItRefusesToGuess:
 
 
 class TestAgainstTheRealCorpus:
-    """400 sentences sampled at random from the archive -- not chosen to flatter."""
+    """Sentences sampled at random from the archive -- not chosen to flatter -- then
+    filtered of anything naming a machine, project or person."""
 
     def test_coverage_stays_in_a_readable_band(self) -> None:
         """A floor catches rules that have stopped matching; a ceiling catches one that

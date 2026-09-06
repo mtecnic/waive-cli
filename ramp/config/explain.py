@@ -81,7 +81,10 @@ DESCRIPTIONS: dict[str, str] = {
     "terminal.max_output_bytes": "Bytes captured from a command before truncation.",
     "terminal.persist_env": "Carry cd and exported variables between commands.",
     "web.enabled": "Allow web_search and web_fetch to reach the network.",
-    "web.url": "Base URL of the Sorted search instance.",
+    "web.url": (
+        "Base URL of the Sorted search instance. Any Sorted deployment works; for "
+        "another engine set web.enabled false and add a search MCP server."
+    ),
     "web.timeout": "Seconds to wait for a web search or fetch.",
     "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills).",
     "skills.index_budget": "Characters the skill index may take in the system prompt.",

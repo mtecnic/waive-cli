@@ -1,7 +1,9 @@
 """web_search / web_fetch -- the live web, through a Sorted instance.
 
-Sorted (waive.online) is a self-hosted search engine: a broad crawl, a fresh news
-tier, and a curated local layer. Two plain HTTPS GETs, no API key.
+Sorted is the search backend ramp ships pointed at: a broad crawl plus a fresh news
+tier, two plain HTTPS GETs, no API key. ``web.url`` accepts any Sorted instance; to use
+a different engine, set ``web.enabled: false`` and add a search MCP server with
+``ramp mcp add``.
 
 **Why this is a builtin rather than a skill**, given the project's rule that a new core
 tool is the last resort. The same backend is already reachable two other ways, and both

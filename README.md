@@ -129,7 +129,7 @@ model:
     mechanical: [lan2/Qwen3.8-27B-NVFP4]
 providers:
   - name: lan
-    url: http://192.0.2.24:8000
+    url: http://192.0.2.10:8000
 permission:
   mode: dev            # safe = ask before editing | dev = auto-edit, ask before shell | auto = no prompts
   rules:
@@ -140,6 +140,10 @@ archive:
   enabled: false       # mirror conversations to a git repo
   detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
+
+`web_search` and `web_fetch` go through Sorted, the search backend ramp ships
+configured for. `web.url` accepts any Sorted instance; to use another engine, set
+`web.enabled: false` and add a search MCP server with `ramp mcp add`.
 
 Plan mode (`ramp run --plan`, or ctrl+p in the TUI) withholds every mutating tool, so
 the agent can investigate a change it cannot make. When its plan is ready it calls

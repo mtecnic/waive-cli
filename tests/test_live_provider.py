@@ -21,7 +21,7 @@ from ramp.provider.endpoint import ChatRequest, Endpoint
 
 pytestmark = pytest.mark.live
 
-LIVE_URL = os.environ.get("RAMP_TEST_ENDPOINT", "http://192.0.2.24:8000")
+LIVE_URL = os.environ.get("RAMP_TEST_ENDPOINT", "http://127.0.0.1:8000")
 
 READ_TOOL = {
     "type": "function",

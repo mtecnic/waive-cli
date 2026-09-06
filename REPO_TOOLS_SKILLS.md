@@ -1,7 +1,7 @@
 # Tool & Skill Survey: hermes-agent · groqbuild (Grok Build) · opencode
 
 **Date:** 2026 — **Method:** full source walk of tool registries and skill dirs in the three
-repos at `/home/user/development/cliide2/`, plus the local `cliide2/` (ramp) project for the
+three upstream repos checked out locally, plus this project (then named `cliide2`) for the
 gap analysis. Every name below was verified against registration code, not docs.
 
 ## TL;DR

@@ -207,7 +207,7 @@ several calls can be in flight. MCP tools are wrapped so they're indistinguishab
 from builtins at the loop: same base class, same permission gating, same error
 types.
 
-**Web tools** go through a Sorted instance (self-hosted search: broad crawl tier +
+**Web tools** go through a Sorted instance (the search backend: broad crawl tier +
 fresh news tier + curated local layer) — two plain HTTPS GETs, no API key.
 
 ---
@@ -606,7 +606,7 @@ and debugging the loop itself all run through it.
   coroutines are promoted from warnings to test failures.
 - **SSE fixture corpus**: adversarial stream fixtures (truncated, malformed,
   parallel, disconnected) with a generator script for new cases.
-- **Lesson tests**: `test_meridian_lessons.py`, `test_m3_lessons.py` — failures
+- **Lesson tests**: `test_lessons_marathon.py`, `test_lessons_milestone.py` — failures
   from prior iterations, pinned as regression tests.
 - Strict mypy (`disallow_untyped_defs`), ruff with async-aware rules and
   every ignore justified in a comment.

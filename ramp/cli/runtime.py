@@ -1027,7 +1027,7 @@ class Runtime:
 
 
 # Goals arrive prefixed with the workspace, because the model orients the subagent
-# first: "In /home/user/development/meridian: read src/render/ocean.ts and report…".
+# first: "In /home/user/projects/harbor: read src/render/ocean.ts and report…".
 # Splitting on the colon without this yields a label that is only the path, identical
 # for every subagent in the fan-out -- which is the one thing a label must not be.
 _ORIENTATION = re.compile(r"^(?:in|inside|within)\s+\S*[/\\]\S*\s*[:,-]\s*", re.IGNORECASE)

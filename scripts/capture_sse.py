@@ -104,7 +104,7 @@ async def capture(base: str, model: str, name: str, payload: dict[str, Any]) -> 
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", default="http://192.0.2.24:8000")
+    parser.add_argument("--base", default="http://127.0.0.1:8000")
     parser.add_argument("--model", default=None)
     args = parser.parse_args()
 

@@ -87,9 +87,9 @@ class TestSearch:
         seen = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
 
         await WebSearchTool().run(
-            SearchInput(query="packers score", recency="fresh"), context()
+            SearchInput(query="election results", recency="fresh"), context()
         )
-        assert seen[0].url.params["q"] == "packers score"
+        assert seen[0].url.params["q"] == "election results"
         assert seen[0].url.params["recency"] == "fresh"
 
     async def test_count_is_capped_at_the_documented_maximum(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]

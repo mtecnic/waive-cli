@@ -11,7 +11,7 @@ Two pure functions, no I/O: the caller supplies the samples.
 **The classifier is not cadillac's.** Its `_cmd_kind` takes the first token of the
 command, which works when commands are bare. ramp's are not: 44% of every command in the
 archive starts with `cd`, because the model writes
-`cd /home/user/development/meridian && npm run typecheck 2>&1 | tail -5`. Bucketing on
+`cd /home/user/projects/harbor && npm run typecheck 2>&1 | tail -5`. Bucketing on
 the first token would put `cd X && npm run build` and `cd X && ls` in one bucket and
 learn a timeout that fits neither. Measured over all 618 recorded commands, this
 version puts the largest bucket at 18% (from 44%) and lands 93% of commands in a

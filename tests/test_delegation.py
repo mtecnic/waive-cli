@@ -879,7 +879,7 @@ class TestTheLabel:
             # with the same workspace path. Splitting on the colon without stripping it
             # gives every subagent an identical label.
             (
-                "In /home/user/development/meridian: read src/data/goods.ts and report"
+                "In /home/user/projects/harbor: read src/data/goods.ts and report"
                 " the exact exports",
                 "read src/data/goods.ts",
             ),
@@ -896,7 +896,7 @@ class TestTheLabel:
         from ramp.cli.runtime import _subagent_label
 
         goals = [
-            f"In /home/user/development/meridian: read {path} and report its API"
+            f"In /home/user/projects/harbor: read {path} and report its API"
             for path in ("src/data/goods.ts", "src/render/ocean.ts", "src/render/map.ts")
         ]
 

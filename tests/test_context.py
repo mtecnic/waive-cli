@@ -338,7 +338,8 @@ class TestWorkspaceSnapshot:
 
 
 class TestSharedRules:
-    """The five expectations every agent in docs/system-prompts.md states explicitly.
+    """The five expectations every surveyed agent prompt states explicitly (Grok Build,
+    Hermes, OpenCode, Claude Code; surveyed 2026-08, notes kept out of the repo).
     Three were missing here; all four of those prompts carry them because all four
     found them necessary independently."""
 

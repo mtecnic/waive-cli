@@ -5,8 +5,8 @@ null byte, said "appears to be a binary file", and there was nowhere to go from 
 These extractors turn the four common office formats into plain text so the file can at
 least be read.
 
-Adapted from the ``CONTEXT_EXTRACTORS`` half of waive.online's ``agent/doc_convert.py``
-(the other half renders HTML for a browser canvas, which has no meaning in a terminal).
+Adapted from Sorted's document converter, minus the half that renders HTML for a
+browser canvas, which has no meaning in a terminal.
 
 Two deliberate limits:
 

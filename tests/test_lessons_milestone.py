@@ -1,6 +1,6 @@
 """What one long, successful run exposed.
 
-Session `d3acf488` built Meridian's M3 milestone from three human messages: 338 model
+Session `d3acf488` built a game's M3 milestone from three human messages: 338 model
 iterations, 48 minutes of work, 3,527 lines with a 3.4:1 test ratio, typecheck clean and
 192 tests green. Reading its log line by line turned up six defects, one of which caps
 how long any session can run at all.

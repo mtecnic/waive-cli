@@ -65,7 +65,7 @@ def render(
 
     if plan:
         # The approved plan rides every request while its task list is unfinished --
-        # the mechanism that replaces the DEVLOG *convention* the meridian build
+        # the mechanism that replaces the DEVLOG *convention* a long game build
         # survived on. Appended at send time and never stored, so compaction cannot
         # eat it and it costs its tokens exactly once per request, measured.
         blocks.append(
