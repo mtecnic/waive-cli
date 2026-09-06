@@ -257,14 +257,33 @@ class ProviderRegistry:
 
         override = configured.context_window if configured else None
         measured = window is not None
-        context_window = override or window or FALLBACK_CONTEXT_WINDOW
-        if not measured and override is None:
-            log.warning(
-                "no context window reported for %s/%s; assuming %d",
-                provider_name,
-                model_id,
-                FALLBACK_CONTEXT_WINDOW,
-            )
+
+        if override is not None:
+            # An explicit per-provider `context_window` is a deliberate decision -- the
+            # operator opted in (or out) for this endpoint. It wins over the cap so a
+            # dedicated single-client box can run its full advertised window.
+            context_window = override
+        else:
+            advertised = window if window is not None else FALLBACK_CONTEXT_WINDOW
+            cap = self.config.model.context_window_cap or 0
+            context_window = min(advertised, cap) if cap > 0 else advertised
+            if not measured:
+                log.warning(
+                    "no context window reported for %s/%s; assuming %d",
+                    provider_name,
+                    model_id,
+                    FALLBACK_CONTEXT_WINDOW,
+                )
+            elif window is not None and 0 < cap < window:
+                log.info(
+                    "capping %s/%s budget window %s -> %s (model.context_window_cap; "
+                    "set it to 0 or a per-provider context_window to use the full %s)",
+                    provider_name,
+                    model_id,
+                    f"{window:,}",
+                    f"{context_window:,}",
+                    f"{window:,}",
+                )
 
         return ResolvedModel(
             provider=provider_name,

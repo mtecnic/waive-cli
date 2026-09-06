@@ -94,6 +94,25 @@ class ModelConfig(BaseModel):
     # `default` sends nothing, which on this model is the same as `high` but keeps ramp
     # out of the way of a template that spells the levels differently.
     reasoning_effort: EffortLevel = "default"
+    # How much of the endpoint's advertised context window RAMP will *budget* against,
+    # before any per-provider `context_window` override. 0 disables the cap (trust the
+    # server's own `max_model_len` in full).
+    #
+    # Why it exists at all: `max_model_len` is the server's worst-case single-request
+    # length in isolation. A client shares the box with every other client and cannot
+    # see the current KV-cache headroom, so a request that fills the whole advertised
+    # window can take the engine down when it lands next to another in-flight request
+    # (a ~40k prompt + 16k `max_tokens` beside a ~20k decode faulted a single-GPU
+    # vLLM engine in the field). Capping the *effective* window makes compaction fire
+    # earlier and the derived `max_tokens` smaller, which bounds one request's memory
+    # footprint regardless of how generous the server's ceiling is.
+    #
+    # Default 65,536: matches `RESPONSE_CAP` and the subagent selection floor -- the
+    # codebase's standing "plenty for real work, small enough to share a box" number.
+    # Below it the cap is a no-op (a 16k or 32k endpoint is untouched). Set 0, or a
+    # larger number, or a per-provider `context_window`, to run a dedicated endpoint at
+    # its full advertised window.
+    context_window_cap: int = 65_536
     # Ceiling on one response, reasoning included, and the room the context budget sets
     # aside for it. The request used to carry no `max_tokens` at all, so the server
     # applied its own default -- the whole remaining window, 262,144 tokens on the

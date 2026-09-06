@@ -358,8 +358,42 @@ class TestProviderRegistry:
         resolved = await registry.resolve("lan/qwen")
 
         assert resolved.model_id == "/app/models/qwen", "short name resolves to the full id"
-        assert resolved.context_window == 262144
+        # The cap limits the budget window so compaction fires earlier and
+        # the derived max_tokens stays bounded. 65536 is the default.
+        assert resolved.context_window == 65_536
         assert resolved.context_window_measured
+        await registry.aclose()
+
+    async def test_window_at_or_below_cap_is_untouched(self, tmp_path: Path) -> None:
+        """A server that advertises less than the cap gets the full window."""
+        registry = ProviderRegistry(self._config(), tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.0.2.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/qwen", context_window=32768)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+        assert resolved.context_window == 32_768
+        await registry.aclose()
+
+    async def test_window_cap_disabled(self, tmp_path: Path) -> None:
+        """context_window_cap=0 means trust the server's advertised window in full."""
+        from ramp.config.schema import ModelConfig
+
+        config = Config(
+            providers=[ProviderConfig(name="lan", url="http://192.0.2.24:8000")],
+            model=ModelConfig(context_window_cap=0),
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.0.2.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/qwen", context_window=262144)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+        assert resolved.context_window == 262_144
         await registry.aclose()
 
     async def test_unmeasured_window_falls_back_conservatively(self, tmp_path: Path) -> None:
