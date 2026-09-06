@@ -51,7 +51,7 @@ class ReadFileTool(ToolBase[ReadFileInput]):
         return args.path
 
     async def run(self, args: ReadFileInput, context: ToolContext) -> ToolResult:
-        path = await resolve_readable(args.path, context, extra_roots=context.read_roots)
+        path = await resolve_readable(args.path, context)
 
         if context.ignore is not None:
             relative = _relative(path, context.workdir)

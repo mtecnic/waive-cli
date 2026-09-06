@@ -14,9 +14,14 @@ What this implementation insists on, each of which was broken in the previous at
 - **Tool-call errors reach the model.** A call whose arguments failed to parse becomes
   a tool-result message explaining the problem, so the model can reissue it. It is
   never executed with silently-emptied arguments.
-- **Parallel execution.** Independent calls in one assistant turn run concurrently and
-  results are re-ordered to match the call order, because providers require
-  tool-result messages to line up with their calls.
+- **Execution in waves.** Calls in one assistant turn run in the order the model
+  issued them, with one relaxation: a run of non-mutating calls (reads, searches,
+  delegation) overlaps. A mutating call -- an edit, a shell command -- waits for
+  everything before it and runs alone, so "write, then read it back" and "edit, then
+  run the tests" mean what they say. Before this, all four ran at once, and a shell
+  command that wrote a file lost the race to the read issued after it. Results are
+  re-ordered to match the call order, because providers require tool-result messages
+  to line up with their calls.
 """
 
 from __future__ import annotations
@@ -593,17 +598,20 @@ class AgentLoop:
             async with semaphore:
                 return await self._run_call(actor, session_id, call, cancel)
 
-        # gather preserves input order, which matters: providers require each
-        # tool-result message to correspond to its call.
+        # Waves preserve the model's order across mutations and gather preserves it
+        # within a wave, which matters: providers require each tool-result message to
+        # correspond to its call.
         #
         # `return_exceptions`, because three awaits in `registry.execute` sit outside its
         # own guard -- the permission check and both hook phases. Without it, one of
         # those raising aborted the round while the other three calls ran on to
         # completion unwatched: a `write_file` landing after the turn had given up, its
         # `durable_inbox` row stuck at `executing` forever, and no result recorded.
-        settled = await asyncio.gather(
-            *(run_one(call) for call in calls), return_exceptions=True
-        )
+        settled: list[tuple[ToolCall, ToolResult, float] | BaseException] = []
+        for wave in self._waves(calls):
+            settled.extend(
+                await asyncio.gather(*(run_one(call) for call in wave), return_exceptions=True)
+            )
         results: list[tuple[ToolCall, ToolResult, float]] = []
         for call, outcome in zip(calls, settled, strict=True):
             if isinstance(outcome, BaseException):
@@ -719,6 +727,32 @@ class AgentLoop:
             if isinstance(final, str) and final:
                 return final
         return None
+
+    def _waves(self, calls: list[ToolCall]) -> list[list[ToolCall]]:
+        """Split one turn's calls into runs that may overlap.
+
+        Consecutive non-mutating calls form one wave. A mutating call is a wave of its
+        own, so it starts after everything the model issued before it and finishes
+        before anything after it. A call whose tool is unknown counts as mutating: it
+        will fail fast either way, and guessing "harmless" is the wrong default. A
+        call whose arguments never parsed is reported, not executed, so it rides in
+        whichever wave it falls in.
+        """
+        waves: list[list[ToolCall]] = []
+        current: list[ToolCall] = []
+        for call in calls:
+            tool = self.registry.get(call.name) if call.ok else None
+            barrier = call.ok and (tool is None or tool.mutates)
+            if barrier:
+                if current:
+                    waves.append(current)
+                    current = []
+                waves.append([call])
+            else:
+                current.append(call)
+        if current:
+            waves.append(current)
+        return waves
 
     async def _run_call(
         self,

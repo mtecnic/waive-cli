@@ -22,6 +22,10 @@ def refuse_unless_plan_note(path: Path, shown: str, context: ToolContext) -> Non
     audience, and "denied" with no shape to it produces a retry, while the list produces
     a plan written to PLAN.md.
     """
+    scratch = context.scratch_dir
+    if scratch is not None and (path == scratch or scratch in path.parents):
+        # Plan mode protects the workspace; the scratch directory is outside it.
+        return
     patterns = note_patterns(context.config)
     if is_plan_note(path, context.workdir, patterns):
         return

@@ -718,3 +718,91 @@ class TestResourceFetchCounter:
         for _ in range(10):
             assert d.record_resource("todo", "anything") is None
             assert d.record_resource("read_file", None) is None
+
+
+class TestCallsOnOneFileInOneTurn:
+    """The model writes a file and reads it back in the same turn, or reads and then
+    overwrites. Either way the results must reflect the order it issued the calls in:
+    a read that lands before the write it follows tells the model its edit did not
+    happen, and the next turn re-applies it."""
+
+    async def test_a_write_then_read_sees_the_write(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, workspace = harness
+        (workspace / "note.txt").write_text("old\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(
+                ("c1", "write_file", {"path": "note.txt", "content": "new\n"}),
+                ("c2", "read_file", {"path": "note.txt"}),
+            ),
+            text_turn("done"),
+        )
+        await run_turn(store, build(provider), "rewrite and check")
+
+        tool_messages = [m for m in provider.requests[1]["messages"] if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
+        assert "new" in tool_messages[1]["content"]
+        assert "old" not in tool_messages[1]["content"]
+
+    async def test_a_read_then_write_sees_the_old_content(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, workspace = harness
+        (workspace / "note.txt").write_text("old\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(
+                ("c1", "read_file", {"path": "note.txt"}),
+                ("c2", "write_file", {"path": "note.txt", "content": "new\n"}),
+            ),
+            text_turn("done"),
+        )
+        await run_turn(store, build(provider), "check then rewrite")
+
+        tool_messages = [m for m in provider.requests[1]["messages"] if m["role"] == "tool"]
+        assert "old" in tool_messages[0]["content"]
+        assert "new" not in tool_messages[0]["content"]
+        assert (workspace / "note.txt").read_text() == "new\n"
+
+    async def test_reads_still_run_together_between_writes(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Ordering must not cost the concurrency reads had: two reads issued together
+        overlap, and a write placed after them waits for both."""
+        store, build, workspace = harness
+        (workspace / "a.txt").write_text("AAA\n", encoding="utf-8")
+        (workspace / "b.txt").write_text("BBB\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(
+                ("c1", "read_file", {"path": "a.txt"}),
+                ("c2", "read_file", {"path": "b.txt"}),
+                ("c3", "write_file", {"path": "a.txt", "content": "CCC\n"}),
+                ("c4", "read_file", {"path": "a.txt"}),
+            ),
+            text_turn("done"),
+        )
+        await run_turn(store, build(provider), "read, read, write, read")
+
+        tool_messages = [m for m in provider.requests[1]["messages"] if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2", "c3", "c4"]
+        assert "AAA" in tool_messages[0]["content"]
+        assert "BBB" in tool_messages[1]["content"]
+        assert "CCC" in tool_messages[3]["content"]
+
+    async def test_a_shell_write_then_read_sees_the_write(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The case that actually raced: `write_file` finishes before its first real
+        await, but a shell command hands its work to a subprocess and yields, and a
+        read issued after it used to run while the process was still writing."""
+        store, build, workspace = harness
+        (workspace / "note.txt").write_text("old\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(
+                ("c1", "terminal", {"command": "sleep 0.2; printf 'new\\n' > note.txt"}),
+                ("c2", "read_file", {"path": "note.txt"}),
+            ),
+            text_turn("done"),
+        )
+        await run_turn(store, build(provider), "rewrite via the shell, then check")
+
+        tool_messages = [m for m in provider.requests[1]["messages"] if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
+        assert "new" in tool_messages[1]["content"]
+        assert "old" not in tool_messages[1]["content"]

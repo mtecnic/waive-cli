@@ -29,18 +29,23 @@ async def resolve_readable(
 ) -> Path:
     """Resolve a path a tool wants to *read*, consulting policy when it escapes.
 
-    Inside the workspace (or a spill root) this is exactly `resolve_in_workspace` --
+    ``context.read_roots`` -- the spill, screenshot and scratch directories -- are
+    always allowed, for every reading tool: a directory the model may write to must be
+    one it can list and search as well.
+
+    Inside the workspace (or a read root) this is exactly `resolve_in_workspace` --
     the escape is never raised, the policy never consulted, no behaviour change. On
     escape, `external_directory` decides: deny under safe/plan, a prompt under dev,
     allowed under auto. The refusal names the policy, because "outside the workspace"
     alone sends the model retrying paths instead of asking the user.
     """
+    roots = (*context.read_roots, *extra_roots)
     try:
         return resolve_in_workspace(
             path,
             context.workdir,
             allow_outside=context.allow_outside_workspace,
-            extra_roots=extra_roots,
+            extra_roots=roots,
         )
     except PathEscapeError as exc:
         decision = await context.permission.check(
@@ -48,7 +53,7 @@ async def resolve_readable(
         )
         if decision.allowed:
             return resolve_in_workspace(
-                path, context.workdir, allow_outside=True, extra_roots=extra_roots
+                path, context.workdir, allow_outside=True, extra_roots=roots
             )
         raise ToolError(
             ToolErrorKind.PERMISSION_DENIED,

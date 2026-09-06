@@ -11,6 +11,7 @@ bound on a long-running install.
 
 from __future__ import annotations
 
+import shutil
 import time
 import uuid
 from dataclasses import dataclass
@@ -89,6 +90,32 @@ class OutputStore:
     def prune(self, max_age: float = MAX_AGE_SECONDS) -> int:
         """Delete stored output older than ``max_age``. Returns how many went."""
         return prune_directory(self.directory, "*.txt", max_age)
+
+
+def prune_scratch(root: Path, max_age: float = MAX_AGE_SECONDS) -> int:
+    """Delete session scratch directories nothing has touched for ``max_age``.
+
+    A whole directory per session, judged by its newest file: a session that wrote a
+    note yesterday keeps everything it wrote last month. Returns how many went.
+    """
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - max_age
+    removed = 0
+    for session_dir in root.iterdir():
+        if not session_dir.is_dir():
+            continue
+        try:
+            newest = max(
+                (p.stat().st_mtime for p in session_dir.rglob("*")),
+                default=session_dir.stat().st_mtime,
+            )
+            if newest < cutoff:
+                shutil.rmtree(session_dir)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def prune_directory(

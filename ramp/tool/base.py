@@ -128,10 +128,22 @@ class ToolContext:
     max_result_chars: int = 32_000
     max_output_bytes: int = 1024 * 1024
     allow_outside_workspace: bool = False
-    # Directories ramp writes and then tells the model to read back: spilled tool output
-    # and screenshots. Widens `read_file` only -- writing, patching and listing stay
-    # inside the workspace.
+    # Directories ramp writes and then tells the model to read back: spilled tool output,
+    # screenshots, and the scratch directory. Widens every *reading* tool; writing and
+    # patching stay inside the workspace, plus the scratch directory below.
     read_roots: tuple[Path, ...] = ()
+    # The session's scratch directory: the one place to write that is outside the
+    # workspace. Notes, probe scripts and intermediate output go here instead of into
+    # the user's tree, so they can never reach a commit or a delegation diff -- the
+    # worktree diff cannot see a path outside the worktree. Shared with the session's
+    # subagents, pruned on the same age policy as spilled output, and the one write
+    # plan mode allows besides its note files.
+    scratch_dir: Path | None = None
+
+    @property
+    def write_roots(self) -> tuple[Path, ...]:
+        """Where a writing tool may land besides the workspace: the scratch directory."""
+        return (self.scratch_dir,) if self.scratch_dir is not None else ()
     # The running turn's cancel token, set by the loop each turn. Tools that block for a
     # long time watch it so ctrl-c does not have to wait them out. Always the actor's
     # token -- never an Event constructed at a call site.

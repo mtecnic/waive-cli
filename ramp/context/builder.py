@@ -78,6 +78,9 @@ class ContextBuilder:
     # before the first build -- it resolves the model on the line above, and the answer
     # is fixed for the session, so it belongs in the frozen prompt rather than in a note.
     served_model: str | None = None
+    # The session's scratch directory. Fixed for the session, so it belongs in the
+    # frozen prompt; None for contexts built without a runtime (tests, bare loops).
+    scratch_dir: Path | None = None
     served_endpoint: str | None = None
     # A delegated worker gets a different prompt entirely, not the main one with
     # sections switched off -- see prompt.build_subagent_prompt.
@@ -143,7 +146,7 @@ class ContextBuilder:
             )
         )
         parts.environment = _environment_block(
-            self.workdir, self.served_model, self.served_endpoint
+            self.workdir, self.served_model, self.served_endpoint, self.scratch_dir
         )
 
         snapshot = await workspace.snapshot(self.workdir)
@@ -181,7 +184,10 @@ class ContextBuilder:
 
 
 def _environment_block(
-    workdir: Path, model: str | None = None, endpoint: str | None = None
+    workdir: Path,
+    model: str | None = None,
+    endpoint: str | None = None,
+    scratch: Path | None = None,
 ) -> str:
     """Static facts about where the agent is running.
 
@@ -208,4 +214,11 @@ def _environment_block(
         lines.append(f"You are being served as: {model}")
     if endpoint:
         lines.append(f"Endpoint: {endpoint}")
+    if scratch:
+        lines.append(
+            f"Scratch directory: {scratch} -- yours for working notes, probe scripts and "
+            "intermediate output. Outside the workspace: never committed, never in a "
+            "diff, shared with this session's subagents, deleted after a week. Read "
+            "and write it with the normal file tools."
+        )
     return "\n".join(lines)

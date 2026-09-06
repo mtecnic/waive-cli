@@ -36,7 +36,10 @@ class WriteFileTool(ToolBase[WriteFileInput]):
     async def run(self, args: WriteFileInput, context: ToolContext) -> ToolResult:
         try:
             path = resolve_in_workspace(
-                args.path, context.workdir, allow_outside=context.allow_outside_workspace
+                args.path,
+                context.workdir,
+                allow_outside=context.allow_outside_workspace,
+                extra_roots=context.write_roots,
             )
         except PathEscapeError as exc:
             raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc

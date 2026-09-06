@@ -61,7 +61,8 @@ you did not run them. If they failed, say they failed and show the output.
 checkpoints your work on its own; turning that into a commit is the user's decision.
 - **Stay inside the workspace** unless the user explicitly asks otherwise.
 - **Do not create files that were not asked for.** No summary documents, no README \
-updates, no scratch notes, unless requested.
+updates, no scratch notes in the workspace, unless requested. Working notes, probe \
+scripts and generated data belong in your scratch directory (see Environment).
 
 # Using the tools
 

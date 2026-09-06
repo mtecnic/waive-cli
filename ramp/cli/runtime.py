@@ -43,7 +43,7 @@ from ramp.context.skills import SkillManager
 from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
-from ramp.file.output_store import OutputStore, prune_directory
+from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.permission.notes import note_patterns
@@ -180,6 +180,10 @@ class Runtime:
     non_interactive: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
+    # Scratch directory a running subagent inherits from its parent, by subagent session
+    # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
+    # so `_run_subagent` keeps the three-argument shape the tests double it with.
+    _subagent_scratch: dict[str, Path] = field(default_factory=dict, init=False)
     # One browser for the process, not one per session: chromium costs a second to start
     # and a hundred megabytes to hold. It launches on first use, so a run that never
     # touches the web never pays for it.
@@ -257,6 +261,7 @@ class Runtime:
         # Screenshots are named uniquely per capture now, so nothing overwrites anything
         # and the directory would grow without bound. Same age policy as spilled output.
         prune_directory(paths.cache_dir / "screenshots", "*.png")
+        prune_scratch(paths.cache_dir / "scratch")
 
         mcp = MCPManager(registry)
 
@@ -511,7 +516,9 @@ class Runtime:
             )
         return self._terminals[session_id]
 
-    def subagent_context_builder(self, *, write: bool = False) -> ContextBuilder:
+    def subagent_context_builder(
+        self, *, write: bool = False, scratch_dir: Path | None = None
+    ) -> ContextBuilder:
         """The prompt assembly for a delegated worker.
 
         A method rather than an inline literal so a test can assert that a subagent
@@ -525,10 +532,11 @@ class Runtime:
             skills=self.skills,
             subagent=True,
             subagent_write=write,
+            scratch_dir=scratch_dir,
             model_ref=self._role_model("subagent"),
         )
 
-    def subagent_runner(self) -> SubagentRunner:
+    def subagent_runner(self, scratch_dir: Path | None = None) -> SubagentRunner:
         """Builds the callable that runs one subagent turn.
 
         A subagent gets its own session and, crucially, no delegator of its own -- that
@@ -540,6 +548,9 @@ class Runtime:
         a ``finally``: on timeout and on cancellation the runner is inside a cancelled
         coroutine, and anything skipped there is a directory stranded on disk that makes
         every later delegation with the same name fail.
+
+        ``scratch_dir`` is the parent's: a subagent writes its notes and oversized
+        results beside the parent's own, where the parent can read them by name.
         """
 
         async def run(task: DelegationTask) -> SubagentOutcome:
@@ -553,6 +564,8 @@ class Runtime:
             if task.write:
                 tree = await worktree.create(self.workdir, f"sub-{session.id[:8]}")
 
+            if scratch_dir is not None:
+                self._subagent_scratch[session.id] = scratch_dir
             try:
                 outcome = await self._run_subagent(session, task, tree)
                 if tree is None:
@@ -577,6 +590,7 @@ class Runtime:
                     workdir=str(tree.path),
                 )
             finally:
+                self._subagent_scratch.pop(session.id, None)
                 if tree is not None:
                     await worktree.remove(tree)
 
@@ -593,12 +607,15 @@ class Runtime:
         context = self.tool_context(
             session_id, read_only=tree is None, delegate=False, workdir=workdir,
             plan_handler=None, ask_handler=None,
+            scratch_dir=self._subagent_scratch.get(session_id),
         )
         return AgentLoop(
             store=self.store,
             registry=self.registry,
             providers=self.providers,
-            context_builder=self.subagent_context_builder(write=tree is not None),
+            context_builder=self.subagent_context_builder(
+                write=tree is not None, scratch_dir=context.scratch_dir
+            ),
             tool_context=context,
             # Rotated across the measured-safe pool so concurrent subagents land on
             # different boxes; failover stays correct because `chain_for` keeps the
@@ -713,6 +730,19 @@ class Runtime:
         with contextlib.suppress(Exception):
             sink(origin, event)
 
+    def scratch_dir_for(self, session_id: str) -> Path:
+        """The session's scratch directory, created on first ask.
+
+        Under the cache dir, keyed by session: outside every workspace, so nothing
+        written there can reach a commit or a delegation diff, and pruned whole by
+        `prune_scratch` on the spill store's age policy. The same path reaches the
+        frozen prompt through `build_loop`, which is why it is a method and not an
+        inline expression at two sites.
+        """
+        path = self.paths.cache_dir / "scratch" / session_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def _read_roots(self) -> tuple[Path, ...]:
         """Directories ramp writes and then invites the model to read back.
 
@@ -735,8 +765,12 @@ class Runtime:
         workdir: Path | None = None,
         plan_handler: Any | str = "inherit",
         ask_handler: Any | str = "inherit",
+        scratch_dir: Path | None = None,
     ) -> ToolContext:
         """Assemble one tool context.
+
+        ``scratch_dir`` defaults to this session's own; a subagent is handed its
+        parent's so the two share one place for notes and oversized results.
 
         ``workdir`` is the whole of worktree isolation. Every file tool resolves through
         it and ``terminal`` spawns with ``cwd=context.workdir``, so pointing it at a
@@ -744,6 +778,7 @@ class Runtime:
         """
         handler = self._plan_handler if plan_handler == "inherit" else plan_handler
         asker = self._ask_handler if ask_handler == "inherit" else ask_handler
+        scratch = scratch_dir or self.scratch_dir_for(session_id)
         return ToolContext(
             plan_handler=handler,
             ask_handler=asker,
@@ -757,7 +792,8 @@ class Runtime:
             memory=self.memory,
             session_store=self.store,
             output_store=self.output_store,
-            read_roots=self._read_roots(),
+            read_roots=(*self._read_roots(), scratch),
+            scratch_dir=scratch,
             skills=self.skills,
             skills_dir=self.paths.skills_dir,
             web=self.config.web,
@@ -767,7 +803,7 @@ class Runtime:
             read_only=self.plan_mode if read_only is None else read_only,
             delegator=(
                 Delegator(
-                    self.subagent_runner(),
+                    self.subagent_runner(scratch),
                     max_concurrent=self.config.agent.max_subagents,
                     timeout=self.config.agent.delegate_timeout,
                 )
@@ -792,6 +828,7 @@ class Runtime:
                 plan_notes=note_patterns(self.config),
                 non_interactive=self.non_interactive,
                 model_ref=model_ref or self._role_model("main"),
+                scratch_dir=self.scratch_dir_for(session_id),
             ),
             tool_context=self.tool_context(session_id),
             compaction=self._build_compaction(),

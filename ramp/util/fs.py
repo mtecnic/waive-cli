@@ -33,11 +33,12 @@ def resolve_in_workspace(
     Symlinks are resolved before the containment check, so a symlink inside the
     workspace pointing outside it is caught rather than trusted.
 
-    ``extra_roots`` widens the check to directories ramp itself writes -- spilled tool
-    output and screenshots. It is passed only by the tools that *read*, never by the ones
-    that write: ramp telling the model "the full output is at <path>, read it with
-    read_file" and then refusing that exact read is a dead end the model cannot reason
-    its way out of, but nothing needs to write there.
+    ``extra_roots`` widens the check to directories ramp itself owns. Readers pass the
+    spill and screenshot directories: ramp telling the model "the full output is at
+    <path>, read it with read_file" and then refusing that exact read is a dead end the
+    model cannot reason its way out of. Writers pass only the session's scratch
+    directory (``ToolContext.write_roots``); nothing else outside the workspace may be
+    written.
     """
     root = Path(workdir).expanduser().resolve()
     candidate = Path(path).expanduser()
