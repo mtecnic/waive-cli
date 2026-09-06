@@ -201,3 +201,9 @@ it, and `CLAUDE.md` for the invariants worth not breaking.
 ---
 
 MIT licensed — see [LICENSE](LICENSE).
+
+## Author and licence
+
+ramp is written by Nic Wienandt ([mtecnic](https://github.com/mtecnic)) and released
+under the MIT licence; see `LICENSE`. If ramp is part of published work, cite it with
+the metadata in `CITATION.cff` (GitHub shows it under "Cite this repository").

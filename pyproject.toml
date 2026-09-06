@@ -7,9 +7,10 @@ name = "ramp"
 version = "0.1.0"
 description = "Local-first agent harness for coding and systems work"
 readme = "README.md"
+urls = { Repository = "https://github.com/mtecnic/ramp" }
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
-authors = [{ name = "mtecnic", email = "85180457+mtecnic@users.noreply.github.com" }]
+authors = [{ name = "Nic Wienandt", email = "85180457+mtecnic@users.noreply.github.com" }]
 
 # Pins are exact by policy (ARCH.md design principle 9, supply-chain hardening).
 # NOTE: textual is 8.x here, not the 0.87.1 ARCH.md names -- that spec predates several
