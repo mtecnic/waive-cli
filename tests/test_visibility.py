@@ -559,7 +559,7 @@ class TestSettingsThatClaimToDoSomethingDoIt:
         root = Path(__file__).resolve().parent.parent
         keys = {
             "compaction_reserve_tokens", "default_timeout", "max_timeout",
-            "accept_findings", "env_passthrough", "persist_env", "streaming",
+            "accept_findings", "env_passthrough", "persist_env", "redact_tool_results", "streaming",
         }
         unread = []
         for key in sorted(keys):

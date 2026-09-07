@@ -317,3 +317,28 @@ class TestUnrelatedEnvVars:
         _write_yaml(global_config_path(isolated_home), {"agnet": {"max_iterations": 1}})
         with pytest.raises(ConfigError):
             load_config(workdir=workspace, home=isolated_home)
+
+
+class TestTheConfigDumpNeverPrintsAKey:
+    def test_a_plain_key_is_shown_as_set(self) -> None:
+        from ramp.cli.main import _config_yaml
+        from ramp.config.schema import Config, ProviderConfig
+
+        config = Config(providers=[
+            ProviderConfig(name="lan", url="http://192.0.2.10:8000", api_key="sk-proj-abcdefghijklmnopqrstuvwxyz012345"),
+            ProviderConfig(name="env", url="http://192.0.2.11:8000", api_key="$ENV:LAN_KEY"),
+        ])
+        text = _config_yaml(config)
+        assert "sk-proj-abcdefghijklmnopqrstuvwxyz012345" not in text
+        assert "«set»" in text
+        assert "from $LAN_KEY" in text
+
+    def test_a_key_reference_reaches_the_endpoint_resolved(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        from ramp.config.schema import Config, ProviderConfig
+        from ramp.provider.registry import ProviderRegistry
+
+        monkeypatch.setenv("LAN_KEY", "resolved-value-here")
+        config = Config(providers=[ProviderConfig(name="env", url="http://192.0.2.11:8000", api_key="$ENV:LAN_KEY")])
+        registry = ProviderRegistry(config, tmp_path / "cache")
+        assert registry._endpoints["env"].api_key == "resolved-value-here"
+        assert config.providers[0].api_key == "$ENV:LAN_KEY", "the config keeps the reference"

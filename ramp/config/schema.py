@@ -23,6 +23,10 @@ PermissionMode = Literal["safe", "dev", "auto", "plan"]
 class ProviderConfig(BaseModel):
     name: str
     url: str
+    #: Plain text, or a reference the file can safely carry: `$ENV:NAME` reads the
+    #: environment at startup, `$KEYRING:service/user` reads the OS keyring (needs
+    #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `ramp config` prints
+    #: the reference, never a value. See ramp/config/secrets.py.
     api_key: str | None = None
     #: Bounds connecting and the wait for the first output of a turn (prefill).
     timeout: int = 120
@@ -374,6 +378,14 @@ class WebConfig(BaseModel):
     timeout: float = 15.0
 
 
+class SecurityConfig(BaseModel):
+    # Replace credential-shaped values in tool output with a «redacted:…» marker before
+    # they are stored or shown to the model. The store is what the model re-reads every
+    # iteration, so "redact before storing" and "redact what the model sees" are the
+    # same act. Ramp's own configured keys are masked regardless of this switch.
+    redact_tool_results: bool = True
+
+
 ArchiveDetail = Literal["simple", "advanced"]
 
 
@@ -453,6 +465,7 @@ class Config(BaseModel):
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
 
     profile: str = "default"
     workdir: Path | None = None

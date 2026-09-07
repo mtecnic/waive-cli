@@ -225,6 +225,18 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    `grant_project_trust` re-derives exactly the gated objects and a parity test keeps
    it equal to a trusted `create`. Modelled on Grok Build `plugins/trust.rs`.
    `tests/test_trust.py`.
+7. **Redaction where the model reads, and key references.** The loop redacts
+   `ToolResult.content` with a non-reusable `«redacted:<rule>»` sentinel before the
+   inbox row, the message row and the event -- the store is what the model re-reads
+   every iteration, so "before storing" and "what the model sees" are one act. User
+   prompts, model-authored arguments and the frozen prompt are never touched;
+   `security.redact_tool_results` (default on) covers the shape rules, and ramp's own
+   configured keys are masked regardless. `api_key` accepts `$ENV:NAME` and
+   `$KEYRING:service/user` (`ramp[keyring]` extra), resolved once in
+   `ProviderRegistry.add`; `ramp config` prints the reference or `«set»`, never a
+   value. Modelled on hermes-agent `agent/redact.py` and deepseek-harness
+   `credentials-local`. `tests/test_agent_loop.py::TestToolResultsAreRedacted`,
+   `tests/test_key_references.py`.
 
 **Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
 print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after

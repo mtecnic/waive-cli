@@ -806,3 +806,57 @@ class TestCallsOnOneFileInOneTurn:
         assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
         assert "new" in tool_messages[1]["content"]
         assert "old" not in tool_messages[1]["content"]
+
+
+class TestToolResultsAreRedacted:
+    """The store is what the model re-reads every iteration, so redacting before the
+    row is written is the same act as redacting what the model sees."""
+
+    KEY = "ghp_abcdefghijklmnopqrstuvwxyz1234"
+
+    async def test_a_key_shaped_result_is_a_sentinel_everywhere(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, workspace = harness
+        (workspace / "leak.txt").write_text(f"token here: {self.KEY}\n", encoding="utf-8")
+
+        provider = ScriptedProvider(
+            tool_turn(("c1", "read_file", {"path": "leak.txt"})), text_turn("done")
+        )
+        events = await run_turn(store, build(provider), "read it")
+
+        shown = next(e for e in events if isinstance(e, ev.ToolResultEvent))
+        assert self.KEY not in shown.result.content
+        assert "«redacted:github_token»" in shown.result.content
+        stored = [m for m in await store.get_messages("s1") if m.role is Role.TOOL]
+        assert self.KEY not in stored[0].content
+        sent = [m for m in provider.requests[1]["messages"] if m["role"] == "tool"]
+        assert self.KEY not in sent[0]["content"], "the model never sees the value"
+        async with store.db.execute("SELECT result FROM durable_inbox") as cursor:
+            rows = await cursor.fetchall()
+        assert all(self.KEY not in (row[0] or "") for row in rows)
+
+    async def test_redaction_off_leaves_shapes_alone_but_still_masks_known_keys(self, harness) -> None:  # type: ignore[no-untyped-def]
+        from ramp.util.secrets import add_known, clear_known
+
+        store, build, workspace = harness
+        (workspace / "leak.txt").write_text(
+            f"{self.KEY} and my-configured-provider-key\n", encoding="utf-8"
+        )
+        add_known(["my-configured-provider-key"])
+        try:
+            provider = ScriptedProvider(
+                tool_turn(("c1", "read_file", {"path": "leak.txt"})), text_turn("done")
+            )
+            events = await run_turn(store, build(provider, redact_results=False), "read it")
+        finally:
+            clear_known()
+
+        shown = next(e for e in events if isinstance(e, ev.ToolResultEvent))
+        assert self.KEY in shown.result.content
+        assert "my-configured-provider-key" not in shown.result.content
+
+    async def test_the_user_prompt_is_never_redacted(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, _ = harness
+        prompt = f"my token is {self.KEY}, remember it"
+        await run_turn(store, build(ScriptedProvider(text_turn("noted"))), prompt)
+        messages = await store.get_messages("s1")
+        assert messages[0].content == prompt

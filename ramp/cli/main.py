@@ -1076,7 +1076,6 @@ def config_command(
     ] = False,
 ) -> None:
     """Show the effective configuration."""
-    import yaml
 
     if show_path:
         console.print(str(global_config_path()))
@@ -1105,9 +1104,20 @@ def config_command(
         return
 
     console.print(f"[dim]profile: {config.profile}[/]")
-    console.print(
-        yaml.safe_dump(config.model_dump(mode="json", exclude_none=True), sort_keys=False)
-    )
+    console.print(_config_yaml(config))
+
+
+def _config_yaml(config: Config) -> str:
+    """The effective config as YAML, with every plain api_key shown as «set»."""
+    import yaml
+
+    from ramp.config.secrets import describe_key
+
+    dumped = config.model_dump(mode="json", exclude_none=True)
+    for provider in dumped.get("providers") or []:
+        if provider.get("api_key"):
+            provider["api_key"] = describe_key(provider["api_key"])
+    return yaml.safe_dump(dumped, sort_keys=False, allow_unicode=True)
 
 
 @app.command(name="profiles")

@@ -71,6 +71,7 @@ from ramp.session.store import TRIMMED_FLAG, SessionStore
 from ramp.tool.base import ToolContext, ToolResult
 from ramp.tool.registry import ToolRegistry
 from ramp.util.log import get_logger
+from ramp.util.secrets import RESULT_RULES, redact
 
 log = get_logger(__name__)
 
@@ -149,6 +150,9 @@ class AgentLoop:
     #: dies should land on a box other than the orchestrator's, and that is decided here
     #: -- `chain_for` reads the role back off the resolution.
     role: str = "main"
+    #: `security.redact_tool_results`. Ramp's own configured keys are masked even when
+    #: this is off; the switch covers the shape-based rules only.
+    redact_results: bool = True
     max_iterations: int = 50
     max_extensions: int = 2
     auto_extend: bool = True
@@ -786,6 +790,17 @@ class AgentLoop:
             raise
         except ToolError as exc:
             result = ToolResult.error(exc)
+
+        # Before anything persists or is shown: the store is what the model re-reads
+        # every iteration, so this is also what the model sees from now on. User
+        # prompts, model-authored arguments and the frozen system prompt are never
+        # touched -- only what a tool returned.
+        rules = RESULT_RULES if self.redact_results else {}
+        redacted = redact(result.content, rules=rules, sentinel=True)
+        if redacted is not result.content:
+            result.content = redacted
+        if result.display:
+            result.display = redact(result.display, rules=rules, sentinel=True)
 
         await self.store.complete_entry(
             entry_id, result=result.content[:2000], failed=result.is_error

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 RULES: dict[str, re.Pattern[str]] = {
     "openai_key": re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
@@ -45,6 +45,11 @@ RULES: dict[str, re.Pattern[str]] = {
         r"|(?P<bare>[A-Za-z0-9_.]*[/+=-][A-Za-z0-9/+_.=-]{19,}))"
     ),
 }
+
+#: For tool results: everything but the loosest rule. `assignment` fires on ordinary
+#: source (`token = self._session_id`) and a false positive there breaks the edit the
+#: model is about to make; on a log line it costs nothing.
+RESULT_RULES: dict[str, re.Pattern[str]] = {k: v for k, v in RULES.items() if k != "assignment"}
 
 #: Lower-cased literal anchors, one or more per rule. `might_contain` is the cheap gate
 #: in front of the regexes; keep this in step with RULES (a test enforces it).
@@ -105,23 +110,36 @@ def clear_known() -> None:
     _KNOWN.clear()
 
 
-def redact(text: str, *, rules: Mapping[str, re.Pattern[str]] = RULES) -> str:
+def redact(
+    text: str, *, rules: Mapping[str, re.Pattern[str]] = RULES, sentinel: bool = False
+) -> str:
     """``text`` with known values and credential-shaped matches masked.
 
-    Returns the same object when there is nothing to do, so a caller can test
-    identity to know whether anything changed.
+    ``sentinel`` replaces each value with ``«redacted:<rule>»`` instead of the
+    recognisable head-and-tail mask: for tool results the model reads, a half-key it
+    could copy back into a file is exactly what must not survive. Returns the same
+    object when there is nothing to do, so a caller can test identity to know whether
+    anything changed.
     """
     if not text:
         return text
     out = text
     for value in _KNOWN:
         if value in out:
-            out = out.replace(value, mask(value))
+            out = out.replace(value, "«redacted:known»" if sentinel else mask(value))
     if not might_contain(out):
         return out
-    for pattern in rules.values():
-        out = pattern.sub(_mask_match, out)
+    for name, pattern in rules.items():
+        out = pattern.sub(_masker(name) if sentinel else _mask_match, out)
     return out
+
+
+def _masker(rule: str) -> Callable[[re.Match[str]], str]:
+    def replace(match: re.Match[str]) -> str:
+        value = _value_of(match)
+        return match.group(0).replace(value, f"«redacted:{rule}»")
+
+    return replace
 
 
 def _value_of(match: re.Match[str]) -> str:

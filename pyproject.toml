@@ -57,6 +57,9 @@ dev = [
     "types-PyYAML",
     "types-aiofiles",
 ]
+keyring = [
+    "keyring==25.6.0",
+]
 
 [project.scripts]
 ramp = "ramp.cli.main:app"

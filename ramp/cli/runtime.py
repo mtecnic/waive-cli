@@ -37,6 +37,7 @@ from ramp.browser import BrowserSession
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
+from ramp.config.secrets import resolve_api_key
 from ramp.config.trust import TRUST_FILE, TrustReport, TrustStore, project_trust
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
@@ -248,8 +249,9 @@ class Runtime:
         providers = ProviderRegistry(
             config, paths.cache_dir, scan_cache_root=home / "cache"
         )
-        # Ramp's own keys are masked in the log whatever their shape.
-        add_known(p.api_key for p in config.providers)
+        # Ramp's own keys -- the resolved values, not the references -- are masked in
+        # the log and in tool results whatever their shape.
+        add_known(resolve_api_key(p.api_key)[0] for p in config.providers)
 
         permission = PermissionManager(config.permission, non_interactive=non_interactive)
 
@@ -691,6 +693,7 @@ class Runtime:
                 write=tree is not None, scratch_dir=context.scratch_dir
             ),
             tool_context=context,
+            redact_results=self.config.security.redact_tool_results,
             # Rotated across the measured-safe pool so concurrent subagents land on
             # different boxes; failover stays correct because `chain_for` keeps the
             # rotated ref primary with the rest of role_chain("subagent") behind it.
@@ -906,6 +909,7 @@ class Runtime:
                 scratch_dir=self.scratch_dir_for(session_id),
             ),
             tool_context=self.tool_context(session_id),
+            redact_results=self.config.security.redact_tool_results,
             compaction=self._build_compaction(),
             checkpointer=(
                 GitCheckpointer(self.workdir) if self.config.agent.checkpoint_enabled else None

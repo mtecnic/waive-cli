@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ramp.config.schema import Config, ProviderConfig
+from ramp.config.secrets import resolve_api_key
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryCache, DiscoveryResult
@@ -75,10 +76,11 @@ class ProviderRegistry:
     # --- endpoint management -------------------------------------------------------
 
     def add(self, provider: ProviderConfig) -> Endpoint:
+        api_key, _source = resolve_api_key(provider.api_key)
         endpoint = Endpoint(
             name=provider.name,
             url=provider.url,
-            api_key=provider.api_key,
+            api_key=api_key,
             timeout=float(provider.timeout),
             stall_timeout=float(provider.stall_timeout),
             streaming=provider.streaming,

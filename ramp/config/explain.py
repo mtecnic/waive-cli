@@ -44,6 +44,9 @@ DESCRIPTIONS: dict[str, str] = {
         "timeout bounds connecting and the first output; stall_timeout the longest "
         "silence once output is flowing."
         "From a project .ramp.yaml this needs `ramp trust`."
+        " api_key may be plain text, $ENV:NAME (read from the environment at startup) "
+        "or $KEYRING:service/user (needs `pip install ramp[keyring]`); ramp config never "
+        "prints a plain key."
     ),
     # discovery
     "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
@@ -100,6 +103,11 @@ DESCRIPTIONS: dict[str, str] = {
         "see beyond the base allowlist (PATH, HOME, locale, proxies, toolchain roots). "
         "Names that look like secrets never pass through a glob; list the exact name to "
         "allow one. Prefix with ! to remove a base name. `all` passes everything."
+    ),
+    "security.redact_tool_results": (
+        "Replace credential-shaped values in tool output with a «redacted:…» marker "
+        "before they are stored or shown to the model. Ramp's own configured keys are "
+        "always masked. Off means the archive scanner is the only guard."
     ),
     "web.enabled": "Allow web_search and web_fetch to reach the network.",
     "web.url": (
