@@ -65,6 +65,9 @@ class SessionReady:
     # hides the entry entirely rather than showing a zero nobody asked about.
     archive_pending: int = -1
     recovered: list[str] = field(default_factory=list)
+    # "trusted", or "untrusted -- skipped: …", or "" when the project declares
+    # nothing executable. Untrusted hooks and skills are otherwise silently absent.
+    project_trust: str = ""
 
 
 @dataclass(slots=True)

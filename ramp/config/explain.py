@@ -43,6 +43,7 @@ DESCRIPTIONS: dict[str, str] = {
         "Endpoints to talk to. Each needs a name and url; api_key is optional. "
         "timeout bounds connecting and the first output; stall_timeout the longest "
         "silence once output is flowing."
+        "From a project .ramp.yaml this needs `ramp trust`."
     ),
     # discovery
     "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
@@ -50,8 +51,8 @@ DESCRIPTIONS: dict[str, str] = {
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
     # permission
-    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied).",
-    "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path.",
+    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
+    "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `ramp trust`.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     "permission.accept_findings": (
         "Shell-risk findings that run without asking, even in auto mode: destructive, "
@@ -88,7 +89,7 @@ DESCRIPTIONS: dict[str, str] = {
     "tool.disabled": "Tool names to withhold entirely.",
     "tool.packs": "Toolsets to allow: core, file, shell, memory, mcp, readonly. Empty = all.",
     # hooks
-    "hooks": "Commands run around tool calls. pre_tool can block; post_tool annotates.",
+    "hooks": "Commands run around tool calls. pre_tool can block; post_tool annotates. From a project .ramp.yaml this needs `ramp trust`.",
     # terminal
     "terminal.default_timeout": "Seconds before a shell command is killed.",
     "terminal.max_timeout": "Ceiling the agent may request for one command.",
@@ -104,9 +105,10 @@ DESCRIPTIONS: dict[str, str] = {
     "web.url": (
         "Base URL of the Sorted search instance. Any Sorted deployment works; for "
         "another engine set web.enabled false and add a search MCP server."
+        "From a project .ramp.yaml this needs `ramp trust`."
     ),
     "web.timeout": "Seconds to wait for a web search or fetch.",
-    "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills).",
+    "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills). From a project .ramp.yaml this needs `ramp trust`.",
     "skills.index_budget": "Characters the skill index may take in the system prompt.",
 
     # tui
@@ -116,7 +118,7 @@ DESCRIPTIONS: dict[str, str] = {
     "tui.suggest_next": "After each turn, suggest the next prompt as ghost text.",
     "tui.density": "Spacing: compact, normal, airy, or auto (follows terminal height).",
     # top level
-    "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs.",
+    "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs. From a project .ramp.yaml this needs `ramp trust`.",
     "workdir": "Workspace root. Normally the directory ramp was started in.",
     "archive.enabled": "Mirror conversations into a git repo you own.",
     "archive.detail": "Simple keeps the conversation; advanced adds reasoning, tool calls and subagents.",

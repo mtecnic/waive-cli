@@ -42,7 +42,7 @@ from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.tui import modes, splash
 from ramp.tui.commands import COMMANDS, dispatch, parse
-from ramp.tui.dialogs import PERMISSION_CHOICES, Choice, ChoiceDialog, ModelPicker
+from ramp.tui.dialogs import PERMISSION_CHOICES, TRUST_CHOICES, Choice, ChoiceDialog, ModelPicker
 from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
@@ -433,6 +433,33 @@ class RampApp(App[None]):
         self.runtime.set_ask_handler(self._ask_user)
         self.runtime.set_event_sink(self._relay_subagent)
 
+        pending = self.runtime.project_trust
+        if pending is not None and not pending.trusted:
+            # Awaiting a dialog on the message pump wedges the app (see the lesson at
+            # _confirm), so the trust question and the session start it gates run in
+            # a worker. Untrusted projects are the only path that takes it; every
+            # other mount stays synchronous, which is what the mount tests expect.
+            self.run_worker(self._boot_after_trust(), exclusive=True, group="boot")
+            return
+        await self._boot()
+
+    async def _boot_after_trust(self) -> None:
+        report = self.runtime.project_trust
+        assert report is not None
+        listing = report.manifest.describe()
+        shown = listing[:8] + ([f"…and {len(listing) - 8} more (ramp trust --show)"] if len(listing) > 8 else [])
+        answer = await self._choose(
+            f"This project's .ramp.yaml wants to run things ({report.directory.name}). Trust it?",
+            TRUST_CHOICES,
+            detail="\n".join(shown),
+            escape_value="no",
+        )
+        if answer in ("trust", "once"):
+            await self.runtime.grant_project_trust(persist=answer == "trust")
+        await self._boot()
+
+    async def _boot(self) -> None:
+        """Start the session. Split from on_mount so the trust question can precede it."""
         session, actor, loop = await self.runtime.start_session(model_ref=self.model_ref)
         self.actor = actor
         self.loop = loop
@@ -1217,6 +1244,8 @@ class RampApp(App[None]):
             loaded.append(f"{mark('ops')} {ready.hooks} hooks")
         if ready.ignore_active:
             loaded.append(f"{mark('ops')} .rampignore")
+        if ready.project_trust:
+            loaded.append(f"{mark('ops')} project config {ready.project_trust}")
         if ready.archive_pending >= 0:
             waiting = ready.archive_pending
             loaded.append(

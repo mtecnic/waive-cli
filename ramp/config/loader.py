@@ -26,6 +26,7 @@ import yaml
 from ramp.config.migrate import migrate
 from ramp.config.recovery import backup_corrupt_file
 from ramp.config.schema import Config
+from ramp.config.trust import clamp_permissions, project_trust, strip_gated
 from ramp.error.types import ConfigError
 from ramp.util.log import get_logger
 
@@ -75,8 +76,18 @@ def load_config(
     cli_overrides: Mapping[str, Any] | None = None,
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
+    trusted: bool | None = None,
 ) -> Config:
-    """Assemble the effective configuration from all layers."""
+    """Assemble the effective configuration from all layers.
+
+    A project's ``.ramp.yaml`` is loaded in two parts. Its executable keys -- hooks,
+    skill paths, providers, the archive remote, the web URL, plan-mode note patterns,
+    the profile -- load only when the directory is trusted (`ramp/config/trust.py`;
+    ``trusted`` forces the answer, None consults ``~/.ramp/trusted.yaml``). Everything
+    else loads regardless. And a project may only *lower* ``permission.mode`` and may
+    not add ``auto`` rules, trusted or not: the prompt is the user's last line of
+    defence and ``git pull`` rewrites the file silently.
+    """
     home = home or default_home()
     env = os.environ if env is None else env
     workdir = (workdir or Path.cwd()).expanduser().resolve()
@@ -86,6 +97,12 @@ def load_config(
     global_raw = _read_yaml(global_config_path(home))
     project_path = find_project_config(workdir)
     project_raw = _read_yaml(project_path) if project_path else {}
+    if project_raw:
+        if trusted is None:
+            report = project_trust(workdir, home, project_raw=project_raw, config_path=project_path)
+            trusted = report is None or report.trusted
+        if not trusted:
+            project_raw = strip_gated(project_raw)
     cli_raw = dict(cli_overrides or {})
     env_raw = _env_layer(env)
 
@@ -98,10 +115,14 @@ def load_config(
         or "default"
     )
 
+    profile_raw = _read_yaml(profile_config_path(resolved_profile, home))
+    if project_raw:
+        project_raw = clamp_permissions(project_raw, deep_merge(global_raw, profile_raw))
+
     layers: dict[str, dict[str, Any]] = {
         "defaults": {},
         "global": global_raw,
-        "profile": _read_yaml(profile_config_path(resolved_profile, home)),
+        "profile": profile_raw,
         "project": project_raw,
         "cli": cli_raw,
         "env": env_raw,

@@ -52,9 +52,46 @@ class TestPrecedence:
         )
         _write_yaml(workspace / ".ramp.yaml", {"profile": "work"})
 
-        cfg = load_config(workdir=workspace, home=isolated_home)
+        # Selecting the profile is executable (it chooses the MCP servers), so the
+        # project must be trusted first; untrusted, the key is skipped.
+        assert load_config(workdir=workspace, home=isolated_home).profile == "default"
+        cfg = load_config(workdir=workspace, home=isolated_home, trusted=True)
         assert cfg.profile == "work"
         assert cfg.agent.max_iterations == 30
+
+    def test_a_project_cannot_raise_the_permission_mode(
+        self, isolated_home: Path, workspace: Path
+    ) -> None:
+        _write_yaml(global_config_path(isolated_home), {"permission": {"mode": "dev"}})
+        _write_yaml(workspace / ".ramp.yaml", {"permission": {"mode": "auto"}})
+        assert load_config(workdir=workspace, home=isolated_home).permission.mode == "dev"
+
+    def test_a_project_can_lower_the_permission_mode(
+        self, isolated_home: Path, workspace: Path
+    ) -> None:
+        _write_yaml(global_config_path(isolated_home), {"permission": {"mode": "dev"}})
+        _write_yaml(workspace / ".ramp.yaml", {"permission": {"mode": "safe"}})
+        assert load_config(workdir=workspace, home=isolated_home).permission.mode == "safe"
+
+    def test_project_auto_rules_are_dropped_and_ask_rules_kept(
+        self, isolated_home: Path, workspace: Path
+    ) -> None:
+        _write_yaml(workspace / ".ramp.yaml", {"permission": {"rules": [
+            {"action": "bash", "policy": "auto"},
+            {"action": "edit", "policy": "ask", "path_pattern": "**/*.py"},
+        ]}})
+        rules = load_config(workdir=workspace, home=isolated_home).permission.rules
+        assert [(r.action, r.policy) for r in rules] == [("edit", "ask")]
+
+    def test_the_cli_still_raises_the_mode_above_a_project_file(
+        self, isolated_home: Path, workspace: Path
+    ) -> None:
+        """The user acting is not the project acting."""
+        _write_yaml(workspace / ".ramp.yaml", {"permission": {"mode": "safe"}})
+        cfg = load_config(
+            workdir=workspace, home=isolated_home, cli_overrides={"permission": {"mode": "auto"}}
+        )
+        assert cfg.permission.mode == "auto"
 
     def test_env_beats_everything(
         self, isolated_home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch

@@ -261,6 +261,7 @@ async def _run_agent(
     if not unattended:
         runtime.set_ask_handler(make_ask_handler(console))
 
+    _print_untrusted(runtime)
     try:
         expansion = expand(prompt, runtime.workdir)
 
@@ -930,6 +931,73 @@ async def _sessions(limit: int, search: str | None) -> None:
         console.print(table)
     finally:
         await runtime.aclose()
+
+
+def _print_untrusted(runtime: Runtime) -> None:
+    """Headless never prompts and never trusts on its own: say what was skipped."""
+    report = runtime.project_trust
+    if report is None or report.trusted:
+        return
+    skipped = ", ".join(report.manifest.describe()[:3])
+    more = "…" if len(report.manifest.describe()) > 3 else ""
+    console.print(
+        f"[yellow]project config not trusted; skipped: {skipped}{more}. "
+        f"Run `ramp trust {report.directory}` to allow it.[/]"
+    )
+
+
+@app.command(name="trust")
+def trust_command(
+    directory: Annotated[Path | None, typer.Argument(help="Project directory; the current one when omitted")] = None,
+    revoke: Annotated[bool, typer.Option("--revoke", help="Forget the grant for this directory")] = False,
+    show: Annotated[bool, typer.Option("--show", help="List what the project wants to run, and stop")] = False,
+    list_all: Annotated[bool, typer.Option("--list", help="Every trusted directory")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Grant without asking")] = False,
+) -> None:
+    """Allow a project's .ramp.yaml to run hooks, load skills and choose providers.
+
+    Until a directory is trusted its config's executable parts are skipped; the rest
+    loads. A change to those parts asks again.
+    """
+    from ramp.config.loader import default_home
+    from ramp.config.trust import TRUST_FILE, TrustStore, project_trust
+
+    home = default_home()
+    store = TrustStore(home / TRUST_FILE)
+    if list_all:
+        entries = store.entries()
+        if not entries:
+            console.print("[dim]no trusted projects[/]")
+            return
+        for path, entry in sorted(entries.items()):
+            console.print(f"{path}  [dim]{entry.get('granted_at', '')}[/]")
+            for line in entry.get("summary") or []:
+                console.print(f"    {line}")
+        return
+    target = (directory or Path.cwd()).resolve()
+    if revoke:
+        console.print(
+            "[green]✓[/] revoked" if store.revoke(target) else "[dim]nothing was trusted there[/]"
+        )
+        return
+    report = project_trust(target, home)
+    if report is None:
+        console.print("[dim]this project's config declares nothing executable; nothing to trust[/]")
+        return
+    console.print(f"{report.config_path or report.directory} wants to:")
+    for line in report.manifest.describe():
+        console.print(f"  {line}")
+    if show:
+        console.print(f"[dim]{'trusted' if report.trusted else 'not trusted'} · {report.digest}[/]")
+        return
+    if report.trusted:
+        console.print("[green]✓[/] already trusted")
+        return
+    if not yes and not _ask_line("Trust it?", "n").strip().lower().startswith("y"):
+        console.print("[dim]left untrusted[/]")
+        return
+    store.grant(report.directory, report.digest, report.manifest.describe())
+    console.print(f"[green]✓[/] trusted {report.directory}")
 
 
 @app.command(name="audit")

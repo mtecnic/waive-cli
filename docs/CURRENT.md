@@ -211,6 +211,25 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    the denials nobody saw a dialog for. `ramp audit [session] [--denied] [--json]`.
    Modelled on Grok Build `permission/types.rs::PermissionEvent`.
    `tests/test_permission_audit.py`.
+6. **Project-config trust gate** (`ramp/config/trust.py`, `ramp trust`). A project's
+   `.ramp.yaml` could run hooks, index skills as instructions, replace the providers
+   (and so route prompts elsewhere), point the archive at a remote, set the web URL
+   and select the profile whose MCP servers start -- on clone, before the model did
+   anything; `.ramp/skills` did the same with no config file. Those keys now load only
+   once the directory is trusted (`~/.ramp/trusted.yaml`, keyed by canonical path and
+   a digest of the gated subtree, so a changed hook re-asks and an edited
+   `agent.max_iterations` does not); everything else loads regardless. Separately and
+   unconditionally, a project may only lower `permission.mode` and its `auto` rules
+   are dropped. The TUI asks once from a boot worker (trust / this run only / not
+   now); headless and cron never prompt and never grant, they say what was skipped.
+   `grant_project_trust` re-derives exactly the gated objects and a parity test keeps
+   it equal to a trusted `create`. Modelled on Grok Build `plugins/trust.rs`.
+   `tests/test_trust.py`.
+
+**Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
+print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after
+they return -- invariant 10 in a short-lived CLI command, where `Runtime.aclose`
+cancels the background MCP connect mid-handshake. Step 10 or a follow-up.
 
 ## Delegation-first (2026-09-01)
 

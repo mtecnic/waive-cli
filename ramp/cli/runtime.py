@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,7 @@ from ramp.browser import BrowserSession
 from ramp.config.loader import default_home, load_config
 from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
+from ramp.config.trust import TRUST_FILE, TrustReport, TrustStore, project_trust
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.skills import SkillManager
@@ -192,6 +193,10 @@ class Runtime:
     # The user-visible session each running subagent belongs to, so its permission
     # decisions are audited under the session the user can name.
     _subagent_parent: dict[str, str] = field(default_factory=dict, init=False)
+    # The project's trust state: None when its config declares nothing executable.
+    project_trust: TrustReport | None = field(default=None, init=False)
+    # ramp's state directory (`RAMP_HOME`), where trusted.yaml lives.
+    home: Path = field(default_factory=default_home, init=False)
     # One browser for the process, not one per session: chromium costs a second to start
     # and a hundred megabytes to hold. It launches on first use, so a run that never
     # touches the web never pays for it.
@@ -217,8 +222,15 @@ class Runtime:
         home = home or default_home()
         workdir = (workdir or Path.cwd()).resolve()
 
+        # Before the config: the project may select the profile, so its trust must
+        # be known before the profile layer is read.
+        report = project_trust(workdir, home)
         config = load_config(
-            workdir=workdir, profile=profile, cli_overrides=cli_overrides, home=home
+            workdir=workdir,
+            profile=profile,
+            cli_overrides=cli_overrides,
+            home=home,
+            trusted=None if report is None else report.trusted,
         )
         paths = ensure_profile(config.profile, home)
         configure_logging(home / "ramp.log")
@@ -245,13 +257,7 @@ class Runtime:
         # packaged set. `skills.paths` is where a corpus already on disk gets pointed at
         # -- ~/.claude/skills, ~/.openclaw/skills, or anything else.
         skills = SkillManager(
-            [
-                workdir / ".ramp" / "skills",
-                paths.skills_dir,
-                *(Path(p).expanduser() for p in config.skills.paths),
-                *DEFAULT_SKILL_PATHS,
-                PACKAGED_SKILLS,
-            ]
+            _skill_paths(config, workdir, paths, project=report is None or report.trusted)
         )
 
         log.info(
@@ -319,6 +325,8 @@ class Runtime:
             non_interactive=non_interactive,
         )
         runtime._mcp_task = mcp_task
+        runtime.project_trust = report
+        runtime.home = home
         # Every permission decision is recorded under the session that caused it.
         runtime.permission.set_sink(runtime._record_permission)
         return runtime
@@ -510,6 +518,34 @@ class Runtime:
         self.pre_plan_preset = landing or (current if current != "plan" else None) or "dev"
         self.permission.mode = "plan"
         self.set_plan_mode(True, loop)
+
+    async def grant_project_trust(self, *, persist: bool) -> None:
+        """Trust the project's config and load the parts that were held back.
+
+        Rebuilds exactly the gated objects rather than the runtime: hooks, skills,
+        providers. A test asserts parity with a trusted `create`, because a second
+        assembly path is the shape that drifts. A profile the project selects takes
+        effect on the next launch -- its MCP servers are not restarted here.
+        """
+        report = self.project_trust
+        if report is None or report.trusted:
+            return
+        if persist:
+            TrustStore(self.home / TRUST_FILE).grant(
+                report.directory, report.digest, report.manifest.describe()
+            )
+        self.config = load_config(
+            workdir=self.workdir, profile=self.config.profile, home=self.home, trusted=True
+        )
+        self.hooks = HookRunner(
+            load_hooks([h.model_dump() for h in self.config.hooks]),
+            self.workdir,
+            env_passthrough=self.config.terminal.env_passthrough,
+        )
+        self.skills = SkillManager(_skill_paths(self.config, self.workdir, self.paths, project=True))
+        for provider in self.config.providers:
+            self.providers.add(provider)
+        self.project_trust = replace(report, trusted=True)
 
     async def _record_permission(self, event: PermissionEvent) -> None:
         """The permission sink: resolve a subagent to its parent, mask anything
@@ -1099,7 +1135,21 @@ class Runtime:
             hooks=len(self.hooks.hooks),
             archive_pending=archive_pending,
             recovered=list(recovered or []),
+            project_trust=self.project_trust.summary() if self.project_trust else "",
         )
+
+
+def _skill_paths(config: Config, workdir: Path, paths: Any, *, project: bool) -> list[Path]:
+    """Where skills come from, first match wins: the project's own directory (only
+    when the project is trusted), the profile, `skills.paths`, the shared corpora,
+    the packaged set."""
+    return [
+        *([workdir / ".ramp" / "skills"] if project else []),
+        paths.skills_dir,
+        *(Path(p).expanduser() for p in config.skills.paths),
+        *DEFAULT_SKILL_PATHS,
+        PACKAGED_SKILLS,
+    ]
 
 
 # Goals arrive prefixed with the workspace, because the model orients the subagent

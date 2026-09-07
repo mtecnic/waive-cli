@@ -72,6 +72,55 @@ class TestMounting:
             assert "SessionCard" in transcript_types(app)
 
 
+class TestTrustGate:
+    async def test_an_untrusted_project_is_asked_before_the_session_starts(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        import yaml
+
+        from ramp.tui.dialogs import ChoiceDialog
+        from tests.scripted import until
+
+        (workspace / ".ramp.yaml").write_text(
+            yaml.safe_dump({"hooks": [{"event": "post_tool", "command": "echo hi"}]})
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            app = RampApp(runtime)
+            async with app.run_test() as pilot:
+                await until(lambda: isinstance(app.screen, ChoiceDialog))
+                assert app.actor is None, "nothing starts until the question is answered"
+                await pilot.press("t")
+                await until(lambda: app.actor is not None)
+                assert runtime.project_trust is not None and runtime.project_trust.trusted
+                assert [h.command for h in runtime.hooks.hooks] == ["echo hi"]
+        finally:
+            await runtime.aclose()
+
+    async def test_escape_loads_nothing_executable(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        import yaml
+
+        from ramp.tui.dialogs import ChoiceDialog
+        from tests.scripted import until
+
+        (workspace / ".ramp.yaml").write_text(
+            yaml.safe_dump({"hooks": [{"event": "post_tool", "command": "echo hi"}]})
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            app = RampApp(runtime)
+            async with app.run_test() as pilot:
+                await until(lambda: isinstance(app.screen, ChoiceDialog))
+                await pilot.press("escape")
+                await until(lambda: app.actor is not None)
+                assert runtime.hooks.hooks == []
+                assert not (isolated_home / "trusted.yaml").exists()
+        finally:
+            await runtime.aclose()
+
+
 class TestRendering:
     async def test_assistant_text_renders_as_markdown(self, runtime: Runtime) -> None:
         """A flat log showed literal ``` fences and re-wrapped code as prose."""

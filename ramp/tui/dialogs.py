@@ -173,6 +173,15 @@ class ChoiceDialog(ModalScreen[str]):
 #
 # Deny stays the escape value; callers pass it explicitly rather than relying on
 # "last choice wins", which this ordering would otherwise turn into consent.
+#: Asked once, before the session starts, when a project's .ramp.yaml declares hooks,
+#: skill directories, providers or another executable part this machine has not yet
+#: trusted. Escape is "not now": nothing executable loads.
+TRUST_CHOICES: tuple[Choice, ...] = (
+    Choice("t", "Trust this project", "trust", variant="primary"),
+    Choice("o", "This run only", "once"),
+    Choice("n", "Not now", "no", variant="error"),
+)
+
 PERMISSION_CHOICES: tuple[Choice, ...] = (
     Choice("y", "Allow once", "yes", variant="primary"),
     Choice("a", "Always this", "always"),
