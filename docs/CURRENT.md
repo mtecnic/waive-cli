@@ -71,7 +71,8 @@ one line here; the full arguments live as comments at the named sites.
 
 ## Partial and absent, honestly
 
-- **#8 MCP — stdio only.** No HTTP/SSE transport despite `mcp/protocol.py`'s claim.
+- **#8 MCP — stdio and streamable HTTP** (since 2026-09-07); the legacy SSE transport
+  is not implemented.
 - **#18 — no epoch tracking.** `session/budget.py` owns "does it fit" instead.
 - **#25 fuzzy patch — 7 of 9 strategies.** Line-ending normalisation is handled by
   `TextForm` upstream; comment-only matching was judged unworkable and deleted.
@@ -457,6 +458,27 @@ this session's explorer reports; each step below names what it was modelled on.
    before it is wrapped, so a key in a traceback is masked inside the JSON too. The
    OTLP sink has not met a collector here; the JSONL sink and the rollup ran live.
    Modelled on opencode's `Bus`/`Log` split and hermes-agent's usage tables.
+
+## Community skills (2026-09-07)
+
+Prompted by a Hermes-ecosystem list of nineteen "skills". Thirteen are skill files
+or a CLI a skill wraps, two are MCP servers, four are harness features; ramp already
+ships 31 skills in the same `SKILL.md` layout and loads `~/.claude/skills` by default,
+so the files were never the gap. What follows closes the harness gaps the list exposed.
+
+1. **The loader reads a corpus honestly** (`ramp/context/skills.py`). A directory
+   holding `SKILL.md` is a leaf: `references/old/SKILL.md` kept beside a skill is
+   support material, not a second skill named `old` (hermes-agent prunes the same
+   set). A flat `.md` with neither `name` nor `description` in its frontmatter is a
+   README, not a skill. A BOM before the frontmatter is tolerated. Descriptions are
+   summarised sentence-aware to 160 characters instead of cut at 70 -- community
+   skills write 200-500 character descriptions whose first sentence is the routing
+   signal, and the cut removed exactly that -- and the index degrades in three tiers
+   (full, short, names) rather than two. The shipped set keeps to 70 so it stays in
+   the full tier with room for the user's own. `skills.index_budget` now reaches both
+   `ContextBuilder` sites (known debt #7, closed); `NAME_PATTERN` and the description
+   limit live in one place and `skill_write` imports them. `CLAUDE.md` no longer
+   claims skills are selected from the first message.
 
 ## Delegation-first (2026-09-01)
 

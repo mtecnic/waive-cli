@@ -13,7 +13,7 @@ from pathlib import Path
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.prompt import format_section
-from ramp.context.skills import SkillManager, parse_skill
+from ramp.context.skills import MAX_DESCRIPTION, SHORT_DESCRIPTION, SkillManager, parse_skill
 from ramp.context.workspace import snapshot
 
 
@@ -164,12 +164,35 @@ class TestSkills:
         assert skill.triggers == ["pytest", "fixtures"]
         assert "Use pytest fixtures." in skill.content
 
-    def test_file_without_frontmatter_still_loads(self, tmp_path: Path) -> None:
-        (tmp_path / "plain.md").write_text("just content\n", encoding="utf-8")
+    def test_a_flat_file_without_a_declaration_is_not_a_skill(self, tmp_path: Path) -> None:
+        """A corpus's README.md, CHANGELOG.md, index.md: pointing `skills.paths` at
+        `~/.claude/skills` used to load every one of them as a skill."""
+        (tmp_path / "README.md").write_text("just content\n", encoding="utf-8")
+        assert parse_skill(tmp_path / "README.md") is None
+        (tmp_path / "plain.md").write_text("---\ndescription: d\n---\ncontent\n", encoding="utf-8")
         skill = parse_skill(tmp_path / "plain.md")
+        assert skill is not None and skill.name == "plain"
 
-        assert skill is not None
-        assert skill.name == "plain"
+    def test_a_bom_before_the_frontmatter_is_tolerated(self, tmp_path: Path) -> None:
+        (tmp_path / "bom.md").write_text(
+            "\ufeff---\nname: bom\ndescription: d\n---\nbody\n", encoding="utf-8"
+        )
+        skill = parse_skill(tmp_path / "bom.md")
+        assert skill is not None and skill.name == "bom" and skill.description == "d"
+
+    def test_a_skill_directory_is_a_leaf(self, tmp_path: Path) -> None:
+        """`references/old/SKILL.md` kept beside a skill is support material. The old
+        glob loaded it as a second skill named `old`."""
+        skill = tmp_path / "foo"
+        (skill / "references" / "old").mkdir(parents=True)
+        (skill / "scripts").mkdir()
+        (skill / "SKILL.md").write_text("---\nname: foo\ndescription: d\n---\nbody\n", encoding="utf-8")
+        (skill / "references" / "old" / "SKILL.md").write_text("---\nname: old\n---\nx\n", encoding="utf-8")
+        (skill / "scripts" / "notes.md").write_text("not a skill\n", encoding="utf-8")
+        (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+        (tmp_path / "node_modules" / "pkg" / "SKILL.md").write_text("---\nname: pkg\n---\nx\n", encoding="utf-8")
+
+        assert [s.name for s in SkillManager([tmp_path]).load()] == ["foo"]
 
     def test_nested_skill_md_is_found(self, tmp_path: Path) -> None:
         """`<name>/SKILL.md` is the layout every other corpus uses; a non-recursive
@@ -256,10 +279,30 @@ class TestSkillIndex:
         assert "diagnose a failure" in index
         assert "BODY OF debugging" not in index
 
-    def test_long_descriptions_are_clipped(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "verbose", "x" * 200)
+    def test_long_descriptions_keep_their_first_sentence(self, tmp_path: Path) -> None:
+        """Community skills write 200-500 character descriptions whose first sentence
+        is the routing signal; the old 70-character cut removed exactly that."""
+        first = "Use when a build fails with a linker error on macOS or Linux."
+        self._write(tmp_path, "verbose", first + " Also covers " + "x" * 300)
         line = SkillManager([tmp_path]).load()[0].index_line()
-        assert len(line) < 120
+        assert line == f"verbose — {first}"
+
+    def test_a_sentence_free_description_is_cut_at_a_word(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "verbose", "word " * 80)
+        line = SkillManager([tmp_path]).load()[0].index_line()
+        assert line.endswith("word…") and len(line) <= len("verbose — ") + MAX_DESCRIPTION
+
+    def test_the_index_degrades_to_short_descriptions_before_names(self, tmp_path: Path) -> None:
+        long = "First sentence that routes this skill well. " + "detail " * 30
+        for i in range(10):
+            self._write(tmp_path, f"skill-{i}", long)
+        manager = SkillManager([tmp_path])
+        full = manager.index(10_000)
+        assert "First sentence that routes this skill well." in full and "detail detail" not in full
+        short = manager.index(900)
+        assert "action='list'" not in short
+        assert all(len(line) <= len("skill-0 — ") + SHORT_DESCRIPTION for line in short.splitlines())
+        assert "action='list'" in manager.index(100)
 
     def test_over_budget_degrades_to_names_not_silence(self, tmp_path: Path) -> None:
         """Dropping the tail would hide skills the model then never asks for."""
@@ -506,3 +549,24 @@ class TestScratchGuidance:
         assert "The one absolute path that is yours is the scratch directory" in prompt
         assert "the one place you may write" not in prompt, "that rider is the reader's"
 
+
+
+class TestSkillIndexBudgetConfig:
+    async def test_the_config_budget_reaches_both_builders(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        """`skills.index_budget` was declared, documented and read by nobody: both
+        ContextBuilder sites left the hardcoded default in place (known debt #7)."""
+        from ramp.cli.runtime import Runtime
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "skills:\n  index_budget: 1234\n",
+            encoding="utf-8",
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            assert runtime.build_loop("s1").context_builder.skill_index_budget == 1234
+            assert runtime.subagent_context_builder().skill_index_budget == 1234
+        finally:
+            await runtime.aclose()

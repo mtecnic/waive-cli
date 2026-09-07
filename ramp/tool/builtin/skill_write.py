@@ -12,22 +12,21 @@ ramp and an upgrade would overwrite them.
 
 from __future__ import annotations
 
-import re
-
 from pydantic import BaseModel, Field
 
+from ramp.context.skills import MAX_DESCRIPTION, NAME_PATTERN
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
-NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-MAX_DESCRIPTION = 70
 MAX_BODY_CHARS = 40_000
 
 
 class SkillWriteInput(BaseModel):
     name: str = Field(description="Skill name: lowercase, digits, hyphens or underscores")
-    description: str = Field(description="One line, under 70 characters, saying when it applies")
+    description: str = Field(
+        description="Under 160 characters; the first sentence is what the index shows"
+    )
     body: str = Field(description="The markdown body, without frontmatter")
     action: str = Field(default="create", description="'create' a new skill or 'patch' an existing one")
 

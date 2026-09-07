@@ -14,11 +14,15 @@ and a body fetched through a tool lives in messages -- where per-turn content be
 
 Two layouts are read, because the format ramp writes and the format everyone else writes
 are different: a flat ``name.md``, and ``<name>/SKILL.md`` nested in category folders,
-which is what the Claude/hermes/openclaw corpora use.
+which is what the Claude/hermes/openclaw corpora use. Two rules keep a corpus honest:
+a directory holding ``SKILL.md`` is a leaf, so a ``references/old/SKILL.md`` kept
+beside a skill is support material and not a second skill; and a flat file with no
+``name`` or ``description`` in its frontmatter is a README, not a skill.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,9 +41,24 @@ FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 # large tree cannot turn prompt assembly into a filesystem crawl.
 MAX_DEPTH = 4
 
-# Index descriptions are clipped to this. The corpora already write descriptions to
-# roughly this length because their own listings truncate; ours is the same bargain.
-MAX_DESCRIPTION = 70
+# Index descriptions are clipped to this, sentence-aware (`summarise`). Community
+# skills write 200-500 character descriptions whose *first sentence* is the routing
+# signal; the old 70-character cut removed exactly that. The shipped set keeps to
+# SHORT_DESCRIPTION, which is what the index falls back to when the budget is tight.
+MAX_DESCRIPTION = 160
+SHORT_DESCRIPTION = 70
+#: The shortest a sentence cut may be before a word cut is used instead.
+MIN_SENTENCE = 40
+
+#: What a skill may be called: the profile writer, the installer and the distiller all
+#: hold to it, so a name is a safe path component everywhere.
+NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+#: Directories a skill keeps beside its SKILL.md. Never descended into: a skill
+#: directory is a leaf, and hermes-agent's loader prunes the same set.
+SUPPORT_DIRS = frozenset({"references", "templates", "assets", "scripts", "examples"})
+#: Never descended into anywhere.
+EXCLUDED_DIRS = frozenset({".git", ".hub", "node_modules", "__pycache__", ".venv"})
 
 
 @dataclass(slots=True)
@@ -51,12 +70,9 @@ class Skill:
     content: str = ""
     path: Path | None = None
 
-    def index_line(self) -> str:
+    def index_line(self, limit: int = MAX_DESCRIPTION) -> str:
         """One line for the prompt: what this is, not what it says."""
-        summary = self.description or self.when_to_use
-        summary = " ".join(summary.split())
-        if len(summary) > MAX_DESCRIPTION:
-            summary = summary[: MAX_DESCRIPTION - 1].rstrip() + "…"
+        summary = summarise(self.description or self.when_to_use, limit)
         return f"{self.name} — {summary}" if summary else self.name
 
     def render(self) -> str:
@@ -68,6 +84,26 @@ class Skill:
         """
         where = f' path="{self.path}"' if self.path else ""
         return f'<skill name="{self.name}"{where}>\n{self.content.strip()}\n</skill>'
+
+
+def summarise(text: str, limit: int) -> str:
+    """`text` collapsed to one line and cut to `limit`, at a sentence end when there
+    is one past MIN_SENTENCE, else at a word, with an ellipsis."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    window = collapsed[:limit]
+    best = -1
+    for match in re.finditer(r"[.!?](?=\s)", window):
+        if match.end() >= MIN_SENTENCE:
+            best = match.end()
+    if best > 0:
+        return window[:best].rstrip()
+    cut = window[: limit - 1]
+    space = cut.rfind(" ")
+    if space >= MIN_SENTENCE:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
 
 
 def _clean(value: Any) -> str:
@@ -92,6 +128,9 @@ def parse_skill(path: Path) -> Skill | None:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    # A BOM is the byte-0 defect that actually occurs; the frontmatter match is
+    # anchored, so it has to go first.
+    raw = raw.lstrip("\ufeff")
     if not raw.strip():
         return None
 
@@ -109,8 +148,12 @@ def parse_skill(path: Path) -> Skill | None:
         if isinstance(loaded, dict):
             metadata = {str(k).strip().lower(): v for k, v in loaded.items()}
 
-    # `<name>/SKILL.md` takes its identity from the directory; a flat file from its stem.
-    fallback = path.parent.name if path.name.upper() == "SKILL.MD" else path.stem
+    # `<name>/SKILL.md` takes its identity from the directory; a flat file from its stem
+    # -- but only if it declared itself a skill. A corpus's README.md is not one.
+    is_skill_md = path.name.upper() == "SKILL.MD"
+    if not is_skill_md and not (metadata.get("name") or metadata.get("description")):
+        return None
+    fallback = path.parent.name if is_skill_md else path.stem
     triggers = [t for t in _clean(metadata.get("triggers")).split(",") if t.strip()]
 
     return Skill(
@@ -123,12 +166,33 @@ def parse_skill(path: Path) -> Skill | None:
     )
 
 
-def _find_skill_files(directory: Path) -> list[Path]:
-    """Skill files under a directory, in both supported layouts."""
-    found: list[Path] = list(directory.glob("*.md"))
-    for depth in range(1, MAX_DEPTH + 1):
-        found.extend(directory.glob("/".join(["*"] * depth) + "/SKILL.md"))
-    return sorted(found)
+def iter_skill_files(directory: Path) -> list[Path]:
+    """Skill files under a directory, in both supported layouts.
+
+    Flat ``*.md`` at the root only. Below that, a directory holding ``SKILL.md`` is a
+    leaf: its ``references/``, ``scripts/`` and whatever else are support material,
+    and a ``SKILL.md`` kept under them -- an archived version, an example -- is not a
+    second skill. The old glob loaded one of those as a skill named ``old``.
+    """
+    found: list[Path] = sorted(p for p in directory.glob("*.md") if p.is_file())
+    root_depth = len(directory.parts)
+    for current, dirs, files in os.walk(directory):
+        here = Path(current)
+        depth = len(here.parts) - root_depth
+        if here != directory and "SKILL.md" in files:
+            found.append(here / "SKILL.md")
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in EXCLUDED_DIRS
+            and not d.startswith(".")
+            and (here == directory or d not in SUPPORT_DIRS)
+        )
+        if depth >= MAX_DEPTH:
+            dirs[:] = []
+    return found
 
 
 class SkillManager:
@@ -155,7 +219,7 @@ class SkillManager:
         for directory in self.directories:
             if not directory.is_dir():
                 continue
-            for path in _find_skill_files(directory):
+            for path in iter_skill_files(directory):
                 paths.append(path)
                 try:
                     stamps.append((str(path), path.stat().st_mtime_ns))
@@ -186,16 +250,18 @@ class SkillManager:
     def index(self, budget: int) -> str:
         """The catalogue that goes in the system prompt.
 
-        Over budget it degrades to bare names rather than silently dropping the tail:
-        a model that cannot see a skill exists will never ask for it.
+        Three tiers: full descriptions, then short ones, then bare names -- never a
+        silently dropped tail, because a model that cannot see a skill exists will
+        never ask for it.
         """
         skills = self.load()
         if not skills:
             return ""
 
-        lines = [s.index_line() for s in skills]
-        if sum(len(line) + 1 for line in lines) <= budget:
-            return "\n".join(lines)
+        for limit in (MAX_DESCRIPTION, SHORT_DESCRIPTION):
+            lines = [s.index_line(limit) for s in skills]
+            if sum(len(line) + 1 for line in lines) <= budget:
+                return "\n".join(lines)
 
         names = ", ".join(s.name for s in skills)
         return (

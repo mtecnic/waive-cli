@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS
-from ramp.context.skills import SkillManager, parse_skill
+from ramp.context.skills import SHORT_DESCRIPTION, SkillManager, parse_skill
 
 # Tools ramp does not have. A shipped skill telling the model to call one of these is a
 # porting mistake -- the corpora were written for agents with a different tool surface.
@@ -64,9 +64,10 @@ class TestTheShippedSet:
     def test_descriptions_fit_the_index(self, path: Path) -> None:
         skill = parse_skill(path)
         assert skill is not None
-        assert len(skill.description) <= 70, (
-            f"{skill.description!r} is {len(skill.description)} chars; "
-            "the index clips at 70 and the tail is where the meaning usually is"
+        assert len(skill.description) <= SHORT_DESCRIPTION, (
+            f"{skill.description!r} is {len(skill.description)} chars; the shipped set "
+            f"keeps to {SHORT_DESCRIPTION} so the index stays in its full tier with room "
+            "for the user's own"
         )
 
     @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.parent.name)

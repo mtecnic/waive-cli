@@ -68,6 +68,10 @@ behind each entry and the reference it was modelled on.
 - The version has one source, `ramp/__init__.py`.
 
 ### Fixed
+- Skills: a `SKILL.md` under a skill's `references/` no longer loads as a second
+  skill; a corpus README is no longer a skill; a BOM before frontmatter parses;
+  `skills.index_budget` is applied. Index descriptions are summarised to 160 chars
+  at a sentence boundary instead of cut at 70.
 - `ramp sessions` and `ramp audit` no longer print `RuntimeError: Event loop is closed`
   after returning: a cancelled MCP connect left its server running.
 
