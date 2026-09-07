@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to ramp are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/). `docs/CURRENT.md` records the design
+behind each entry and the reference it was modelled on.
+
+## [Unreleased]
+
+### Added
+- Shell risk classifier: `terminal` requests carry static findings (`destructive`,
+  `publishes`, `fetches_and_executes`, `protected_path`, `env_injection`,
+  `opaque_shell`); a finding asks even under a blanket `bash` grant, pinned access to a
+  protected path is refused in every mode, `permission.accept_findings` runs a kind
+  unattended, `/approve bash <finding>` grants one.
+- Protected paths: `.env` files, keys, credential stores are never read or written by
+  a tool; git internals, ramp's own config and shell rc files are never written;
+  `permission.protect` / `permission.unprotect`.
+- Child-process environment allowlist (`terminal.env_passthrough`): the agent's shell,
+  MCP servers, hooks and cron delivery no longer inherit `os.environ`; `ramp mcp add
+  --env`.
+- Permission audit: every decision recorded in `permission_events`, subagents filed
+  under their parent; `ramp audit [session] [--denied] [--json]`; unprompted denials
+  shown in the TUI and headless output.
+- Project-config trust gate: a `.ramp.yaml`'s hooks, skill paths, providers, archive,
+  web URL, plan notes and profile load only once the directory is trusted; `ramp trust`
+  grants, shows, lists and revokes; the TUI asks once. A project may only lower the
+  permission mode.
+- Tool results are redacted with a `«redacted:<rule>»` sentinel before the model or the
+  store sees them (`security.redact_tool_results`); the log masks credential-shaped
+  values and ramp's own keys.
+- `api_key` accepts `$ENV:NAME` and `$KEYRING:service/user` (`ramp[keyring]` extra);
+  `ramp config` never prints a key.
+- `Retry-After` is honoured, capped at 60s; a refused-as-too-long request is recovered
+  once by compaction or a server-sized trim; the overflow marker list covers every
+  provider phrasing pi and opencode know.
+- `ramp run --json`: newline-delimited JSON events with a `session` header and a
+  `summary` carrying an explicit exit code.
+- A scratch directory per session, shared with subagents, named in the prompt with the
+  reasons to use it; tool calls in one turn run in waves so a shell write is never
+  raced by the read after it.
+- Provider `stall_timeout`: silence after output started is bounded separately from the
+  wait for first output.
+- CI on Python 3.11 and 3.12, a tag-driven release workflow, `CONTRIBUTING.md`,
+  `SECURITY.md`, this changelog.
+
+### Changed
+- `--dev` installs download chromium, because the suite drives a real browser.
+- The version has one source, `ramp/__init__.py`.
+
+## [0.1.0] - 2026-09-06
+
+The first tagged state: every module of `ARCH.md` built and wired -- provider discovery
+and role assignment across a LAN, the actor-per-session loop with real token budgets,
+durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
+checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
+eval corpus -- and the invariants each one carries, recorded in `CLAUDE.md`.
+
+[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/mtecnic/ramp/releases/tag/v0.1.0

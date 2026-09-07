@@ -1,0 +1,103 @@
+name: CI
+
+# The gates CLAUDE.md lists, on both interpreters the project supports. 3.11 and 3.12
+# are not redundant: invariant 10 (a subprocess transport is closed, not just reaped)
+# is version-dependent -- 3.12's communicate() closes it, 3.11's does not -- so a green
+# suite on one proves nothing about the other.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned: unpinned, setup-uv resolves "latest" from a manifest on every job, and a
+  # transient fetch failure fails the job (hermes-agent's 2026-07-28 incident).
+  UV_VERSION: "0.9.29"
+
+jobs:
+  lint:
+    name: ruff, mypy, gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - run: uv python install 3.12
+      - run: uv sync --locked --python 3.12 --extra dev
+      - run: uv run ruff check ramp/ tests/ scripts/ evals/
+      - run: uv run mypy ramp/
+      - name: Structural gates
+        run: |
+          uv run python scripts/deadcode.py
+          uv run python scripts/duplication.py
+          uv run python scripts/uncalled.py
+      - run: uv cache prune --ci
+
+  test:
+    name: pytest (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: ripgrep
+        # search_files is `rg --json` and the suite has no skip guard for it.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ripgrep
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - run: uv python install ${{ matrix.python }}
+      - run: uv sync --locked --python ${{ matrix.python }} --extra dev
+      - name: Cache chromium
+        # tests/test_browser.py drives a real chromium; the download is ~150 MB.
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - run: uv run playwright install --with-deps chromium
+      - name: pytest
+        # addopts already deselect the live tests and shuffle the order; the seed is
+        # in the log and replays with --randomly-seed=N.
+        run: uv run pytest tests/ -p no:cacheprovider
+      - run: uv cache prune --ci
+
+  lock:
+    name: uv.lock is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: uv lock --check
+        # Retried: a registry blip must not read as a stale lockfile.
+        run: |
+          for attempt in 1 2 3; do
+            uv lock --check && exit 0
+            sleep $((attempt * 5))
+          done
+          exit 1

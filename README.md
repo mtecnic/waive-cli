@@ -1,5 +1,7 @@
 # ramp
 
+[![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
+
 **Real Agents Maximizing Productivity** — a local-first agent harness for coding and
 systems work. Everything speaks the OpenAI-compatible API, so a local vLLM box and a
 hosted provider travel the same code path, and adding a provider is a URL.
@@ -10,6 +12,7 @@ hosted provider travel the same code path, and adding a provider is a URL.
 
 ramp scan --auto                          # find every server here, assign the roles
 ramp run "add a --verbose flag and a test for it"
+ramp run --json "…" | jq -c 'select(.type=="turn_complete")'   # machine-readable events
 ramp tui                                  # interactive
 ```
 
@@ -141,6 +144,11 @@ archive:
   detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
 
+`ramp run --json` writes one JSON object per line to stdout (`session`, `turn_start`,
+`tool_call`, `tool_result`, `text_delta`, `turn_complete`, `summary`, …) and keeps every
+human line on stderr. The closing `summary` names the outcome and its exit code: `ok`
+0, `error` 1, usage 2, `iteration_limit` 3, `cancelled` 130.
+
 `web_search` and `web_fetch` go through Sorted, the search backend ramp ships
 configured for. `web.url` accepts any Sorted instance; to use another engine, set
 `web.enabled: false` and add a search MCP server with `ramp mcp add`.
@@ -201,6 +209,12 @@ it, and `CLAUDE.md` for the invariants worth not breaking.
 ---
 
 MIT licensed — see [LICENSE](LICENSE).
+
+## Contributing
+
+See `CONTRIBUTING.md` for the setup, the gates every change must pass, and how tests
+are written here; `SECURITY.md` for how to report a vulnerability; `CHANGELOG.md` for
+what changed when.
 
 ## Author and licence
 

@@ -11,8 +11,8 @@ them a season later.*
 | Measure | Value |
 |---|---|
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
-| Source | 28,320 LOC, 138 files, 17 packages (excl. vendored `ramp/skills/`) |
-| Tests | ~2,000 across 71 files, hermetic + random order, both 3.11 and 3.12 |
+| Source | 35,300 LOC, 154 files, 17 packages (excl. vendored `ramp/skills/`; re-measured 2026-09-07) |
+| Tests | ~2,660 across 93 files, hermetic + random order, both 3.11 and 3.12 in CI |
 | Built-in tools | 19 (2026-09-01: + `ask_user`, `code_intel`) · slash commands 25 · CLI subcommands 34 · config keys 63 |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
 
@@ -249,6 +249,25 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    and trims the oldest messages) and retries exactly once; never after output
    started, never twice in a turn. `tests/test_overflow_recovery.py`,
    `tests/test_error.py::TestOverflowPhrasings`, `tests/test_retry.py::TestTheServerSaysHowLong`.
+9. **`ramp run --json`** (`ramp/cli/jsonl.py`, `events.to_wire`). One object per line
+   with a stable `type` from `EVENT_NAMES` (an exhaustiveness test walks the union);
+   deltas by default, `--reasoning` opt-in, `--quiet` keeps structure only; a
+   `session` object opens the stream and a `summary` closes it with an explicit
+   `exit_code` (ok 0, error 1, iteration_limit 3, cancelled 130, usage 2). Everything
+   human goes to stderr. `HeadlessRenderer` and `JsonRenderer` share an
+   `EventConsumer` base -- one drain loop, one reading of what ends a turn -- so the
+   two cannot drift. `turn_complete.text` is authoritative; deltas can be dropped
+   under load. Modelled on pi's `--mode json`. `tests/test_json_output.py`.
+10. **CI, release, docs, version.** `.github/workflows/ci.yml`: a lint job (ruff,
+    mypy, the three gates) and a test matrix on 3.11 and 3.12 with ripgrep, a cached
+    chromium and `uv sync --locked`, plus `uv lock --check`; actions SHA-pinned and
+    the uv version pinned (hermes-agent's manifest-fetch incident). `release.yml` on
+    a `v*` tag builds with `uv build`, refuses a tag that disagrees with
+    `ramp.__version__`, `CITATION.cff` or the changelog, and attaches the artefacts to
+    a GitHub release with that section as notes; no PyPI until the distribution name
+    is chosen. The version has one source, `ramp/__init__.py`, read by hatchling.
+    `CHANGELOG.md` (Keep a Changelog), `CONTRIBUTING.md`, `SECURITY.md`, a README
+    badge. `tests/test_version.py`.
 
 **Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
 print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after

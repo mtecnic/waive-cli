@@ -1,0 +1,54 @@
+name: Release
+
+# A tag `vX.Y.Z` builds the sdist and wheel and attaches them to a GitHub release with
+# that version's CHANGELOG section as the notes. No PyPI: the name `ramp` is taken
+# there, and the distribution name is a decision to make before the first publish.
+# The tag must match ramp.__version__ and CITATION.cff, or the job refuses.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  UV_VERSION: "0.9.29"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv python install 3.12
+      - run: uv sync --locked --python 3.12
+      - name: The tag names the version the code carries
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#v}"
+          CODE="$(uv run --no-sync python -c 'import ramp; print(ramp.__version__)')"
+          CITED="$(sed -n 's/^version: //p' CITATION.cff | tr -d '[:space:]')"
+          echo "tag=$TAG code=$CODE citation=$CITED"
+          [ "$TAG" = "$CODE" ] || { echo "ramp.__version__ is $CODE, tag is $TAG"; exit 1; }
+          [ "$TAG" = "$CITED" ] || { echo "CITATION.cff says $CITED, tag is $TAG"; exit 1; }
+          grep -q "^## \[$TAG\]" CHANGELOG.md || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
+      - run: uv build
+      - name: Release notes from the changelog section
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          awk -v tag="$TAG" '
+            $0 ~ "^## \\[" tag "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md || echo "See CHANGELOG.md." > notes.md
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "ramp ${GITHUB_REF_NAME#v}" --notes-file notes.md
