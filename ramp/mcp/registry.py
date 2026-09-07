@@ -112,6 +112,10 @@ class MCPManager:
             client = MCPClient(config, env_passthrough=self.env_passthrough)
             try:
                 return config, (client, await client.connect())
+            except asyncio.CancelledError:
+                # `connect` has already stopped its server; the cancellation itself
+                # must reach the caller (invariant 13), never be returned as a value.
+                raise
             except Exception as exc:
                 # Every failure, not just ToolError. `connect` re-raises whatever escapes
                 # -- a BrokenPipeError writing the handshake, a ValueError decoding an

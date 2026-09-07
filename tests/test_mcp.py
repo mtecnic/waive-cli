@@ -8,6 +8,7 @@ for real. The prior implementation's MCP module had zero call sites anywhere.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import textwrap
 from pathlib import Path
@@ -388,3 +389,51 @@ class TestWhatAServerSees:
         finally:
             await client.disconnect()
 
+
+
+class TestCancelledConnect:
+    async def test_a_connect_cancelled_mid_handshake_stops_the_server_it_spawned(
+        self, tmp_path: Path
+    ) -> None:
+        """`Runtime.aclose` cancels a connect still in flight. The server it spawned is
+        in no registry yet, so if the cancellation does not stop it, nothing will: its
+        transport was finalised after the loop closed and every short-lived command
+        (`ramp sessions`, `ramp audit`) ended in `RuntimeError: Event loop is closed`."""
+        from tests.scripted import until
+
+        script = tmp_path / "mute.py"
+        script.write_text("import time\nwhile True:\n    time.sleep(3600)\n")
+        client = MCPClient(
+            MCPServerConfig(name="mute", command=sys.executable, args=[str(script)])
+        )
+        task = asyncio.create_task(client.connect())
+        await until(lambda: client._process is not None)
+        process = client._process
+        assert process is not None
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert client._process is None
+        assert process.returncode is not None, "the spawned server was left running"
+
+    async def test_connect_all_cancelled_does_not_swallow_the_cancellation(
+        self, tmp_path: Path
+    ) -> None:
+        from ramp.mcp.registry import MCPManager
+        from tests.scripted import until
+
+        script = tmp_path / "mute.py"
+        script.write_text("import time\nwhile True:\n    time.sleep(3600)\n")
+        registry = ToolRegistry()
+        manager = MCPManager(registry)
+        config = MCPServerConfig(name="mute", command=sys.executable, args=[str(script)])
+        task = asyncio.create_task(manager.connect_all([config]))
+        await until(lambda: any(t.get_name() == "mcp-mute" for t in asyncio.all_tasks()))
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert manager.clients == {}
+        await until(lambda: not any(t.get_name() == "mcp-mute" for t in asyncio.all_tasks()))

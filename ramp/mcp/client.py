@@ -98,7 +98,12 @@ class MCPClient:
             await self._request("initialize", initialize_params(), timeout=CONNECT_TIMEOUT)
             await self._notify("notifications/initialized")
             result = await self._request("tools/list", {}, timeout=CONNECT_TIMEOUT)
-        except Exception:
+        except BaseException:
+            # BaseException, not Exception: a cancellation lands here too -- `aclose`
+            # cancels a connect still in flight -- and the server it spawned is not in
+            # any registry yet, so nothing else will ever stop it. Left running, its
+            # transport was finalised after the loop closed and printed `RuntimeError:
+            # Event loop is closed` under every short-lived command (`ramp sessions`).
             await self.disconnect()
             raise
 
