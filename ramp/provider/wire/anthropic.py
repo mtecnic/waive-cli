@@ -42,7 +42,6 @@ from ramp.provider.catalog import context_window_for, max_output_for
 from ramp.provider.request import ChatRequest, ModelInfo
 from ramp.provider.stream import (
     Completion,
-    CompletionDone,
     ReasoningDelta,
     StreamEvent,
     TextDelta,
@@ -51,16 +50,19 @@ from ramp.provider.stream import (
     Usage,
     _finalise_call,
     _PartialCall,
-    iter_payloads,
 )
 from ramp.provider.wire.base import (
+    TEXT_PLACEHOLDER,
     Auth,
     WireBase,
     content_parts,
     decode_arguments,
+    int_field,
+    open_turn,
     passthrough_extra,
     reasoning_hint,
     split_system,
+    sse_events,
     state_of,
     tool_functions,
 )
@@ -74,7 +76,7 @@ MODELS_LISTING = "/v1/models?limit=1000"
 COUNT_PATH = "/v1/messages/count_tokens"
 
 #: The key under which a turn's signed thinking blocks travel back.
-STATE_KEY = "anthropic.thinking"
+THINKING_STATE = "anthropic.thinking"
 
 EPHEMERAL = {"type": "ephemeral"}
 
@@ -94,7 +96,7 @@ STOP_REASONS = {
 
 #: `budget_tokens` for the effort dial on models that take a budget. The API floor is
 #: 1,024; the ceiling is the response ceiling itself, applied at build time.
-EFFORT_BUDGETS = {"low": 2_048, "medium": 8_192, "high": 16_384}
+THINKING_BUDGETS = {"low": 2_048, "medium": 8_192, "high": 16_384}
 DEFAULT_BUDGET = 8_192
 
 #: Models that take `thinking: {type: adaptive}` plus `output_config.effort` rather
@@ -102,7 +104,6 @@ DEFAULT_BUDGET = 8_192
 #: every thinking-capable model accepts.
 _ADAPTIVE = re.compile(r"(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable-5|mythos)")
 
-TEXT_PLACEHOLDER = "(no content)"
 
 
 class AnthropicWire(WireBase):
@@ -161,18 +162,8 @@ class AnthropicWire(WireBase):
 
     # --- response ------------------------------------------------------------------
 
-    async def events(self, response: httpx.Response) -> AsyncIterator[StreamEvent]:
-        assembler = _Assembler()
-        async for line in response.aiter_lines():
-            for payload in iter_payloads([line]):
-                for event in assembler.feed(payload):
-                    yield event
-        if not assembler.stopped:
-            raise LLMError(
-                LLMErrorKind.NETWORK,
-                "stream ended without message_stop (connection dropped mid-response)",
-            )
-        yield CompletionDone(assembler.finish())
+    def events(self, response: httpx.Response) -> AsyncIterator[StreamEvent]:
+        return sse_events(response, _Assembler(), cut="message_stop")
 
     def completion(self, payload: dict[str, Any]) -> Completion:
         assembler = _Assembler()
@@ -215,9 +206,7 @@ class AnthropicWire(WireBase):
         }
 
     def parse_count(self, payload: Any) -> int | None:
-        if isinstance(payload, dict) and isinstance(payload.get("input_tokens"), int):
-            return payload["input_tokens"]
-        return None
+        return int_field(payload, "input_tokens")
 
 
 # --- request building -----------------------------------------------------------------
@@ -236,12 +225,12 @@ def thinking_config(
         if not enabled:
             return {"thinking": {"type": "disabled"}}
         config: dict[str, Any] = {"thinking": {"type": "adaptive", "display": "summarized"}}
-        if effort in EFFORT_BUDGETS:
+        if effort in THINKING_BUDGETS:
             config["output_config"] = {"effort": effort}
         return config
     if not enabled:
         return {}
-    budget = EFFORT_BUDGETS.get(effort or "", DEFAULT_BUDGET)
+    budget = THINKING_BUDGETS.get(effort or "", DEFAULT_BUDGET)
     # The budget must be below the response ceiling, and the API floor is 1,024.
     budget = max(1_024, min(budget, max_tokens - 1))
     if budget < 1_024:
@@ -262,10 +251,7 @@ def convert_messages(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     seen_calls: set[str] = set()
 
     def user_turn() -> list[dict[str, Any]]:
-        if out and out[-1]["role"] == "user":
-            return out[-1]["content"]
-        out.append({"role": "user", "content": []})
-        return out[-1]["content"]
+        return open_turn(out, "user", "content")
 
     for message in messages:
         role = message.get("role")
@@ -335,7 +321,7 @@ def _thinking_blocks(state: dict[str, str]) -> list[dict[str, Any]]:
     """Signed thinking blocks to replay, from the stored state. Unsigned ones are
     dropped: their text is already in `reasoning`, which is not sent, and the API
     refuses a thinking block without a signature."""
-    raw = state.get(STATE_KEY)
+    raw = state.get(THINKING_STATE)
     if not raw:
         return []
     try:
@@ -396,7 +382,7 @@ class _Assembler:
         self._model: str | None = None
         self._usage: dict[str, Any] = {}
         self._stop_reason: str | None = None
-        self.stopped = False
+        self.finished = False
 
     def feed(self, payload: dict[str, Any]) -> list[StreamEvent]:
         kind = payload.get("type")
@@ -419,7 +405,7 @@ class _Assembler:
             self._merge_usage(payload.get("usage"))
             return []
         if kind == "message_stop":
-            self.stopped = True
+            self.finished = True
         # ping, content_block_stop, and anything new: nothing to assemble.
         return []
 
@@ -512,7 +498,7 @@ class _Assembler:
             elif block.kind == "tool_use" and block.call is not None:
                 calls.append(_finalise_call(block.call, truncated=truncated))
 
-        state = {STATE_KEY: json.dumps(thinking)} if thinking else {}
+        state = {THINKING_STATE: json.dumps(thinking)} if thinking else {}
         return Completion(
             text="".join(text),
             reasoning="\n\n".join(r for r in reasoning if r),

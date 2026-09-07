@@ -22,6 +22,7 @@ from ramp.provider.cache import DiscoveryCache, DiscoveryResult
 from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import EndpointHealth, FallbackChain
+from ramp.provider.gcloud import ADCRefresher
 from ramp.provider.stream import Completion, StreamEvent
 from ramp.provider.wire import Auth, wire_for
 from ramp.util.log import get_logger
@@ -78,11 +79,14 @@ class ProviderRegistry:
 
     def add(self, provider: ProviderConfig) -> Endpoint:
         api_key, _source = resolve_api_key(provider.api_key)
+        auth = Auth(api_key=api_key, region=provider.region)
+        if provider.auth == "gcloud":
+            auth.refresher = ADCRefresher().refresh
         endpoint = Endpoint(
             name=provider.name,
             url=provider.url,
             wire=wire_for(provider.api),
-            auth=Auth(api_key=api_key, region=provider.region),
+            auth=auth,
             timeout=float(provider.timeout),
             stall_timeout=float(provider.stall_timeout),
             streaming=provider.streaming,

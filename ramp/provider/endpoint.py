@@ -107,6 +107,11 @@ class Endpoint:
     def _headers(self) -> dict[str, str]:
         return self.wire.headers(self.auth)
 
+    async def _refresh_auth(self) -> None:
+        """Let a rotating credential renew itself before the request that needs it."""
+        if self.auth.refresher is not None:
+            await self.auth.refresher(self.auth)
+
     def __repr__(self) -> str:
         return f"Endpoint(name={self.name!r}, url={self.url!r}, api={self.wire.name!r})"
 
@@ -114,7 +119,7 @@ class Endpoint:
         """Per-request timeout for a chat turn: quick to connect, patient once reading."""
         return httpx.Timeout(self.timeout, connect=self._connect_timeout, read=self.stall_timeout)
 
-    def _post_headers(self, url: str, body: bytes) -> dict[str, str]:
+    def _request_headers(self, method: str, url: str, body: bytes = b"") -> dict[str, str]:
         """The wire's headers plus any per-request signature over `body`.
 
         Sent explicitly on every request rather than relying on the client's defaults:
@@ -122,7 +127,7 @@ class Endpoint:
         none, and a wire whose key travels in a header would then send nothing.
         """
         static = self._headers()
-        return {**static, **self.wire.sign("POST", url, static, body, self.auth)}
+        return {**static, **self.wire.sign(method, url, static, body, self.auth)}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -137,10 +142,11 @@ class Endpoint:
         window is read here rather than assumed: a hardcoded one makes every downstream
         compaction decision meaningless.
         """
+        await self._refresh_auth()
         first: httpx.Response | None = None
         for url in self.wire.models_urls(self.url):
             try:
-                response = await self._client.get(url, headers=self._headers())
+                response = await self._client.get(url, headers=self._request_headers("GET", url))
             except httpx.HTTPError as exc:
                 if first is None:
                     raise classify_exception(exc, self.name) from exc
@@ -169,13 +175,14 @@ class Endpoint:
         """
         if not self._can_tokenize:
             return None
+        await self._refresh_auth()
         url, body = self.wire.count_request(self.url, model, text)
         encoded = encode_body(body)
         try:
             response = await self._client.post(
                 url,
                 content=encoded,
-                headers=self._post_headers(url, encoded),
+                headers=self._request_headers("POST", url, encoded),
                 timeout=httpx.Timeout(10.0, connect=3.0),
             )
         except httpx.HTTPError:
@@ -201,7 +208,9 @@ class Endpoint:
         for url in urls:
             try:
                 response = await self._client.get(
-                    url, headers=self._headers(), timeout=httpx.Timeout(5.0, connect=2.0)
+                    url,
+                    headers=self._request_headers("GET", url),
+                    timeout=httpx.Timeout(5.0, connect=2.0),
                 )
             except httpx.HTTPError:
                 continue
@@ -229,11 +238,12 @@ class Endpoint:
         body = encode_body(self.wire.payload(request, stream=True))
 
         try:
+            await self._refresh_auth()
             async with self._client.stream(
                 "POST",
                 url,
                 content=body,
-                headers=self._post_headers(url, body),
+                headers=self._request_headers("POST", url, body),
                 timeout=self._generation_timeout(),
             ) as response:
                 if response.status_code != 200:
@@ -297,10 +307,11 @@ class Endpoint:
         url = self.wire.chat_url(self.url, request.model, stream=False)
         body = encode_body(self.wire.payload(request, stream=False))
         try:
+            await self._refresh_auth()
             response = await self._client.post(
                 url,
                 content=body,
-                headers=self._post_headers(url, body),
+                headers=self._request_headers("POST", url, body),
                 # One silent read for the whole generation: the stall limit, not the
                 # first-output one, is the honest bound.
                 timeout=self._generation_timeout() if timeout is None else timeout,

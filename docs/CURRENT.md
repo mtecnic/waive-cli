@@ -328,6 +328,27 @@ this session's explorer reports; each step below names what it was modelled on.
    at Anthropic's request; it is not implemented. Keys go in `api_key`, with the
    `$ENV:`/`$KEYRING:` forms from Tier 1.
 
+3. **Gemini, and Vertex through the user's own credentials** (`ramp/provider/wire/
+   gemini.py`, `api: gemini`; `ramp/provider/gcloud.py`, `auth: gcloud`). `contents` of
+   user/model turns, `systemInstruction`, `functionDeclarations` with the schema reduced
+   to the OpenAPI subset the `parameters` field accepts (Pydantic's
+   `additionalProperties`, `$defs` and `const` are refused or misspelled there),
+   thinking under `generationConfig` in each family's vocabulary -- a budget for 2.5, a
+   level for 3, which cannot switch it off. A function call has no id on this API, so
+   ramp mints one and remembers which ids the API did issue, because a minted id must
+   not be echoed back as the API's. Thought signatures are replayed part by part
+   through the same `provider_state` channel as Anthropic's thinking. Usage: the
+   ceiling covers answer and thoughts, so both count as completion; the prompt count
+   already includes the cache. Vertex AI is the same wire behind a different base and
+   a bearer: `Auth` gained a `refresher` the transport awaits before every request,
+   and `ADCRefresher` renews the hour-long token from the refresh token that `gcloud
+   auth application-default login` leaves behind -- Google's own client, the user's
+   own grant, which is the OAuth this tranche implements. Service-account files need
+   an RSA-signed assertion and are refused with the reason. Proven on the three Gemini
+   recordings and adversarial streams; the ADC refresh on a mock token endpoint.
+   Modelled on pi's `google-shared.ts` (signature handling, response folding) and
+   opencode's `gemini.ts` (the `parameters` subset).
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

@@ -22,6 +22,10 @@ PermissionMode = Literal["safe", "dev", "auto", "plan"]
 
 #: The dialects `ramp/provider/wire/` speaks. Everything local is `openai`.
 ProviderApi = Literal["openai", "anthropic", "gemini", "bedrock"]
+#: How an endpoint authenticates when not by `api_key`. `gcloud`: the user's own
+#: Application Default Credentials (`gcloud auth application-default login`), refreshed
+#: for the life of the process -- Vertex AI. `aws`: the AWS credential chain -- Bedrock.
+ProviderAuth = Literal["gcloud", "aws"]
 
 
 class ProviderConfig(BaseModel):
@@ -32,6 +36,8 @@ class ProviderConfig(BaseModel):
     api: ProviderApi = "openai"
     #: Bedrock's signing region (else `AWS_REGION`); Vertex's location. Unused elsewhere.
     region: str | None = None
+    #: A credential that is not a key: see `ProviderAuth`. None means `api_key`.
+    auth: ProviderAuth | None = None
     #: Plain text, or a reference the file can safely carry: `$ENV:NAME` reads the
     #: environment at startup, `$KEYRING:service/user` reads the OS keyring (needs
     #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `ramp config` prints

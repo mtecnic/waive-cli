@@ -21,14 +21,15 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
 
+from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.request import ChatRequest, ModelInfo
-from ramp.provider.stream import Completion, StreamEvent
+from ramp.provider.stream import Completion, CompletionDone, StreamEvent, iter_payloads
 
 
 @dataclass(slots=True)
@@ -38,8 +39,13 @@ class Auth:
     api_key: str | None = None
     #: Bedrock's signing region; Vertex's location. Ignored by wires that have none.
     region: str | None = None
-    #: Free-form, wire-specific: an AWS profile name, a Vertex project, an OAuth
-    #: credentials path. Never logged.
+    #: A live bearer token, when the credential is one that rotates. Written by
+    #: `refresher`, read by the wire's `headers`.
+    bearer: str | None = None
+    #: Awaited by the transport before every request. Refreshes `bearer` when it is
+    #: about to expire -- Google ADC tokens last an hour and a session lasts longer.
+    refresher: Callable[[Auth], Awaitable[None]] | None = None
+    #: Free-form, wire-specific: an AWS profile name, a credentials path. Never logged.
     options: dict[str, str] = field(default_factory=dict)
 
 
@@ -95,6 +101,59 @@ class WireBase:
         self, method: str, url: str, headers: dict[str, str], body: bytes, auth: Auth
     ) -> dict[str, str]:
         return {}
+
+
+class SseAssembler(Protocol):
+    """What `sse_events` drives: one attempt's payloads into one completion."""
+
+    finished: bool
+
+    def feed(self, payload: dict[str, Any]) -> list[StreamEvent]: ...
+
+    def finish(self) -> Completion: ...
+
+
+async def sse_events(
+    response: httpx.Response, assembler: SseAssembler, *, cut: str
+) -> AsyncIterator[StreamEvent]:
+    """Decode an SSE body through `assembler`, ending with one `CompletionDone`.
+
+    A stream that ends before the assembler saw its terminal marker is a dropped
+    connection, and `cut` names the marker: handing the loop a silently truncated
+    turn is the failure this guards against.
+    """
+    async for line in response.aiter_lines():
+        for payload in iter_payloads([line]):
+            for event in assembler.feed(payload):
+                yield event
+    if not assembler.finished:
+        raise LLMError(
+            LLMErrorKind.NETWORK, f"stream ended without {cut} (connection dropped mid-response)"
+        )
+    yield CompletionDone(assembler.finish())
+
+
+def int_field(payload: Any, key: str) -> int | None:
+    """An integer field of a JSON object, or None -- for the count endpoints."""
+    if isinstance(payload, dict) and isinstance(payload.get(key), int):
+        return payload[key]
+    return None
+
+
+def open_turn(turns: list[dict[str, Any]], role: str, key: str) -> list[dict[str, Any]]:
+    """The block list of the last turn if it has `role`, else of a new one.
+
+    Every native API wants consecutive same-side messages folded into one turn --
+    a run of tool results above all -- and this is the one place that folds them.
+    """
+    if turns and turns[-1]["role"] == role:
+        return turns[-1][key]
+    turns.append({"role": role, key: []})
+    return turns[-1][key]
+
+
+#: What a native wire sends where the API refuses an empty block.
+TEXT_PLACEHOLDER = "(no content)"
 
 
 # --- shared by every wire -------------------------------------------------------------
@@ -206,6 +265,19 @@ def tool_functions(tools: Iterable[dict[str, Any]] | None) -> list[dict[str, Any
         if isinstance(function, dict) and isinstance(function.get("name"), str):
             out.append(function)
     return out
+
+
+def call_names(messages: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """tool_call_id -> function name, from every assistant message. Gemini and Bedrock
+    address a result by the call's name; the OpenAI tool message carries only the id."""
+    names: dict[str, str] = {}
+    for message in messages:
+        for call in message.get("tool_calls") or ():
+            if isinstance(call, dict):
+                function = call.get("function") or {}
+                if isinstance(call.get("id"), str) and isinstance(function.get("name"), str):
+                    names[call["id"]] = function["name"]
+    return names
 
 
 def decode_arguments(raw: Any) -> dict[str, Any]:

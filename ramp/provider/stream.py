@@ -167,9 +167,11 @@ class _ThinkTagStripper:
     trailing partial-tag text is held back until it can be resolved.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, open_tag: str = THINK_OPEN, close_tag: str = THINK_CLOSE) -> None:
         self._buffer = ""
         self._inside = False
+        self._open = open_tag
+        self._close = close_tag
 
     def feed(self, text: str) -> tuple[str, str]:
         """Return ``(visible_text, reasoning_text)`` for this delta."""
@@ -179,9 +181,9 @@ class _ThinkTagStripper:
 
         while self._buffer:
             if self._inside:
-                close = self._buffer.find(THINK_CLOSE)
+                close = self._buffer.find(self._close)
                 if close == -1:
-                    keep = _partial_tag_suffix(self._buffer, THINK_CLOSE)
+                    keep = _partial_tag_suffix(self._buffer, self._close)
                     if keep:
                         reasoning.append(self._buffer[:-keep])
                         self._buffer = self._buffer[-keep:]
@@ -190,12 +192,12 @@ class _ThinkTagStripper:
                         self._buffer = ""
                     break
                 reasoning.append(self._buffer[:close])
-                self._buffer = self._buffer[close + len(THINK_CLOSE) :]
+                self._buffer = self._buffer[close + len(self._close) :]
                 self._inside = False
             else:
-                open_at = self._buffer.find(THINK_OPEN)
+                open_at = self._buffer.find(self._open)
                 if open_at == -1:
-                    keep = _partial_tag_suffix(self._buffer, THINK_OPEN)
+                    keep = _partial_tag_suffix(self._buffer, self._open)
                     if keep:
                         visible.append(self._buffer[:-keep])
                         self._buffer = self._buffer[-keep:]
@@ -204,7 +206,7 @@ class _ThinkTagStripper:
                         self._buffer = ""
                     break
                 visible.append(self._buffer[:open_at])
-                self._buffer = self._buffer[open_at + len(THINK_OPEN) :]
+                self._buffer = self._buffer[open_at + len(self._open) :]
                 self._inside = True
 
         return "".join(visible), "".join(reasoning)

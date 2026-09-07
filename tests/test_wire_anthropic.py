@@ -26,7 +26,7 @@ from ramp.provider.stream import (
 )
 from ramp.provider.wire import wire_for
 from ramp.provider.wire.anthropic import (
-    STATE_KEY,
+    THINKING_STATE,
     AnthropicWire,
     convert_messages,
     thinking_config,
@@ -242,7 +242,7 @@ class TestAdversarialStreams:
         c = events[-1].completion
         assert c.reasoning == "Let me look."
         assert c.text == "Done."
-        assert json.loads(c.provider_state[STATE_KEY]) == [
+        assert json.loads(c.provider_state[THINKING_STATE]) == [
             {"thinking": "Let me look.", "signature": "sig-abc"},
             {"redacted": "opaque"},
         ]
@@ -382,7 +382,7 @@ class TestRequestShape:
                 "role": "assistant",
                 "content": "ok",
                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
-                "provider_state": {STATE_KEY: state},
+                "provider_state": {THINKING_STATE: state},
             }
         ]
         content = convert_messages(messages)[0]["content"]
@@ -488,13 +488,13 @@ class TestStoredState:
                 role=Role.ASSISTANT,
                 content="",
                 tool_calls=[ToolCallRecord(id="c1", name="x", arguments="{}")],
-                provider_state={STATE_KEY: '[{"thinking": "t", "signature": "s"}]'},
+                provider_state={THINKING_STATE: '[{"thinking": "t", "signature": "s"}]'},
             )
             await store.add_message(session.id, message)
             await store.add_message(session.id, Message(role=Role.TOOL, content="r", tool_call_id="c1"))
 
             loaded = await store.get_messages(session.id)
-            assert loaded[0].provider_state == {STATE_KEY: '[{"thinking": "t", "signature": "s"}]'}
+            assert loaded[0].provider_state == {THINKING_STATE: '[{"thinking": "t", "signature": "s"}]'}
             assert loaded[1].provider_state == {}
             after = await store.messages_after(session.id, 0)
             assert after[0].provider_state == loaded[0].provider_state
