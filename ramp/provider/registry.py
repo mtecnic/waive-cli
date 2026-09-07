@@ -25,6 +25,7 @@ from ramp.provider.fallback import EndpointHealth, FallbackChain
 from ramp.provider.gcloud import ADCRefresher
 from ramp.provider.stream import Completion, StreamEvent
 from ramp.provider.wire import Auth, wire_for
+from ramp.provider.wire.bedrock import bedrock_auth
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -82,6 +83,8 @@ class ProviderRegistry:
         auth = Auth(api_key=api_key, region=provider.region)
         if provider.auth == "gcloud":
             auth.refresher = ADCRefresher().refresh
+        elif provider.auth == "aws" or provider.api == "bedrock":
+            bedrock_auth(auth, profile=provider.profile)
         endpoint = Endpoint(
             name=provider.name,
             url=provider.url,

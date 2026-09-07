@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ramp.provider.wire.anthropic import AnthropicWire
 from ramp.provider.wire.base import Auth, Wire
+from ramp.provider.wire.bedrock import BedrockWire
 from ramp.provider.wire.gemini import GeminiWire
 from ramp.provider.wire.openai import OpenAIWire
 
@@ -12,6 +13,7 @@ WIRES: dict[str, Wire] = {
     "openai": OpenAIWire(),
     "anthropic": AnthropicWire(),
     "gemini": GeminiWire(),
+    "bedrock": BedrockWire(),
 }
 
 

@@ -38,6 +38,8 @@ class ProviderConfig(BaseModel):
     region: str | None = None
     #: A credential that is not a key: see `ProviderAuth`. None means `api_key`.
     auth: ProviderAuth | None = None
+    #: The AWS profile to sign with (else `AWS_PROFILE`, else `default`). Bedrock only.
+    profile: str | None = None
     #: Plain text, or a reference the file can safely carry: `$ENV:NAME` reads the
     #: environment at startup, `$KEYRING:service/user` reads the OS keyring (needs
     #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `ramp config` prints

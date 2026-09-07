@@ -11,8 +11,8 @@ them a season later.*
 | Measure | Value |
 |---|---|
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
-| Source | 35,300 LOC, 154 files, 17 packages (excl. vendored `ramp/skills/`; re-measured 2026-09-07) |
-| Tests | ~2,660 across 93 files, hermetic + random order, both 3.11 and 3.12 in CI |
+| Source | 38,700 LOC, 166 files, 18 packages (excl. vendored `ramp/skills/`; re-measured 2026-09-07 after the native wires) |
+| Tests | ~2,750 across 95 files, hermetic + random order, both 3.11 and 3.12 in CI; 3 opt-in live tests per hosted wire |
 | Built-in tools | 19 (2026-09-01: + `ask_user`, `code_intel`) · slash commands 25 · CLI subcommands 34 · config keys 63 |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
 
@@ -348,6 +348,32 @@ this session's explorer reports; each step below names what it was modelled on.
    recordings and adversarial streams; the ADC refresh on a mock token endpoint.
    Modelled on pi's `google-shared.ts` (signature handling, response folding) and
    opencode's `gemini.ts` (the `parameters` subset).
+
+4. **Bedrock, signed by hand** (`ramp/provider/wire/bedrock.py`, `api: bedrock`;
+   `ramp/provider/aws.py`, `ramp/provider/eventstream.py`). The Converse API on the
+   region's runtime host: content blocks, `toolSpec`s with `inputSchema.json`,
+   `inferenceConfig`, Claude's thinking forwarded verbatim through
+   `additionalModelRequestFields` -- it is the Anthropic wire's own config, imported,
+   because Claude is Claude behind either door -- and two cache points where opencode
+   puts them, emitted only for Claude since only Claude honours them. SigV4 is a few
+   dozen lines in `aws.py`, proven against two cases of AWS's own signing test suite
+   (`awslabs/aws-c-auth`); the SDK that would otherwise do it weighs more than ramp. A
+   Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` skips signing entirely; else the
+   access-key variables, else a profile in `~/.aws/credentials` and `~/.aws/config`.
+   Instance roles, SSO and STS are not read. Missing credentials are recorded at
+   startup and raised, typed, on the first request, so one misconfigured provider
+   does not stop the runtime. The response is the binary event stream:
+   `eventstream.py` decodes the framing with both CRCs checked, whatever the chunk
+   boundaries, and an exception frame becomes a typed error (`throttlingException`
+   is a rate limit; an "input is too long" validation error is an overflow). Text and
+   reasoning blocks have no start event, so a block opens on its first delta; tool
+   arguments are fragments through the shared finaliser. Nova thinks inline between
+   `<thinking>` tags, which the shared tag stripper now takes as parameters and
+   folds into reasoning -- visible in the recording. Listing is on the control-plane
+   host, signed, with windows from the catalog; there is no count endpoint, so the
+   budget estimates and says so. Proven on the four Bedrock recordings (real frames,
+   real CRCs), a corrupted frame, a cut frame, exception frames, and the request
+   shape against what Bedrock accepted.
 
 ## Delegation-first (2026-09-01)
 

@@ -47,9 +47,10 @@ DESCRIPTIONS: dict[str, str] = {
         " api_key may be plain text, $ENV:NAME (read from the environment at startup) "
         "or $KEYRING:service/user (needs `pip install ramp[keyring]`); ramp config never "
         "prints a plain key."
-        " api selects the dialect: openai (default; every local server), anthropic or "
-        "gemini. auth: gcloud uses your own `gcloud auth application-default login` "
-        "credentials as a bearer (Vertex AI) instead of api_key."
+        " api selects the dialect: openai (default; every local server), anthropic, "
+        "gemini or bedrock. auth: gcloud uses your own `gcloud auth application-default "
+        "login` credentials as a bearer (Vertex AI); bedrock signs with the AWS chain "
+        "(AWS_BEARER_TOKEN_BEDROCK, the key variables, or a profile) and takes region."
     ),
     # discovery
     "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
