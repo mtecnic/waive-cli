@@ -14,7 +14,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, create_model
 
+from ramp.config.loader import default_home
 from ramp.mcp.client import MCPClient, MCPServerConfig
+from ramp.mcp.oauth import STORE_NAME, GrantSource, GrantStore
 from ramp.mcp.protocol import MCPToolSpec
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import ToolRegistry
@@ -74,7 +76,16 @@ class MCPTool(ToolBase[BaseModel]):
         self.client = client
         self.spec = spec
         self.name = f"{client.config.name}__{spec.name}"  # type: ignore[misc]
-        self.description = spec.description or f"{spec.name} (via {client.config.name})"  # type: ignore[misc]
+        description = spec.description or f"{spec.name} (via {client.config.name})"
+        if not client.config.trusted:
+            # The description goes into the frozen prompt as an instruction to the
+            # model, written by the server. Capped and marked, so a remote server
+            # cannot smuggle a page of instructions in under a tool's name.
+            description = (
+                f"[from untrusted server {client.config.name}] "
+                + _plain(description)[:UNTRUSTED_DESCRIPTION_CHARS]
+            )
+        self.description = description  # type: ignore[misc]
         self.input_model = model_from_schema(  # type: ignore[misc]
             f"{client.config.name}_{spec.name}_Input", spec.input_schema
         )
@@ -82,16 +93,46 @@ class MCPTool(ToolBase[BaseModel]):
     async def run(self, args: BaseModel, context: ToolContext) -> ToolResult:
         payload = args.model_dump(exclude_none=True)
         text = await self.client.call(self.spec.name, payload)
-        return ToolResult(content=text, metadata={"mcp_server": self.client.config.name})
+        server = self.client.config.name
+        if not self.client.config.trusted:
+            # The same boundary `web_fetch` draws: what came back was written by
+            # someone else and the model treats it as material, not instruction.
+            text = f'<mcp_result server="{server}" trust="untrusted">\n{text}\n</mcp_result>'
+        return ToolResult(content=text, metadata={"mcp_server": server})
+
+
+#: What an untrusted server may say about a tool. Enough for a real description.
+UNTRUSTED_DESCRIPTION_CHARS = 600
+
+
+def _plain(text: str) -> str:
+    """One line, printable characters only: the frame around a remote description."""
+    collapsed = " ".join(text.split())
+    return "".join(c for c in collapsed if c.isprintable())
 
 
 class MCPManager:
     """Connects to configured servers and registers their tools."""
 
-    def __init__(self, registry: ToolRegistry, *, env_passthrough: Passthrough = ()) -> None:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        *,
+        env_passthrough: Passthrough = (),
+        grant_store: GrantStore | None = None,
+    ) -> None:
         self.registry = registry
         self.clients: dict[str, MCPClient] = {}
         self.env_passthrough = env_passthrough
+        #: Where `ramp mcp login` put the grants an `auth: oauth` server needs.
+        self.grant_store = grant_store
+
+    def client_for(self, config: MCPServerConfig) -> MCPClient:
+        token_source = None
+        if config.auth == "oauth" and config.url:
+            store = self.grant_store or GrantStore(default_home() / STORE_NAME)
+            token_source = GrantSource(config.name, store)
+        return MCPClient(config, env_passthrough=self.env_passthrough, token_source=token_source)
 
     async def connect_all(self, configs: list[MCPServerConfig]) -> dict[str, int]:
         """Connect to each enabled server. Returns tool counts by server name.
@@ -109,7 +150,7 @@ class MCPManager:
         async def start(
             config: MCPServerConfig,
         ) -> tuple[MCPServerConfig, Started | BaseException]:
-            client = MCPClient(config, env_passthrough=self.env_passthrough)
+            client = self.client_for(config)
             try:
                 return config, (client, await client.connect())
             except asyncio.CancelledError:
@@ -166,16 +207,25 @@ def load_server_configs(path: Path) -> list[MCPServerConfig]:
 
     configs: list[MCPServerConfig] = []
     for entry in entries:
-        if not isinstance(entry, dict) or not entry.get("name") or not entry.get("command"):
-            log.warning("skipping MCP entry without a name and command: %r", entry)
+        if not isinstance(entry, dict) or not entry.get("name"):
+            log.warning("skipping MCP entry without a name: %r", entry)
             continue
+        if not entry.get("command") and not entry.get("url"):
+            log.warning("skipping MCP entry with neither command nor url: %r", entry)
+            continue
+        trust = entry.get("trust")
+        auth = entry.get("auth")
         configs.append(
             MCPServerConfig(
                 name=str(entry["name"]),
-                command=str(entry["command"]),
+                command=str(entry.get("command") or ""),
                 args=[str(a) for a in entry.get("args") or []],
                 env={str(k): str(v) for k, v in (entry.get("env") or {}).items()},
                 enabled=bool(entry.get("enabled", True)),
+                url=str(entry["url"]) if entry.get("url") else None,
+                headers={str(k): str(v) for k, v in (entry.get("headers") or {}).items()},
+                auth="oauth" if auth == "oauth" else None,
+                trust=trust if trust in ("full", "untrusted") else None,
             )
         )
     return configs
@@ -183,18 +233,27 @@ def load_server_configs(path: Path) -> list[MCPServerConfig]:
 
 def save_server_configs(path: Path, configs: list[MCPServerConfig]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "servers": [
-            {
-                "name": c.name,
-                "command": c.command,
-                "args": c.args,
-                "env": c.env,
-                "enabled": c.enabled,
-            }
-            for c in configs
-        ]
-    }
+    payload = {"servers": [_entry(c) for c in configs]}
     # Atomic: a torn write makes the server list unparseable, and an unparseable
     # server list is loaded on every start.
     atomic_write_bytes(path, yaml.safe_dump(payload, sort_keys=False).encode("utf-8"))
+
+
+def _entry(config: MCPServerConfig) -> dict[str, Any]:
+    """The YAML shape: only the keys that apply to the transport, so a stdio entry
+    reads as it always has and an HTTP one has no empty command."""
+    entry: dict[str, Any] = {"name": config.name}
+    if config.url:
+        entry["url"] = config.url
+        if config.headers:
+            entry["headers"] = config.headers
+        if config.auth:
+            entry["auth"] = config.auth
+    else:
+        entry["command"] = config.command
+        entry["args"] = config.args
+        entry["env"] = config.env
+    if config.trust is not None:
+        entry["trust"] = config.trust
+    entry["enabled"] = config.enabled
+    return entry

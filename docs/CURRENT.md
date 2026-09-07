@@ -397,6 +397,42 @@ this session's explorer reports; each step below names what it was modelled on.
    hooks still need `ramp trust`. `tests/test_lifecycle_hooks.py` drives the real loop
    with real bash hooks that write what they received.
 
+6. **MCP over streamable HTTP, OAuth by registration, and per-server trust**
+   (`ramp/mcp/transport.py`, `ramp/mcp/oauth.py`). The client was written against a
+   process's pipes; it now speaks to a `Transport`, and there are two: the spawned
+   process it always had, and a streamable-HTTP endpoint (MCP 2025-03-26) where every
+   message is a POST answered by a JSON body or an SSE stream, the `Mcp-Session-Id`
+   from initialize rides every later request, the agreed protocol version is a
+   header (sent from the first request too -- hermes-agent found servers that refuse
+   a session-less POST without it), and a DELETE ends the session. Neither reference
+   hand-rolls this -- both use the official SDK -- but the surface ramp needs is a
+   POST, a session header and the SSE decoder it already has, and a dependency that
+   size is not worth carrying for that. Static headers take `$ENV:`/`$KEYRING:`
+   values, whole or embedded. OAuth is the grant the server itself publishes how to
+   obtain: RFC 9728 protected-resource metadata names the authorization server, RFC
+   8414 names its endpoints, RFC 7591 dynamic registration issues ramp a client id
+   (a public client; PKCE does the work a secret would), then the code flow through
+   a loopback listener on an ephemeral port, with `resource` (RFC 8707) binding the
+   token to the server. `ramp mcp login <name>` runs it once; grants live in
+   `~/.ramp/mcp_auth.json` (0600) with an absolute expiry, and `GrantSource` refreshes
+   ahead of it, retrying a 401 once with a fresh token before naming the login
+   command. The registration body is the one opencode and hermes-agent send. Trust
+   tiers: a process you started is `full`; an endpoint on the network is
+   `untrusted` unless the config says otherwise -- its tool descriptions are capped
+   to one printable line and marked with the server's name, since they enter the
+   frozen prompt as instructions the other party wrote, and its results are framed
+   in an `<mcp_result>` boundary the way `web_fetch` frames a page. hermes-agent's
+   tiers gate write-capable tools behind approval on untrusted servers; ramp already
+   gates every MCP tool like a shell command, so the framing is what was missing.
+   Proven by a fake endpoint and a fake authorization server behind MockTransport
+   with the loopback callback exercised for real, and against a server on the
+   official SDK: `mcp<2`'s FastMCP served two tools on `127.0.0.1:8765/mcp`; `ramp mcp
+   add --url` registered it, `ramp mcp list` listed both through the real transport
+   with the session id the server issued, and a headless run on the LAN model called
+   both and reported `STREAMABLE HTTP WORKS` and `42` inside the untrusted frame.
+   The OAuth flow has run only against the fake authorization server: no real
+   OAuth-protected MCP server was reachable from this machine.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

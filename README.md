@@ -116,7 +116,8 @@ ramp watch              # act on file changes as they happen
 ramp memory list|add|forget                      # durable facts
 ramp archive init|on|off|sync|status|detail|scan # conversation mirror
 ramp cron add NAME "PROMPT" -s daily             # scheduled runs
-ramp mcp add NAME COMMAND [ARGS...]              # MCP servers
+ramp mcp add NAME COMMAND [ARGS...]              # MCP servers (stdio)
+ramp mcp add NAME --url URL [--oauth]            # … over streamable HTTP; `ramp mcp login NAME`
 ```
 
 ## Configuration

@@ -22,14 +22,16 @@ class Request:
     params: dict[str, Any] = field(default_factory=dict)
     id: int = 0
 
-    def encode(self) -> bytes:
-        payload = {
+    def payload(self) -> dict[str, Any]:
+        return {
             "jsonrpc": JSONRPC_VERSION,
             "id": self.id,
             "method": self.method,
             "params": self.params,
         }
-        return (json.dumps(payload) + "\n").encode()
+
+    def encode(self) -> bytes:
+        return (json.dumps(self.payload()) + "\n").encode()
 
 
 @dataclass(slots=True)
@@ -37,9 +39,11 @@ class Notification:
     method: str
     params: dict[str, Any] = field(default_factory=dict)
 
+    def payload(self) -> dict[str, Any]:
+        return {"jsonrpc": JSONRPC_VERSION, "method": self.method, "params": self.params}
+
     def encode(self) -> bytes:
-        payload = {"jsonrpc": JSONRPC_VERSION, "method": self.method, "params": self.params}
-        return (json.dumps(payload) + "\n").encode()
+        return (json.dumps(self.payload()) + "\n").encode()
 
 
 @dataclass(slots=True)
@@ -64,6 +68,10 @@ class Response:
             payload = json.loads(line)
         except json.JSONDecodeError:
             return None
+        return cls.from_payload(payload)
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> Response | None:
         if not isinstance(payload, dict):
             return None
         return cls(
@@ -94,9 +102,11 @@ class MCPToolSpec:
         )
 
 
-def initialize_params(client_name: str = "ramp", version: str = "0.1.0") -> dict[str, Any]:
+def initialize_params(
+    client_name: str = "ramp", version: str = "0.1.0", protocol_version: str | None = None
+) -> dict[str, Any]:
     return {
-        "protocolVersion": PROTOCOL_VERSION,
+        "protocolVersion": protocol_version or PROTOCOL_VERSION,
         "capabilities": {},
         "clientInfo": {"name": client_name, "version": version},
     }

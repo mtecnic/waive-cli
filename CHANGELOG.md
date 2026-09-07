@@ -8,6 +8,10 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- MCP over streamable HTTP: `ramp mcp add NAME --url URL [--header K=V] [--oauth]
+  [--trust full|untrusted]`, `ramp mcp login`/`logout`. OAuth through the server's own
+  discovery and dynamic registration, grants in `~/.ramp/mcp_auth.json`. Remote servers
+  are untrusted by default: descriptions capped, results framed.
 - Lifecycle hooks: `session_start`, `user_prompt`, `pre_compact`, `turn_complete` and
   `session_end` join `pre_tool`/`post_tool`; the event's JSON on stdin, exit 2 blocks,
   stdout JSON `{context}` reaches the model. A `turn_complete` hook can send the model

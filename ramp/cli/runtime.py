@@ -46,6 +46,7 @@ from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
 from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
+from ramp.mcp.oauth import STORE_NAME, GrantStore
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission import protected
 from ramp.permission.manager import ConfirmHandler, PermissionEvent, PermissionManager
@@ -286,7 +287,11 @@ class Runtime:
         prune_directory(paths.cache_dir / "screenshots", "*.png")
         prune_scratch(paths.cache_dir / "scratch")
 
-        mcp = MCPManager(registry, env_passthrough=config.terminal.env_passthrough)
+        mcp = MCPManager(
+            registry,
+            env_passthrough=config.terminal.env_passthrough,
+            grant_store=GrantStore(home / STORE_NAME),
+        )
 
         # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
         # optional extension, not a startup dependency", and awaiting it here made it

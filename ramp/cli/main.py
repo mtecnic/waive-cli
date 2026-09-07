@@ -2071,7 +2071,9 @@ async def _cron_run(job_id: str | None, watch: bool) -> None:
 @mcp_app.command("add")
 def mcp_add(
     name: Annotated[str, typer.Argument(help="A short name for the server")],
-    command: Annotated[str, typer.Argument(help="The executable to run")],
+    command: Annotated[
+        str | None, typer.Argument(help="The executable to run (stdio); omit with --url")
+    ] = None,
     args: Annotated[list[str] | None, typer.Argument(help="Arguments")] = None,
     env: Annotated[
         list[str] | None,
@@ -2080,24 +2082,110 @@ def mcp_add(
             "base environment allowlist plus these, never ramp's whole environment."
         ),
     ] = None,
+    url: Annotated[
+        str | None, typer.Option("--url", help="A streamable-HTTP endpoint instead of a command")
+    ] = None,
+    header: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--header", help="NAME=VALUE sent on every request to an HTTP server; the value "
+            "may be $ENV:NAME. Repeatable."
+        ),
+    ] = None,
+    oauth: Annotated[
+        bool, typer.Option("--oauth", help="Log in with `ramp mcp login NAME` (HTTP only)")
+    ] = False,
+    trust: Annotated[
+        str | None,
+        typer.Option(
+            "--trust", help="full | untrusted. Default: full for a command, untrusted for a "
+            "URL -- an untrusted server's descriptions are capped and its results framed."
+        ),
+    ] = None,
 ) -> None:
-    """Register an MCP tool server."""
+    """Register an MCP tool server: a command to run, or a URL to reach."""
     from ramp.config.profile import ensure_profile
     from ramp.mcp import MCPServerConfig, load_server_configs, save_server_configs
 
-    server_env: dict[str, str] = {}
-    for entry in env or []:
-        key, sep, value = entry.partition("=")
-        if not sep or not key:
-            raise typer.BadParameter(f"--env expects KEY=VALUE, got {entry!r}")
-        server_env[key] = value
+    if bool(command) == bool(url):
+        raise typer.BadParameter("give a command to run, or --url, not both")
+    if trust is not None and trust not in ("full", "untrusted"):
+        raise typer.BadParameter("--trust is full or untrusted")
+    if (oauth or header) and not url:
+        raise typer.BadParameter("--oauth and --header apply to --url servers")
+    server_env = _pairs(env, "--env")
     paths = ensure_profile(load_config().profile)
     configs = [c for c in load_server_configs(paths.mcp_file) if c.name != name]
     configs.append(
-        MCPServerConfig(name=name, command=command, args=list(args or []), env=server_env)
+        MCPServerConfig(
+            name=name,
+            command=command or "",
+            args=list(args or []),
+            env=server_env,
+            url=url,
+            headers=_pairs(header, "--header"),
+            auth="oauth" if oauth else None,
+            trust=trust,  # type: ignore[arg-type]
+        )
     )
     save_server_configs(paths.mcp_file, configs)
     console.print(f"[green]✓[/] registered {name} — it will load on the next run")
+    if oauth:
+        console.print(f"  run [bold]ramp mcp login {name}[/] to authorize it")
+
+
+def _pairs(entries: list[str] | None, flag: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for entry in entries or []:
+        key, sep, value = entry.partition("=")
+        if not sep or not key:
+            raise typer.BadParameter(f"{flag} expects KEY=VALUE, got {entry!r}")
+        out[key] = value
+    return out
+
+
+@mcp_app.command("login")
+def mcp_login(
+    name: Annotated[str, typer.Argument()],
+    no_browser: Annotated[bool, typer.Option("--no-browser", help="Print the URL only")] = False,
+) -> None:
+    """Authorize an `--oauth` HTTP server through its own registration flow."""
+    _run(_mcp_login(name, open_browser=not no_browser))
+
+
+async def _mcp_login(name: str, *, open_browser: bool) -> None:
+    from ramp.config.loader import default_home
+    from ramp.config.profile import ensure_profile
+    from ramp.error.types import ToolError
+    from ramp.mcp import load_server_configs
+    from ramp.mcp.oauth import STORE_NAME, GrantStore, login
+
+    paths = ensure_profile(load_config().profile)
+    config = next((c for c in load_server_configs(paths.mcp_file) if c.name == name), None)
+    if config is None or not config.url:
+        console.print(f"[red]no HTTP server {name!r}[/]")
+        raise typer.Exit(1)
+    try:
+        grant = await login(
+            name, config.url, GrantStore(default_home() / STORE_NAME),
+            open_browser=open_browser, say=console.print,
+        )
+    except ToolError as exc:
+        console.print(f"[red]✗ {exc.detail}[/]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]✓[/] logged in to {name} (client {grant.client_id[:12]}…)")
+
+
+@mcp_app.command("logout")
+def mcp_logout(name: Annotated[str, typer.Argument()]) -> None:
+    """Forget a server's OAuth grant."""
+    from ramp.config.loader import default_home
+    from ramp.mcp.oauth import STORE_NAME, GrantStore
+
+    if GrantStore(default_home() / STORE_NAME).forget(name):
+        console.print(f"[green]✓[/] forgot the login for {name}")
+    else:
+        console.print(f"[dim]no login stored for {name}[/]")
 
 
 @mcp_app.command("list")
@@ -2108,7 +2196,7 @@ def mcp_list() -> None:
 
 async def _mcp_list() -> None:
     from ramp.config.profile import ensure_profile
-    from ramp.mcp import MCPClient, load_server_configs
+    from ramp.mcp import load_server_configs
 
     paths = ensure_profile(load_config().profile)
     configs = load_server_configs(paths.mcp_file)
@@ -2116,14 +2204,20 @@ async def _mcp_list() -> None:
         console.print("[dim]no MCP servers registered[/]")
         return
 
+    from ramp.mcp.registry import MCPManager
+    from ramp.tool.registry import ToolRegistry
+
+    manager = MCPManager(ToolRegistry())
     for config in configs:
         if not config.enabled:
             console.print(f"[dim]○ {config.name} (disabled)[/]")
             continue
-        client = MCPClient(config)
+        client = manager.client_for(config)
+        where = config.url or config.command
+        tier = "" if config.trusted else " [yellow]untrusted[/]"
         try:
             tools = await client.connect()
-            console.print(f"[green]✓ {config.name}[/] — {len(tools)} tool(s)")
+            console.print(f"[green]✓ {config.name}[/] — {len(tools)} tool(s)  [dim]{where}[/]{tier}")
             for spec in tools:
                 console.print(f"    {config.name}__{spec.name}  [dim]{spec.description[:60]}[/]")
         except Exception as exc:
