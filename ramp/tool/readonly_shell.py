@@ -35,12 +35,15 @@ So the scanner is now quote-aware and single-pass: operators only count outside
 quotes, redirects are parsed rather than substring-matched (suppressing stderr is not
 writing; `> /dev/null` is not writing), and the refusal names the actual reason
 instead of claiming tools are available that the caller just watched be denied.
+
+The scanner itself lives in `shell_parse.py` now, shared with the risk classifier in
+`shell_risk.py`: one parse, two judges, and they cannot disagree about what is inside a
+string. This module keeps the lists and the refusals -- the *policy* of plan mode.
 """
 
 from __future__ import annotations
 
-import re
-import shlex
+from ramp.tool.shell_parse import Segment, ShellParse, git_subcommand, parse
 
 # Programs that only read. Deliberately short: a name earns its place by being something
 # a plan genuinely needs, not by being harmless in the common case.
@@ -100,204 +103,23 @@ READ_ONLY_GH_GROUPS = frozenset({
 # `node -v` every time, as anyone would.
 SAFE_INTERPRETER_FLAGS = frozenset({"--version", "-V", "-v", "--help", "-h"})
 
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
-
-
-def _scan_segments(command: str) -> tuple[list[str], str | None]:
-    """Split ``command`` into pipeline segments, quote-aware, judging operators.
-
-    Returns ``(segments, reason)`` -- reason is None when the operator layer is
-    clean, else why it is not. The ONE place quote state is tracked: splitting,
-    substitution detection and redirect parsing all happen in this single pass, so
-    they can never disagree about what is inside a string.
-
-    Redirect policy, per operator:
-      - fd duplication (``2>&1``, ``1>&2``) writes nothing new -- allowed, stripped.
-      - ``>`` / ``>>`` / ``&>`` allowed ONLY to ``/dev/null`` -- discarding output is
-        reading with the lights off, not writing.
-      - ``<`` reads -- allowed.
-      - heredocs (``<<``) stay refused: rare, cheap to refuse, and their bodies can
-        smuggle anything.
-    """
-    segments: list[str] = []
-    current: list[str] = []
-    in_single = in_double = False
-    i, n = 0, len(command)
-
-    def flush() -> None:
-        segments.append("".join(current))
-        current.clear()
-
-    while i < n:
-        ch = command[i]
-
-        if in_single:
-            current.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-
-        if in_double:
-            if ch == "\\" and i + 1 < n:
-                current.append(command[i : i + 2])
-                i += 2
-                continue
-            # Substitution is live inside double quotes.
-            if ch == "$" and command[i : i + 2] == "$(":
-                return [], "command substitution ($(...)) is refused while planning"
-            if ch == "`":
-                return [], "command substitution (backticks) is refused while planning"
-            current.append(ch)
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-
-        # -- outside quotes --
-        if ch == "\\" and i + 1 < n:
-            current.append(command[i : i + 2])
-            i += 2
-            continue
-        if ch == "'":
-            in_single = True
-            current.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            current.append(ch)
-            i += 1
-            continue
-        if ch == "$" and command[i : i + 2] == "$(":
-            return [], "command substitution ($(...)) is refused while planning"
-        if ch == "`":
-            return [], "command substitution (backticks) is refused while planning"
-        if ch == "<" and command[i : i + 2] == "<(":
-            return [], "process substitution (<(...)) is refused while planning"
-
-        # separators, longest first
-        two = command[i : i + 2]
-        if two in ("&&", "||"):
-            flush()
-            i += 2
-            continue
-        if ch in ("|", ";", "\n"):
-            flush()
-            i += 1
-            continue
-
-        # redirects: optional fd digit (only when it stands alone before the operator)
-        if ch in (">", "<", "&"):
-            fd = ""
-            if (
-                i > 0
-                and command[i - 1].isdigit()
-                and (i < 2 or command[i - 2] in " \t")
-                and current
-                and current[-1].isdigit()
-            ):
-                fd = current.pop()
-
-            if two == ">&" or command[i : i + 2] == "&>":
-                if command[i : i + 2] == "&>":
-                    op, i = "&>", i + 2
-                else:
-                    op, i = ">&", i + 2
-                # fd duplication: `2>&1`, `>&2` -- digits only
-                rest = command[i:].lstrip()
-                if op == ">&" and rest[:1].isdigit():
-                    i = n - len(rest) + 1
-                    continue  # duplication writes nothing new
-                target, i = _read_word(command, i)
-                if target == "/dev/null":
-                    continue
-                return [], f"redirects to {target or 'a file'!r}"
-            if two == "<<":
-                return [], "heredocs (<<) are refused while planning"
-            if two == ">|" or ch == ">":
-                i += 2 if two in (">>", ">|") else 1
-                target, i = _read_word(command, i)
-                if target == "/dev/null":
-                    continue
-                return [], f"redirects to {target or 'a file'!r}"
-            if ch == "<":
-                i += 1
-                _target, i = _read_word(command, i)
-                continue  # reading a file is reading
-            if ch == "&":
-                # lone & backgrounds; && was handled above
-                return [], "backgrounding (&) is refused while planning"
-            current.append(fd)  # unreachable in practice; keep the character
-
-        else:
-            current.append(ch)
-            i += 1
-            continue
-
-    if in_single or in_double:
-        return [], "unbalanced quotes"
-    flush()
-    return segments, None
-
-
-def _read_word(command: str, i: int) -> tuple[str, int]:
-    """The redirect target starting at ``i`` (skipping spaces), and the new index."""
-    n = len(command)
-    while i < n and command[i] in " \t":
-        i += 1
-    start = i
-    while i < n and command[i] not in " \t|&;<>\n":
-        i += 1
-    return command[start:i], i
-
-
-def _git_subcommand(words: list[str]) -> str | None:
-    """The subcommand of a git invocation, with global option values skipped."""
-    rest = words[1:]
-    i = 0
-    while i < len(rest):
-        word = rest[i]
-        if not word.startswith("-"):
-            return word
-        # `-C /repo` and `--git-dir /x` consume the next word; `--git-dir=/x` and
-        # `-C/repo` carry it attached and consume nothing extra.
-        bare = word.split("=", 1)[0]
-        if bare in _GIT_OPTION_WITH_VALUE and "=" not in word and word == bare:
-            i += 2
-            continue
-        if any(word.startswith(opt) and word != opt for opt in ("-C", "-c")):
-            i += 1
-            continue
-        i += 1
-    return None
-
-
-def _check_segment(segment: str) -> str | None:
+def _check_segment(segment: Segment) -> str | None:
     """Why this pipeline segment is not read-only, or None if it is."""
-    segment = segment.strip()
-    if not segment:
+    if not segment.raw:
         return None
-
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        return f"could not parse {segment[:60]!r}"
+    if segment.words is None:
+        return f"could not parse {segment.raw[:60]!r}"
+    words = list(segment.words)
     if not words:
-        return None
-
-    # `VAR=x cmd` -- skip the assignments and judge the program.
-    while words and _ASSIGNMENT.fullmatch(words[0]):
-        words = words[1:]
-    if not words:
-        return "a bare assignment changes the shell's state"
+        # `VAR=x cmd` was judged on the program; a bare assignment has none.
+        return "a bare assignment changes the shell's state" if segment.assignments else None
 
     program = words[0].rsplit("/", 1)[-1]
     if program not in READ_ONLY_PROGRAMS:
         return f"'{program}' is not on the read-only list"
 
     if program == "git":
-        sub = _git_subcommand(words)
+        sub = git_subcommand(words)
         if sub is None:
             return None  # bare `git` prints usage
         if sub not in READ_ONLY_GIT:
@@ -366,12 +188,41 @@ def check_read_only(command: str) -> str | None:
     one, because a refusal that misdescribes the rule teaches the model to try
     twenty-five variations instead of one correction (observed live).
     """
-    segments, reason = _scan_segments(command)
-    if reason is not None:
+    parsed = parse(command)
+    if (reason := _operator_refusal(parsed)) is not None:
         return reason
-    for segment in segments:
+    for segment in parsed.segments:
         if (why := _check_segment(segment)) is not None:
             return why
+    return None
+
+
+def _operator_refusal(parsed: ShellParse) -> str | None:
+    """The first operator the parse saw that plan mode refuses, in scan order.
+
+    Redirect policy: fd duplication (``2>&1``) writes nothing and never reaches the
+    events; ``>``/``>>``/``&>`` are allowed only to ``/dev/null`` -- discarding output
+    is reading with the lights off; ``<`` reads; heredocs stay refused: rare, cheap to
+    refuse, and their bodies can smuggle anything.
+    """
+    for event in parsed.events:
+        match event.kind:
+            case "subst_dollar":
+                return "command substitution ($(...)) is refused while planning"
+            case "subst_backtick":
+                return "command substitution (backticks) is refused while planning"
+            case "procsub_in":
+                return "process substitution (<(...)) is refused while planning"
+            case "procsub_out":
+                return "process substitution (>(...)) is refused while planning"
+            case "heredoc" | "herestring":
+                return "heredocs (<<) are refused while planning"
+            case "redirect_write" if event.detail != "/dev/null":
+                return f"redirects to {event.detail or 'a file'!r}"
+            case "background":
+                return "backgrounding (&) is refused while planning"
+            case "error":
+                return event.detail
     return None
 
 
