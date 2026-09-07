@@ -317,3 +317,20 @@ class TestMalformedInput:
         call = assemble_from_lines(lines).tool_calls[0]
         assert call.ok
         assert call.arguments == {"a": 1}
+
+
+class TestInStreamErrorsShareTheMarkers:
+    """The error envelope path used to test `"context" in message`; it now uses the
+    same predicate as the HTTP path, so the two cannot disagree."""
+
+    def test_an_in_stream_overflow_is_classified(self) -> None:
+        from ramp.provider.stream import _error_from_event
+
+        err = _error_from_event({"message": "the request exceeds the available context size"})
+        assert err.kind is LLMErrorKind.CONTEXT_OVERFLOW
+
+    def test_an_in_stream_rate_limit_is_not_overflow(self) -> None:
+        from ramp.provider.stream import _error_from_event
+
+        err = _error_from_event({"message": "rate limit: too many tokens this minute"})
+        assert err.kind is LLMErrorKind.PROVIDER_ERROR

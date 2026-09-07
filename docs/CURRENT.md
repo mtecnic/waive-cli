@@ -237,6 +237,18 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    value. Modelled on hermes-agent `agent/redact.py` and deepseek-harness
    `credentials-local`. `tests/test_agent_loop.py::TestToolResultsAreRedacted`,
    `tests/test_key_references.py`.
+8. **Overflow markers, `Retry-After`, reactive overflow recovery.**
+   `is_context_overflow` in `error/classifier.py` is the union of pi's and opencode's
+   marker lists as regexes with exclusions checked first (throttling text that
+   mentions tokens is not overflow), and the in-stream error path uses the same
+   predicate. `Retry-After` / `retry-after-ms` (seconds or an HTTP date) ride on the
+   error; the chain sleeps the server's number verbatim, refuses one above
+   `RetryPolicy.max_server_delay` (60s, pi's rule) and the endpoint's cooldown takes
+   it too. In the loop a `CONTEXT_OVERFLOW` refusal with nothing yielded compacts
+   once (or, without an engine, marks the budget over by the server's own numbers
+   and trims the oldest messages) and retries exactly once; never after output
+   started, never twice in a turn. `tests/test_overflow_recovery.py`,
+   `tests/test_error.py::TestOverflowPhrasings`, `tests/test_retry.py::TestTheServerSaysHowLong`.
 
 **Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
 print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after

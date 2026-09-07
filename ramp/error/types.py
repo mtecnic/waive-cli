@@ -138,6 +138,9 @@ class LLMError(Exception):
     provider: str | None = None
     status_code: int | None = None
     source: BaseException | None = None
+    #: Seconds the server asked us to wait (`Retry-After`), honoured by the chain and
+    #: the endpoint's cooldown, capped by `RetryPolicy.max_server_delay`.
+    retry_after: float | None = None
 
     def __post_init__(self) -> None:
         Exception.__init__(self, self.detail)

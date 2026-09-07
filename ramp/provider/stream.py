@@ -28,6 +28,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ramp.error.classifier import is_context_overflow
 from ramp.error.types import LLMError, LLMErrorKind, ToolError, ToolErrorKind
 from ramp.util.log import get_logger
 
@@ -424,7 +425,7 @@ def _error_from_event(payload: dict[str, Any] | str) -> LLMError:
     message = payload.get("message") or payload.get("detail") or json.dumps(payload)[:300]
     kind = (
         LLMErrorKind.CONTEXT_OVERFLOW
-        if "context" in str(message).lower()
+        if is_context_overflow(str(message))
         else LLMErrorKind.PROVIDER_ERROR
     )
     return LLMError(kind, str(message))

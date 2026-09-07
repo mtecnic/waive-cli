@@ -8,48 +8,126 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 from ramp.error.types import LLMError, LLMErrorKind, ToolError, ToolErrorKind
 
-# Substrings that providers use to signal a context-length problem. Checked
-# case-insensitively against the response body; vLLM, llama.cpp and OpenAI all
-# phrase this differently and none of them use a distinct status code.
-_CONTEXT_OVERFLOW_MARKERS = (
-    "context length",
-    "context_length_exceeded",
-    "maximum context",
-    "too many tokens",
-    "reduce the length",
-    "longer than the maximum",
-    "exceed the maximum",  # also matches "exceeds the maximum"
-    "maximum allowed",
-    "max_model_len",
-    "decrease the",
+# How providers phrase a context-length problem. None of them use a distinct status
+# code, and the phrasings diverge enough that a short substring list missed most of
+# them. The union of pi's and opencode's lists plus the ones ramp had, as regexes so
+# the numbers in "maximum context length is 65536 tokens" do not matter. Checked
+# case-insensitively, exclusions first: a Bedrock-style "Too many tokens, please wait"
+# is throttling, not overflow, and retrying it is right where compacting is wrong.
+OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"prompt is too long",                                            # Anthropic
+        r"request[_ ]too[_ ]large|request entity too large",              # 413 bodies
+        r"input is too long for requested model",                         # Bedrock
+        r"exceeds the context window",                                    # OpenAI
+        r"exceeds (?:the )?(?:model'?s )?maximum context length",         # OpenAI-compatible
+        r"input token count.*exceeds the maximum",                        # Gemini
+        r"tokens in request more than max tokens allowed",
+        r"maximum prompt length is \d+",                                  # xAI
+        r"reduce the length of the messages",                             # Groq, vLLM
+        r"maximum context length is [\d,]+ tokens",                       # OpenRouter, vLLM
+        r"exceeds (?:the )?maximum allowed input length",
+        r"input \(\d+ tokens\) is longer than the model'?s context length",  # Together
+        r"exceeds the limit of \d+",                                      # Copilot
+        r"exceeds the available context size",                            # llama.cpp
+        r"greater than the context length",                               # LM Studio
+        r"context window exceeds limit",                                  # MiniMax
+        r"exceeded model token limit",                                    # Kimi
+        r"too large for model with \d+ maximum context length",           # Mistral
+        r"prompt has [\d,]+ tokens?, but the configured context size",    # DeepSeek
+        r"model_context_window_exceeded",                                 # z.ai
+        r"prompt too long; exceeded (?:max )?context length",             # Ollama
+        r"range of input length should be",                               # DashScope
+        r"context length is only \d+ tokens",
+        r"input length.*exceeds.*context length",                         # vLLM
+        r"context[_ ]length[_ ]exceeded|too many tokens|token limit exceeded",
+        r"tokens \+ .*max_new_tokens.* must be <=",                        # TGI
+        # ramp's original substrings, kept
+        r"max_model_len|longer than the maximum|exceeds? the maximum|maximum allowed|decrease the|maximum context|context length",
+    )
+)
+
+NON_OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (r"^(?:throttling ?error|service ?unavailable)\b", r"rate limit", r"too many requests")
 )
 
 
-def classify_status(status_code: int, body: str, provider: str | None = None) -> LLMError:
-    """Classify a non-2xx HTTP response from a chat-completions endpoint."""
-    lowered = body.lower()
+def is_context_overflow(message: str) -> bool:
+    """Whether an error message means the prompt did not fit. One predicate for the
+    HTTP path and the in-stream error envelope, so the two cannot disagree."""
+    text = message or ""
+    if any(p.search(text) for p in NON_OVERFLOW_PATTERNS):
+        return False
+    return any(p.search(text) for p in OVERFLOW_PATTERNS)
+
+
+def _retry_after(headers: Mapping[str, str] | None) -> float | None:
+    """Seconds the server asked us to wait, from `retry-after-ms` or `Retry-After`
+    (seconds or an HTTP date). Garbage is None; a past date is 0."""
+    if not headers:
+        return None
+    lowered = {k.lower(): v for k, v in headers.items()}
+    if (ms := lowered.get("retry-after-ms")) is not None:
+        try:
+            return max(0.0, float(ms) / 1000.0)
+        except ValueError:
+            pass
+    raw = lowered.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
+def classify_status(
+    status_code: int,
+    body: str,
+    provider: str | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> LLMError:
+    """Classify a non-2xx HTTP response from a chat-completions endpoint.
+
+    ``headers`` carries `Retry-After` into the error, where the retry policy and the
+    endpoint's cooldown honour it instead of guessing.
+    """
+    wait = _retry_after(headers)
+    message = _extract_message(body)
 
     if status_code == 429:
-        return LLMError(LLMErrorKind.RATE_LIMIT, _extract_message(body), provider, status_code)
+        return LLMError(LLMErrorKind.RATE_LIMIT, message, provider, status_code, retry_after=wait)
     if status_code in (401, 403):
-        return LLMError(LLMErrorKind.AUTH, _extract_message(body), provider, status_code)
-    if status_code == 400 and any(m in lowered for m in _CONTEXT_OVERFLOW_MARKERS):
-        return LLMError(
-            LLMErrorKind.CONTEXT_OVERFLOW, _extract_message(body), provider, status_code
-        )
+        return LLMError(LLMErrorKind.AUTH, message, provider, status_code)
+    if status_code in (400, 413) and (is_context_overflow(message) or (status_code == 413 and not body.strip())):
+        return LLMError(LLMErrorKind.CONTEXT_OVERFLOW, message, provider, status_code)
     if status_code >= 500:
-        return LLMError(LLMErrorKind.PROVIDER_ERROR, _extract_message(body), provider, status_code)
+        return LLMError(LLMErrorKind.PROVIDER_ERROR, message, provider, status_code, retry_after=wait)
 
     return LLMError(
         LLMErrorKind.PROVIDER_ERROR,
-        f"HTTP {status_code}: {_extract_message(body)}",
+        f"HTTP {status_code}: {message}",
         provider,
         status_code,
+        retry_after=wait,
     )
 
 
@@ -62,7 +140,9 @@ def classify_exception(exc: BaseException, provider: str | None = None) -> LLMEr
     if isinstance(exc, httpx.TimeoutException):
         return LLMError(LLMErrorKind.TIMEOUT, str(exc) or "request timed out", provider, source=exc)
     if isinstance(exc, httpx.HTTPStatusError):
-        return classify_status(exc.response.status_code, _safe_text(exc.response), provider)
+        return classify_status(
+            exc.response.status_code, _safe_text(exc.response), provider, exc.response.headers
+        )
     if isinstance(exc, httpx.TransportError):
         # Covers ConnectError, ReadError, RemoteProtocolError (mid-stream disconnect).
         return LLMError(

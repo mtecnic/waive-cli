@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 from ramp.error.retry import RetryPolicy
@@ -54,6 +54,10 @@ class EndpointHealth:
         self.total_failures += 1
         self.last_error = str(error)
 
+        if error.retry_after is not None:
+            # The server said how long. Its number beats the guessed cooldown.
+            self.cooldown_until = now + min(error.retry_after, 600.0)
+            return
         base = RATE_LIMIT_COOLDOWN if error.kind is LLMErrorKind.RATE_LIMIT else DEFAULT_COOLDOWN
         # Back off further the longer an endpoint keeps failing, capped at 10 minutes.
         multiplier = min(2 ** (self.consecutive_failures - 1), 10)
@@ -147,12 +151,13 @@ class FallbackChain:
 
         for attempt in range(max(1, self.retry.max_attempts)):
             if attempt:
-                delay = self.retry.delay_for(attempt - 1)
+                delay = self._delay_after(errors, attempt - 1)
                 log.warning(
-                    "every endpoint failed; retrying the chain in %.1fs (attempt %d of %d)",
+                    "every endpoint failed; retrying the chain in %.1fs (attempt %d of %d)%s",
                     delay, attempt + 1, self.retry.max_attempts,
+                    " as the server asked" if _told(errors) is not None else "",
                 )
-                await asyncio.sleep(delay)
+                await _sleep(delay)
 
             errors = []
             served = [False]
@@ -164,6 +169,16 @@ class FallbackChain:
                 break
 
         raise _combined_error(errors)
+
+    def _delay_after(self, errors: list[tuple[str, LLMError]], attempt: int) -> float:
+        """The server's number when it gave one -- verbatim, capped by the policy,
+        which raises past the cap -- else the policy's own backoff."""
+        told = _told(errors)
+        if told is not None:
+            delay = self.retry.server_delay(told)
+            if delay is not None:
+                return delay
+        return self.retry.delay_for(attempt)
 
     async def _attempt(
         self,
@@ -226,6 +241,18 @@ class FallbackChain:
         raise LLMError(LLMErrorKind.MALFORMED_RESPONSE, "chain produced no completion")
 
 
+#: Seam for tests: recorded, never slept, so a retry test reads no clock.
+_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+
+def _told(errors: list[tuple[str, LLMError]]) -> LLMError | None:
+    """The error carrying the longest server-requested wait, if any did."""
+    with_wait = [e for _, e in errors if e.retry_after is not None]
+    if not with_wait:
+        return None
+    return max(with_wait, key=lambda e: e.retry_after or 0.0)
+
+
 def _combined_error(errors: list[tuple[str, LLMError]]) -> LLMError:
     if not errors:
         return LLMError(LLMErrorKind.PROVIDER_ERROR, "no endpoints were available")
@@ -239,4 +266,9 @@ def _combined_error(errors: list[tuple[str, LLMError]]) -> LLMError:
         if all(e.is_retryable for _, e in errors)
         else LLMErrorKind.PROVIDER_ERROR
     )
-    return LLMError(kind, f"all {len(errors)} endpoints failed -- {summary}")
+    told = _told(errors)
+    return LLMError(
+        kind,
+        f"all {len(errors)} endpoints failed -- {summary}",
+        retry_after=told.retry_after if told else None,
+    )

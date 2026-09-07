@@ -30,6 +30,10 @@ class RetryPolicy:
     base_delay: float = 1.0
     max_delay: float = 30.0
     jitter: bool = True
+    #: The longest wait a server may ask for. Past it the error is raised instead of
+    #: slept on (pi does the same): a minute of nothing is a wait, an hour is a
+    #: failure the user should see.
+    max_server_delay: float = 60.0
 
     def delay_for(self, attempt: int) -> float:
         """Delay before the attempt numbered ``attempt`` (0-indexed retry count)."""
@@ -37,6 +41,23 @@ class RetryPolicy:
         if self.jitter:
             delay *= random.uniform(0.5, 1.5)
         return delay
+
+    def server_delay(self, error: LLMError) -> float | None:
+        """What the server asked us to wait, verbatim -- no jitter, no doubling --
+        or None when it said nothing. Raises when the ask exceeds the cap."""
+        told = error.retry_after
+        if told is None:
+            return None
+        if told > self.max_server_delay:
+            raise LLMError(
+                error.kind,
+                f"server asked to wait {told:.0f}s (max {self.max_server_delay:.0f}s): "
+                f"{error.detail}",
+                error.provider,
+                error.status_code,
+                retry_after=told,
+            )
+        return told
 
     async def execute(self, factory: Callable[[], Awaitable[T]]) -> T:
         """Run ``factory()`` until it succeeds, is non-retryable, or attempts run out.
@@ -55,7 +76,8 @@ class RetryPolicy:
                     raise
                 if attempt == self.max_attempts - 1:
                     raise
-                delay = self.delay_for(attempt)
+                told = self.server_delay(exc) if isinstance(exc, LLMError) else None
+                delay = told if told is not None else self.delay_for(attempt)
                 log.warning(
                     "attempt %d/%d failed (%s); retrying in %.1fs",
                     attempt + 1,

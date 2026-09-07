@@ -115,6 +115,14 @@ class TurnStats:
     completion_tokens: int = 0
     tool_calls: int = 0
     extensions: int = 0
+    # Overflow recovery is attempted once per turn: the endpoint refused a request the
+    # local count said would fit, history was compacted or trimmed, and the request
+    # was sent again. A second refusal in the same turn is surfaced, not retried.
+    overflow_recovered: bool = False
+    # Whether the current sample has yielded anything. Recovery never happens after
+    # output started: splicing a second attempt onto delivered text is the bug the
+    # retry policy's factory signature exists to prevent.
+    output_started: bool = False
     # Consecutive rounds that issued exactly one batchable call. Across every archived
     # session 67% of tool-issuing rounds carried a single call; in the one that hit the
     # iteration ceiling six times it was 83%, with `max_parallel_tools` sitting at 4.
@@ -321,41 +329,16 @@ class AgentLoop:
             # to be told so, and the loop then treats that error as a step to recover
             # from. Dropping the oldest messages is lossy and says so out loud.
             if not usage.fits():
-                history, dropped = budgeting.trim_to_fit(history, usage)
-                if dropped:
-                    # Persisted, marker-first (mirrors compaction's summary-then-hide
-                    # ordering: a crash between the two leaves a harmless duplicate
-                    # marker, never silently-vanished rows). Without persistence the
-                    # SAME rows were re-dropped every iteration while the model was
-                    # told nothing -- observed climbing 102%..123% on a subagent that
-                    # also had no compaction engine.
-                    notice = budgeting.trim_notice(len(dropped))
-                    stored_notice = await self.store.add_message(session_id, notice)
-                    dropped_ids = [m.id for m in dropped if m.id is not None]
-                    await self.store.hide_messages(dropped_ids)
-                    await self.store.flag_messages(dropped_ids, TRIMMED_FLAG)
-                    history = [*history, stored_notice] if stored_notice else history
-                    await actor.publish(
-                        ev.StatusEvent(
-                            f"context full -- dropped {len(dropped)} old message(s) to fit",
-                            "warning",
-                        )
-                    )
-                    usage = await self._measure(history, system, resolved, note=note)
+                history, usage, _dropped = await self._trim_persisted(
+                    actor, session_id, history, usage, system, resolved, note
+                )
 
             await actor.publish(
                 ev.TurnStart(session_id, stats.iterations, resolved.ref)
             )
 
-            completion = await self._sample(
-                actor,
-                resolved,
-                system,
-                history,
-                cancel,
-                stats,
-                note=note,
-                step=step,
+            completion, history, usage = await self._sample_recovering(
+                actor, session_id, resolved, system, history, usage, cancel, stats, note, step
             )
             # The next request is routine unless something below says otherwise.
             step = Step.ROUTINE
@@ -413,6 +396,120 @@ class AgentLoop:
             files_changed=list(stats.files_changed),
             hit_iteration_limit=hit_limit,
         )
+
+    async def _trim_persisted(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        history: list[Message],
+        usage: Budget,
+        system: str,
+        resolved: ResolvedModel,
+        note: str,
+    ) -> tuple[list[Message], Budget, list[Message]]:
+        """Drop the oldest messages until ``usage`` fits, and make it stick.
+
+        Persisted, marker-first (mirrors compaction's summary-then-hide ordering: a
+        crash between the two leaves a harmless duplicate marker, never
+        silently-vanished rows). Without persistence the SAME rows were re-dropped
+        every iteration while the model was told nothing -- observed climbing
+        102%..123% on a subagent that also had no compaction engine.
+        """
+        history, dropped = budgeting.trim_to_fit(history, usage)
+        if not dropped:
+            return history, usage, []
+        notice = budgeting.trim_notice(len(dropped))
+        stored_notice = await self.store.add_message(session_id, notice)
+        dropped_ids = [m.id for m in dropped if m.id is not None]
+        await self.store.hide_messages(dropped_ids)
+        await self.store.flag_messages(dropped_ids, TRIMMED_FLAG)
+        history = [*history, stored_notice] if stored_notice else history
+        await actor.publish(
+            ev.StatusEvent(
+                f"context full -- dropped {len(dropped)} old message(s) to fit", "warning"
+            )
+        )
+        usage = await self._measure(history, system, resolved, note=note)
+        return history, usage, dropped
+
+    async def _sample_recovering(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        resolved: ResolvedModel,
+        system: str,
+        history: list[Message],
+        usage: Budget,
+        cancel: asyncio.Event,
+        stats: TurnStats,
+        note: str,
+        step: Step,
+    ) -> tuple[Completion, list[Message], Budget]:
+        """Sample, and if the endpoint refuses the prompt as too long, make room and
+        try exactly once more.
+
+        The local count said the request fit and the server said it did not, so the
+        count is wrong by an unknown amount. Compaction frees the most; when there is
+        no engine, or it freed nothing, the budget is marked over by the server's own
+        numbers and the oldest messages are trimmed. Never after output has started,
+        never twice in a turn. Modelled on pi's one-shot overflow recovery.
+        """
+        try:
+            return await self._sample(actor, resolved, system, history, cancel, stats, note=note, step=step), history, usage
+        except LLMError as exc:
+            if (
+                exc.kind is not LLMErrorKind.CONTEXT_OVERFLOW
+                or stats.overflow_recovered
+                or stats.output_started
+            ):
+                raise
+            stats.overflow_recovered = True
+            await actor.publish(
+                ev.StatusEvent(
+                    "the endpoint reported a context overflow; compacting and retrying once",
+                    "warning",
+                )
+            )
+            history, usage, freed = await self._recover_overflow(
+                actor, session_id, history, usage, system, resolved, note, exc
+            )
+            if not freed:
+                raise
+        completion = await self._sample(
+            actor, resolved, system, history, cancel, stats, note=note, step=step
+        )
+        return completion, history, usage
+
+    async def _recover_overflow(
+        self,
+        actor: SessionActor,
+        session_id: str,
+        history: list[Message],
+        usage: Budget,
+        system: str,
+        resolved: ResolvedModel,
+        note: str,
+        error: LLMError,
+    ) -> tuple[list[Message], Budget, bool]:
+        """Free room after a refused request: compact, else trim. Returns whether
+        anything was freed -- retrying with nothing freed reproduces the failure."""
+        if self.compaction is not None:
+            try:
+                performed = await self._maybe_compact(
+                    actor, session_id, history, usage, trigger=CompactionTrigger.OVERFLOW
+                )
+            except Exception as exc:  # the summariser itself can fail; trimming remains
+                log.warning("compaction after an overflow failed: %s", exc)
+                performed = False
+            if performed:
+                history = await self.store.get_messages(session_id)
+                usage = await self._measure(history, system, resolved, note=note)
+                return history, usage, True
+        over = usage.assume_over(budgeting.overflow_shortfall(error.detail, usage.used))
+        history, usage, dropped = await self._trim_persisted(
+            actor, session_id, history, over, system, resolved, note
+        )
+        return history, usage, bool(dropped)
 
     # --- sampling ------------------------------------------------------------------
 
@@ -494,9 +591,12 @@ class AgentLoop:
         )
 
         completion = None
+        stats.output_started = False
         async for event in self.providers.stream(request, resolved):
             _check_cancel(cancel)
 
+            if isinstance(event, (TextDelta, ReasoningDelta, ToolCallStarted)):
+                stats.output_started = True
             if isinstance(event, TextDelta):
                 actor.publish_nowait(ev.TextDeltaEvent(event.text))
             elif isinstance(event, ReasoningDelta):
@@ -927,10 +1027,14 @@ class AgentLoop:
         session_id: str,
         history: list[Message],
         usage: Budget,
+        *,
+        trigger: CompactionTrigger | None = None,
     ) -> bool:
+        """``trigger`` overrides the policy's own reading of ``usage``: after the
+        endpoint has refused the request, the budget still says it fits."""
         if self.compaction is None:
             return False
-        trigger = CompactionEngine.trigger_for(usage, self.compaction.threshold)
+        trigger = trigger or CompactionEngine.trigger_for(usage, self.compaction.threshold)
         # Overflow is worth compacting for even below the pressure threshold: the
         # request does not fit as it stands, so declining to act guarantees the failure.
         if trigger is not CompactionTrigger.OVERFLOW and not self.compaction.should_compact(

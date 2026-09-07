@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ramp.session.context import (
@@ -122,6 +123,18 @@ class Budget:
     def usage(self) -> TokenUsage:
         """The shape the status bar and headless renderer already consume."""
         return TokenUsage(used=self.used, window=self.window, measured=self.measured)
+
+    def assume_over(self, shortfall: int) -> Budget:
+        """A copy that is over by ``shortfall`` tokens, whatever the count said.
+
+        For the request the server refused: the local count said it fit and the
+        server said it did not, so the count is wrong by an unknown amount -- an
+        estimate in place of a measurement, a `/tokenize` that disagrees with the
+        chat template, a `context_window_cap` set above the truth. The refusal is the
+        measurement that counts, and `trim_to_fit` needs a budget that reflects it.
+        """
+        window = max(self.reserve, self.used + self.reserve - max(1, shortfall))
+        return replace(self, window=window)
 
     def describe(self) -> str:
         items = ", ".join(f"{k} {v:,}" for k, v in sorted(self.parts.items()) if v)
@@ -268,6 +281,27 @@ def trim_to_fit(
         dropped, freed, budget.describe(),
     )
     return kept, removed_messages
+
+
+_OVERFLOW_NUMBERS: tuple[re.Pattern[str], ...] = (
+    # vLLM / OpenAI: "maximum context length is 65536 tokens. However, you requested 66000 tokens"
+    re.compile(r"maximum context length is ([\d,]+) tokens.*?requested ([\d,]+) tokens", re.I | re.S),
+    # vLLM: "Input length (66000) exceeds model's maximum context length (65536)"
+    re.compile(r"input length \(([\d,]+)\) exceeds.*?\(([\d,]+)\)", re.I | re.S),
+)
+
+
+def overflow_shortfall(detail: str, used: int) -> int:
+    """How far over the request was, from the server's own numbers when it gave
+    them, else a tenth of what was counted. Never less than one token."""
+    for pattern in _OVERFLOW_NUMBERS:
+        match = pattern.search(detail or "")
+        if not match:
+            continue
+        a, b = (int(g.replace(",", "")) for g in match.groups())
+        maximum, requested = (a, b) if "maximum" in pattern.pattern[:20] else (b, a)
+        return max(1, requested - maximum + TEMPLATE_OVERHEAD)
+    return max(1, used // 10)
 
 
 def trim_notice(count: int) -> Message:

@@ -182,7 +182,9 @@ class Endpoint:
                 return models
 
         if response.status_code != 200:
-            raise classify_status(response.status_code, response.text, self.name)
+            raise classify_status(
+                response.status_code, response.text, self.name, response.headers
+            )
         return []
 
     async def count_tokens(self, text: str, model: str) -> int | None:
@@ -266,7 +268,9 @@ class Endpoint:
             ) as response:
                 if response.status_code != 200:
                     body = (await response.aread()).decode("utf-8", "replace")
-                    raise classify_status(response.status_code, body, self.name)
+                    raise classify_status(
+                        response.status_code, body, self.name, response.headers
+                    )
 
                 events = parse_sse(response.aiter_lines())
                 # The server answers with headers at once and the first chunk after
@@ -343,7 +347,9 @@ class Endpoint:
             raise classify_exception(exc, self.name) from exc
 
         if response.status_code != 200:
-            raise classify_status(response.status_code, response.text, self.name)
+            raise classify_status(
+                response.status_code, response.text, self.name, response.headers
+            )
 
         try:
             payload = response.json()

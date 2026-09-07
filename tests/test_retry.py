@@ -130,3 +130,83 @@ class TestOutputIsNeverSpliced:
 
         assert endpoint.attempts == 1
         assert text == "half a sentence", "the delivered text must not be duplicated"
+
+
+class TestTheServerSaysHowLong:
+    """`Retry-After` is honoured instead of the policy's own backoff, and an
+    endpoint's cooldown takes the server's number too."""
+
+    @staticmethod
+    def endpoint(*bodies):  # type: ignore[no-untyped-def]
+        import httpx
+
+        from tests.scripted import ScriptedProvider
+
+        provider = ScriptedProvider(*bodies)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handler))
+        return Endpoint("lan", "http://lan.invalid", client=client), provider
+
+    async def test_retry_after_is_honoured_instead_of_backoff(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from ramp.provider import fallback as fb
+        from tests.scripted import refusal, text_turn
+
+        slept: list[float] = []
+
+        async def record(delay: float) -> None:
+            slept.append(delay)
+
+        monkeypatch.setattr(fb, "_sleep", record)
+        ep, provider = self.endpoint(refusal(429, "slow", **{"Retry-After": "0"}), text_turn("ok"))
+        chain = FallbackChain([ep], retry=RetryPolicy(max_attempts=3, base_delay=5.0, jitter=False))
+        assert await drain(chain) == "ok"
+        assert slept == [0.0] and provider.turns == 2
+
+    async def test_retry_after_ms_is_honoured(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from ramp.provider import fallback as fb
+        from tests.scripted import refusal, text_turn
+
+        slept: list[float] = []
+
+        async def record(delay: float) -> None:
+            slept.append(delay)
+
+        monkeypatch.setattr(fb, "_sleep", record)
+        ep, _ = self.endpoint(refusal(503, "busy", **{"retry-after-ms": "250"}), text_turn("ok"))
+        chain = FallbackChain([ep], retry=RetryPolicy(max_attempts=2, base_delay=5.0, jitter=False))
+        assert await drain(chain) == "ok"
+        assert slept == [0.25]
+
+    async def test_a_delay_past_the_cap_is_refused_without_waiting(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from ramp.provider import fallback as fb
+        from tests.scripted import refusal, text_turn
+
+        slept: list[float] = []
+
+        async def record(delay: float) -> None:
+            slept.append(delay)
+
+        monkeypatch.setattr(fb, "_sleep", record)
+        ep, provider = self.endpoint(refusal(429, "later", **{"Retry-After": "120"}), text_turn("ok"))
+        chain = FallbackChain([ep], retry=RetryPolicy(max_attempts=3, base_delay=0.0, jitter=False, max_server_delay=60.0))
+        with pytest.raises(LLMError, match="120s"):
+            await drain(chain)
+        assert slept == [] and provider.turns == 1
+
+    def test_health_cooldown_takes_the_servers_number(self) -> None:
+        from ramp.provider.fallback import EndpointHealth
+
+        health = EndpointHealth()
+        health.record_failure(LLMError(LLMErrorKind.RATE_LIMIT, "x", retry_after=7.0), now=100.0)
+        assert health.cooldown_until == 107.0
+        guessed = EndpointHealth()
+        guessed.record_failure(LLMError(LLMErrorKind.RATE_LIMIT, "x"), now=100.0)
+        assert guessed.cooldown_until > 107.0
+
+    def test_a_combined_error_keeps_the_longest_retry_after(self) -> None:
+        from ramp.provider.fallback import _combined_error
+
+        combined = _combined_error([
+            ("a", LLMError(LLMErrorKind.RATE_LIMIT, "x", retry_after=3.0)),
+            ("b", LLMError(LLMErrorKind.RATE_LIMIT, "y", retry_after=5.0)),
+        ])
+        assert combined.retry_after == 5.0

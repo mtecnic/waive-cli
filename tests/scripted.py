@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import httpx
 
 from ramp.agent.loop import AgentLoop
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
+from ramp.session.message import Message
 from ramp.session.store import SessionStore
 
 
@@ -59,10 +60,35 @@ def tool_turn(*calls: tuple[str, str, dict]) -> bytes:
     return body.encode()
 
 
-class ScriptedProvider:
-    """Serves a queue of prepared SSE bodies, recording each request."""
+def refusal(status: int, body: str = "", **headers: str) -> httpx.Response:
+    """A non-200 answer a scripted provider can serve, headers included."""
+    return httpx.Response(status, content=body.encode(), headers=headers)
 
-    def __init__(self, *bodies: bytes) -> None:
+
+#: vLLM's real phrasing for a prompt that does not fit.
+OVERFLOW_400 = refusal(
+    400,
+    '{"object":"error","message":"This model\'s maximum context length is 100000 tokens. '
+    "However, you requested 100120 tokens (96120 in the messages, 4000 in the completion). "
+    'Please reduce the length of the messages or completion.","type":"BadRequestError"}',
+)
+
+
+def in_stream_error(message: str, *, after_text: str = "") -> bytes:
+    """An SSE body that opens normally and then carries an error envelope, the way
+    a server that has already answered 200 reports a failure."""
+    body = chunk({"role": "assistant", "content": ""})
+    if after_text:
+        body += chunk({"content": after_text})
+    body += "data: " + json.dumps({"error": {"message": message}}) + "\n\n"
+    return body.encode()
+
+
+class ScriptedProvider:
+    """Serves a queue of prepared SSE bodies -- or whole responses -- recording each
+    request."""
+
+    def __init__(self, *bodies: bytes | httpx.Response) -> None:
         self.bodies = list(bodies)
         self.requests: list[dict] = []
 
@@ -76,6 +102,8 @@ class ScriptedProvider:
 
         self.requests.append(json.loads(request.content))
         body = self.bodies.pop(0) if self.bodies else text_turn("done")
+        if isinstance(body, httpx.Response):
+            return body
         return httpx.Response(200, content=body)
 
     @property
@@ -88,15 +116,23 @@ class ScriptedProvider:
 
 
 async def run_turn(
-    store: SessionStore, loop: AgentLoop, prompt: str, session_id: str = "s1"
+    store: SessionStore,
+    loop: AgentLoop,
+    prompt: str,
+    session_id: str = "s1",
+    seed: Sequence[Message] = (),
 ) -> list:
     """Run one turn through a real actor and collect its events.
 
     ``session_id`` is a parameter because a test that runs two turns against one store
     otherwise trips the sessions.id unique constraint -- which reads as a mysterious
-    IntegrityError rather than "you asked for the same session twice".
+    IntegrityError rather than "you asked for the same session twice". ``seed`` is
+    history added before the prompt, for tests that need compaction or trimming to
+    have something to work with.
     """
     session = await store.create_session(session_id=session_id)
+    for message in seed:
+        await store.add_message(session.id, message)
     collected: list = []
 
     actor = SessionActor(session.id, loop.run_turn)

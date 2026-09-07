@@ -262,3 +262,85 @@ class TestTheGateThatWouldHaveCaughtThis:
         from uncalled import ALLOWED
 
         assert all(reason.strip() for reason in ALLOWED.values())
+
+
+class TestOverflowPhrasings:
+    """The marker list used to be ten substrings; providers phrase this many ways."""
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "This model's maximum context length is 65536 tokens. However, you requested 66000 tokens",
+            "the request exceeds the available context size",
+            "prompt is greater than the context length",
+            "prompt too long; exceeded context length",
+            "This endpoint's maximum context length is 8192 tokens",
+            "Input validation error: `inputs` tokens + `max_new_tokens` must be <= 4096",
+            "Input (66000 tokens) is longer than the model's context length (65536 tokens)",
+            "Please reduce the length of the messages or completion",
+            "Prompt is too large for model with 32000 maximum context length",
+            "Range of input length should be [1, 30000]",
+            "prompt has 70000 tokens, but the configured context size is 65536 tokens",
+            "Input token count (70000) exceeds the maximum number of tokens allowed",
+            "prompt is too long: 250000 tokens > 200000 maximum",
+            "context_length_exceeded",
+            "Request too large for this model",
+        ],
+    )
+    def test_each_phrasing_is_overflow(self, message: str) -> None:
+        from ramp.error.classifier import is_context_overflow
+
+        assert is_context_overflow(message), message
+
+    def test_413_is_overflow_even_with_no_body(self) -> None:
+        assert classify_status(413, "").kind is LLMErrorKind.CONTEXT_OVERFLOW
+        assert classify_status(413, '{"error":{"message":"request_too_large"}}').kind is LLMErrorKind.CONTEXT_OVERFLOW
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"error":{"message":"Rate limit exceeded: too many tokens per minute"}}',
+            '{"error":{"message":"ThrottlingError: Too many tokens, please wait before trying again."}}',
+            '{"error":{"message":"Too many requests; the context length is fine"}}',
+        ],
+    )
+    def test_throttling_that_mentions_tokens_is_not_overflow(self, body: str) -> None:
+        assert classify_status(400, body).kind is LLMErrorKind.PROVIDER_ERROR
+
+
+class TestRetryAfter:
+    def test_seconds_are_captured(self) -> None:
+        err = classify_status(429, "slow", "lan", {"Retry-After": "7"})
+        assert err.kind is LLMErrorKind.RATE_LIMIT and err.retry_after == 7.0
+
+    def test_milliseconds_win_over_seconds(self) -> None:
+        err = classify_status(429, "", None, {"retry-after-ms": "250", "Retry-After": "7"})
+        assert err.retry_after == 0.25
+
+    def test_a_past_http_date_yields_zero(self) -> None:
+        err = classify_status(503, "", None, {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"})
+        assert err.retry_after == 0.0
+
+    def test_garbage_is_ignored(self) -> None:
+        assert classify_status(429, "", None, {"Retry-After": "soon"}).retry_after is None
+        assert classify_status(429, "", None, None).retry_after is None
+
+    def test_a_503_carries_it_too(self) -> None:
+        assert classify_status(503, "", None, {"Retry-After": "3"}).retry_after == 3.0
+
+
+class TestTheServerSaysHowLong:
+    def test_a_delay_within_the_cap_is_used_verbatim(self) -> None:
+        from ramp.error.retry import RetryPolicy
+
+        policy = RetryPolicy(max_server_delay=60.0)
+        assert policy.server_delay(LLMError(LLMErrorKind.RATE_LIMIT, "x", retry_after=12.5)) == 12.5
+        assert policy.server_delay(LLMError(LLMErrorKind.RATE_LIMIT, "x")) is None
+
+    def test_a_delay_above_the_cap_is_refused(self) -> None:
+        from ramp.error.retry import RetryPolicy
+
+        with pytest.raises(LLMError, match=r"120s.*60s"):
+            RetryPolicy(max_server_delay=60.0).server_delay(
+                LLMError(LLMErrorKind.RATE_LIMIT, "later", retry_after=120.0)
+            )

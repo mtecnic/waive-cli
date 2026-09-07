@@ -225,3 +225,33 @@ class TestItReplacesTheOldUnderCount:
         pretty = len(json.dumps(tools, indent=2))
         assert compact < pretty
         assert await schema_tokens(tools) < pretty
+
+
+class TestTheServersRefusal:
+    """After the endpoint refuses a request the local count said would fit."""
+
+    def test_assume_over_makes_a_fitting_budget_trimmable(self) -> None:
+        msgs = history(20, size=400)
+        fitting = Budget(window=65536, parts={"conversation": 8000})
+        assert fitting.fits()
+        over = fitting.assume_over(500)
+        assert over.remaining == -500
+        kept, dropped = trim_to_fit(msgs, over)
+        assert dropped and len(kept) >= 4
+
+    def test_the_servers_numbers_set_the_shortfall(self) -> None:
+        from ramp.session.budget import TEMPLATE_OVERHEAD, overflow_shortfall
+
+        detail = (
+            "This model's maximum context length is 65536 tokens. However, you requested "
+            "66000 tokens (62000 in the messages, 4000 in the completion)."
+        )
+        assert overflow_shortfall(detail, used=50000) == 66000 - 65536 + TEMPLATE_OVERHEAD
+        vllm = "Input length (70000) exceeds model's maximum context length (65536)"
+        assert overflow_shortfall(vllm, used=50000) == 70000 - 65536 + TEMPLATE_OVERHEAD
+
+    def test_an_unparseable_message_falls_back_to_a_tenth(self) -> None:
+        from ramp.session.budget import overflow_shortfall
+
+        assert overflow_shortfall("nope", used=50000) == 5000
+        assert overflow_shortfall("", used=3) == 1
