@@ -498,6 +498,81 @@ so the files were never the gap. What follows closes the harness gaps the list e
    than tolerated. Modelled on hermes-agent `tools/skills_guard.py`'s pattern
    families, without its trust tiers, verdicts and scan cache.
 
+3. **`ramp skills add`** (`ramp/context/skill_install.py`; `ramp skills` is now a
+   group: `list [task]`, `add`, `remove`, `update`). A source is `owner/repo[/sub/
+   path][#ref]`, a git URL, a URL to one `SKILL.md`, or a local path; it is fetched
+   into staging by a shallow clone through `ramp/util/git.py` (a sha must be the
+   full forty characters -- a remote will not serve a short one), the skills in it
+   are found by the loader's own rule, each is scanned, and the card shows the
+   description, files, any collision with a packaged or corpus skill, and the
+   findings before `install <name>? [y/N]`. `--yes` installs through medium and low
+   findings and stops with exit 3 on a high one unless `--force`, the posture the
+   user chose. Installed skills are always `<skills_dir>/<name>/SKILL.md`, whatever
+   form the source used, and `installed.json` records source, commit, content hash
+   and finding ids -- never excerpts -- so `update` can tell a changed skill by hash
+   and a manifest cannot become a secrets log. The manifest's `path` must equal the
+   name on every read and write (hermes-agent's lockfile once aimed `rmtree`
+   outside the skills directory); a symlink out of a staged skill is the one refusal
+   at copy time. Proven against a local bare repository standing in for GitHub
+   through the installer's `github_base` seam, and live against GitHub (see
+   below). Modelled on hermes-agent `hermes_cli/skills_hub.py`'s resolve → fetch →
+   quarantine → scan → confirm → install → lock sequence, without its hub, index,
+   publishing and trust tiers.
+
+4. **Thirteen more skills in the box** (`ramp/skills/`, 44 now). From the list, the
+   MIT-licensed skill files that are not CLIs or systems: humanizer, i-have-adhd,
+   make-interfaces-feel-better, loopy, five of Addy Osmani's engineering skills that
+   do not overlap ramp's own (debugging-and-error-recovery, code-simplification,
+   performance-optimization, security-and-hardening, deprecation-and-migration) and
+   four of Matt Pocock's (diagnosing-bugs, domain-modeling,
+   resolving-merge-conflicts, to-tickets). Each carries `author`/`license`/`source`
+   frontmatter as the earlier hermes ports do, a description rewritten to the
+   shipped set's 70 characters, and its `scripts/`/`references/`; editor-specific
+   `agents/openai.yaml` and packaging validators are left behind. `loop-library` is a
+   compatibility alias for `loopy` and was not taken. The guard's noise test passes
+   over all 44. The index budget default rose from 4000 to 6000 (~900 tokens for the
+   whole shipped set at short descriptions) so the full tier keeps room for the
+   user's own. The rest of the list -- Agent-Reach, youtube-full, Defuddle, the
+   818-skill security library, oh-my-hermes -- is one `ramp skills add` away; the
+   README's starter stack says which.
+
+5. **What a session taught, kept** (`ramp/agent/distill.py`, `ramp memory distill`,
+   `memory.distill_on_end`). Nothing summarised a session into anything that outlived
+   it; the same preference was explained session after session. Now one call to the
+   mechanical model, thinking off, over the visible transcript (compaction's summary
+   already is the digest of the hidden part), asks what is durable: facts, one line
+   each, `user` scope only for how the person likes work done; and procedures. The
+   reply is one fenced JSON block validated whole by a strict pydantic model -- or the
+   word NOTHING, a correct and common answer -- retried once with a nudge, then
+   reported with nothing written. Facts are deduplicated against memory in either
+   scope after normalisation, capped at five a session and by the memory budget, and
+   written with `(from session abc12345, date)` so `ramp memory forget "session
+   abc12345"` reverts one session in one command. A new `session_digests` table (a
+   table, never a column) makes it once per session; `--force` or new messages run
+   it again; a dry run writes not even that. Off by default: one completion per
+   session, bounded at shutdown by `DISTILL_SHUTDOWN_TIMEOUT` so ctrl-c still exits.
+   On the way, compaction, the next-prompt suggester and the distiller now share one
+   `_mechanical_complete` -- a third copy of "resolve mechanical, trim to its window,
+   thinking off" is what `duplication.py` exists for. Modelled on hermes-agent
+   `agent/background_review.py`: its "do not capture" list and its preference for
+   patching a skill the session used are borrowed nearly verbatim; its every-turn
+   agent fork on the main model is not.
+
+6. **Skills that improve from real sessions, staged** (`ramp/context/proposals.py`,
+   `ramp skills proposals|review|discard`, `skills.auto_apply_proposals`). The same
+   pass may propose a `patch` of a skill the profile owns -- above all one the session
+   viewed -- or a `create` for a repeated procedure. Proposals are whole replacement
+   bodies written to `<skills_dir>/.proposals/<name>.md` with the session and reason
+   in their header, never applied: `review` shows the unified diff against the
+   current skill and applies on confirmation through the one skill writer
+   `skill_write` also uses. The loader never sees `.proposals` (a test pins it), a
+   new proposal for the same name replaces the pending one, and packaged and corpus
+   skills are never targets. That is the SkillClaw idea -- digest sessions, propose
+   consolidated edits -- with a human step where SkillClaw has none. Risks on the
+   books: a *wrong* fact is not mitigated (a transient one is); `_fit`'s middle
+   elision can drop a mid-session correction; provenance costs ~35 chars a line in
+   the prompt, with a `render()` strip held in reserve.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

@@ -118,6 +118,14 @@ DESCRIPTIONS: dict[str, str] = {
         "before they are stored or shown to the model. Ramp's own configured keys are "
         "always masked. Off means the archive scanner is the only guard."
     ),
+    "memory.distill_on_end": (
+        "Ask the mechanical model, as a session closes, for durable facts and skill "
+        "proposals worth keeping; off because it costs one completion per session."
+    ),
+    "skills.auto_apply_proposals": (
+        "Apply distilled skill proposals immediately instead of staging them for "
+        "`ramp skills review`."
+    ),
     "telemetry.sinks": (
         "Where spans and events go: jsonl (a file under the ramp home), log (the log "
         "file, for logging.format: json), otlp (an OpenTelemetry collector; needs "

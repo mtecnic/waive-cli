@@ -85,3 +85,12 @@ already exists cannot.
 If you load a skill and it turns out to be out of date or misleading, fix it with
 `skill_write(action="patch")` while you still remember what was wrong. A skill that
 misleads twice is worse than no skill.
+
+## Proposals
+
+After a session, ramp may distil a procedure it saw into a *proposal*: a file under
+`.proposals/` in the profile skills directory, next to the skills. A proposal is a
+pending suggestion, not a skill -- it is never loaded and never listed. The user
+reviews it with `ramp skills proposals` and `ramp skills review <name>`, which shows
+the diff against the current skill and applies it on confirmation. If you notice a
+proposal file, leave it to the user.

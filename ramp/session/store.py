@@ -187,6 +187,20 @@ CREATE TABLE IF NOT EXISTS usage_events (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
 
+-- Which sessions have been distilled into memory (ramp memory distill), so a session
+-- is never distilled twice and a resumed one is distilled only for what it added. A
+-- row with `error` set still counts as attempted.
+CREATE TABLE IF NOT EXISTS session_digests (
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ts              TEXT NOT NULL,
+    model           TEXT,
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    facts_added     INTEGER NOT NULL DEFAULT 0,
+    proposals       INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    PRIMARY KEY (session_id)
+);
+
 CREATE TABLE IF NOT EXISTS message_flags (
     message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     flag            TEXT NOT NULL,
@@ -368,6 +382,17 @@ class InboxEntry:
         if self.completed_at is None:
             return None
         return (self.completed_at - self.created_at).total_seconds() * 1000
+
+
+@dataclass(slots=True)
+class SessionDigest:
+    session_id: str
+    ts: str
+    model: str | None
+    last_message_id: int
+    facts_added: int
+    proposals: int
+    error: str | None
 
 
 @dataclass(slots=True)
@@ -1100,6 +1125,39 @@ class SessionStore:
         await self.db.commit()
 
     # --- permission audit ------------------------------------------------------------
+
+    async def record_digest(
+        self,
+        session_id: str,
+        *,
+        model: str | None,
+        last_message_id: int,
+        facts_added: int,
+        proposals: int,
+        error: str | None = None,
+    ) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO session_digests(session_id, ts, model, last_message_id,"
+            " facts_added, proposals, error) VALUES (?,?,?,?,?,?,?)",
+            (
+                session_id, datetime.now(UTC).isoformat(), model, last_message_id,
+                facts_added, proposals, error,
+            ),
+        )
+        await self.db.commit()
+
+    async def digest_for(self, session_id: str) -> SessionDigest | None:
+        async with self.db.execute(
+            "SELECT * FROM session_digests WHERE session_id = ?", (session_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return SessionDigest(
+            session_id=row["session_id"], ts=row["ts"], model=row["model"],
+            last_message_id=int(row["last_message_id"]), facts_added=int(row["facts_added"]),
+            proposals=int(row["proposals"]), error=row["error"],
+        )
 
     async def record_usage(self, usage: UsageRecord) -> None:
         """One provider completion. Best-effort, like the permission audit."""

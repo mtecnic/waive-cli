@@ -86,6 +86,21 @@ class Skill:
         return f'<skill name="{self.name}"{where}>\n{self.content.strip()}\n</skill>'
 
 
+MAX_BODY_CHARS = 40_000
+
+
+def write_skill_file(directory: Path, name: str, description: str, body: str) -> Path:
+    """The one writer of a profile skill: `skill_write` and a reviewed proposal both
+    land here, so there is one frontmatter shape on disk."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{name}.md"
+    path.write_text(
+        f"---\nname: {name}\ndescription: {description}\n---\n\n{body.strip()}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def summarise(text: str, limit: int) -> str:
     """`text` collapsed to one line and cut to `limit`, at a sentence end when there
     is one past MIN_SENTENCE, else at a word, with an ellipsis."""

@@ -29,6 +29,15 @@ from ramp.agent.delegation import (
     SubagentOutcome,
     SubagentRunner,
 )
+from ramp.agent.distill import (
+    DISTILL_TOKENS,
+    Completer,
+    DistillInputs,
+    DistillOutcome,
+    distill,
+    format_fact,
+    skills_used,
+)
 from ramp.agent.loop import AgentLoop
 from ramp.agent.reasoning import Effort, Reasoning
 from ramp.agent.suggest import suggest_next
@@ -42,6 +51,7 @@ from ramp.config.secrets import resolve_api_key
 from ramp.config.trust import TRUST_FILE, TrustReport, TrustStore, project_trust
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
+from ramp.context.proposals import ProposalStore
 from ramp.context.skills import SkillManager
 from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
@@ -84,6 +94,9 @@ COMPACTION_TOKENS = 4000
 # Under-estimating costs a slightly shorter summary; over-estimating costs the whole
 # request, so this errs low deliberately.
 CHARS_PER_TOKEN = 3.0
+#: A 262k-window mechanical call on a LAN box measured seconds; the bound is what
+#: keeps ctrl-c exiting when the box is busy.
+DISTILL_SHUTDOWN_TIMEOUT = 45.0
 
 
 def _summary_budget(window: int, *, reserve: int = COMPACTION_TOKENS) -> int:
@@ -185,6 +198,8 @@ class Runtime:
     _mcp_task: Any = None
     #: Sessions this process started, for the `session_end` hook at shutdown.
     _started_sessions: list[str] = field(default_factory=list)
+    #: Set when distillation wrote memory; the next prompt build re-reads it.
+    memory_changed: bool = False
     # Nobody is watching this run: cron, evals, or a piped `ramp run`. Until now this
     # was passed to PermissionManager and dropped, so the only thing it changed was
     # how an unhandled "ask" was refused. It also decides what the prompt says to do
@@ -500,6 +515,13 @@ class Runtime:
                     "session_end hooks",
                     self.hooks.run(HookEvent.SESSION_END, session_id=session_id),
                     15.0,
+                )
+        if self.config.memory.distill_on_end:
+            for session_id in list(self._started_sessions):
+                await _shutting_down(
+                    "memory distillation",
+                    self.distill_session(session_id, apply=True),
+                    DISTILL_SHUTDOWN_TIMEOUT,
                 )
         self._started_sessions.clear()
         if self._browser is not None:
@@ -973,37 +995,121 @@ class Runtime:
             doom_window=self.config.agent.doom_window,
         )
 
+    async def _mechanical_complete(
+        self, messages: list[dict[str, str]], *, reserve: int, temperature: float, max_tokens: int
+    ) -> str:
+        """One non-streaming completion on the `mechanical` role, thinking off, the
+        input trimmed to what that model's window holds once `reserve` is set aside.
+
+        Compaction, the next-prompt suggester and session distillation all need
+        exactly this, and each used to carry its own copy of it. The transcript being
+        summarised can be larger than the summariser's own window -- it routinely is,
+        because `mechanical` is deliberately the smaller model. A real session hit
+        61,537 prompt tokens plus 4,000 requested output against a 65,536 window: over
+        by one token, failing forever. Trim to fit before asking, keeping the head and
+        the tail, since the beginning of a session sets up what the end resolves.
+        """
+        resolved = await self.providers.resolve(self._role_model("mechanical"), role="mechanical")
+        completion = await resolved.endpoint.complete_nonstreaming(
+            ChatRequest(
+                model=resolved.model_id,
+                messages=_fit(list(messages), _summary_budget(resolved.context_window, reserve=reserve)),
+                temperature=temperature,
+                max_tokens=max_tokens,
+                extra={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+        )
+        return completion.text
+
+    def distiller(self) -> Completer:
+        async def complete(messages: list[dict[str, str]]) -> str:
+            return await self._mechanical_complete(
+                messages, reserve=DISTILL_TOKENS, temperature=0.0, max_tokens=DISTILL_TOKENS
+            )
+
+        return complete
+
+    async def distill_session(
+        self, session_id: str, *, apply: bool, force: bool = False
+    ) -> DistillOutcome:
+        """What this session taught, into memory and the proposals directory.
+
+        Once per session unless `force` or the session grew; a dry run (`apply=False`)
+        writes nothing, not even the digest row. Subagent sessions never reach here:
+        only `start_session` appends to the list `aclose` walks.
+        """
+        history = await self.store.get_messages(session_id)
+        newest = max((m.id or 0 for m in history), default=0)
+        digest = await self.store.digest_for(session_id)
+        if digest is not None and not force and digest.last_message_id >= newest:
+            return DistillOutcome(performed=False, reason="already distilled")
+        owned = sorted(
+            s.name for s in self.skills.load()
+            if s.path is not None and s.path.is_relative_to(self.paths.skills_dir)
+        )
+        others = sorted(s.name for s in self.skills.load() if s.name not in owned)
+        inputs = DistillInputs(
+            session_id=session_id,
+            messages=history,
+            memory={scope: self.memory.lines(scope) for scope in self.memory.scopes()},
+            owned_skills=owned,
+            other_skills=others,
+            skills_used=skills_used(history),
+            tools=[t.name for t in self.registry.available(self.tool_context(session_id))],
+            room=self.memory.room(),
+        )
+        outcome = await distill(self.distiller(), inputs)
+        if not apply:
+            return outcome
+        model = self._role_model("mechanical")
+        if not outcome.performed and outcome.reason.startswith("malformed"):
+            await self.store.record_digest(
+                session_id, model=model, last_message_id=newest, facts_added=0, proposals=0,
+                error=outcome.reason,
+            )
+            return outcome
+        for fact in outcome.facts:
+            self.memory.append(fact.scope, format_fact(fact, session_id))
+        store = ProposalStore(self.paths.skills_dir)
+        for proposal in outcome.proposals:
+            store.stage(
+                name=proposal.name, description=proposal.description, body=proposal.body,
+                action=proposal.action, reason=proposal.reason, session_id=session_id,
+            )
+            if self.config.skills.auto_apply_proposals:
+                store.apply(proposal.name)
+        if outcome.facts:
+            self.context_builder_invalidate()
+        await self.store.record_digest(
+            session_id, model=model, last_message_id=newest,
+            facts_added=len(outcome.facts), proposals=len(outcome.proposals),
+        )
+        telemetry.event(
+            "distill", session=session_id, performed=outcome.performed,
+            facts=len(outcome.facts), proposals=len(outcome.proposals),
+        )
+        return outcome
+
+    def context_builder_invalidate(self) -> None:
+        """Memory changed on disk; the next prompt build must re-read it. The frozen
+        prompt of a live session is untouched by design."""
+        self.memory_changed = True
+
     def suggester(self) -> Callable[[str, str, list[str]], Awaitable[str]]:
         """Builds the callable that proposes the next prompt.
 
         Runs on the compaction model when one is set -- this is a throwaway sentence,
         not reasoning, and there is no reason to spend the main model on it.
         """
-        model_ref = self._role_model("mechanical")
-
         async def run(task: str, answer: str, files_changed: list[str]) -> str:
             async def complete(messages: list[dict[str, str]]) -> str:
-                resolved = await self.providers.resolve(model_ref, role="mechanical")
-                completion = await resolved.endpoint.complete_nonstreaming(
-                    ChatRequest(
-                        model=resolved.model_id,
-                        # Budgeted for the same reason compaction is: the input is a
-                        # task, an answer and a file list, none of which are bounded,
-                        # and the mechanical model is deliberately the smallest one.
-                        messages=_fit(list(messages), _summary_budget(
-                            resolved.context_window, reserve=200)),
-                        temperature=0.3,
-                        # A reasoning model spends its whole budget on `reasoning` and
-                        # never reaches `content`: at 60 tokens Qwen3 returned an empty
-                        # string every time. Turning thinking off gets the same sentence
-                        # in ~15 tokens. The budget is a fallback for endpoints that
-                        # ignore the flag -- enough for a short think plus an answer,
-                        # and if it still comes back empty we simply show nothing.
-                        max_tokens=200,
-                        extra={"chat_template_kwargs": {"enable_thinking": False}},
-                    )
+                # A reasoning model spends its whole budget on `reasoning` and never
+                # reaches `content`: at 60 tokens Qwen3 returned an empty string every
+                # time. Thinking off gets the same sentence in ~15 tokens; the budget
+                # is a fallback for endpoints that ignore the flag.
+                return await self._mechanical_complete(
+                    messages, reserve=200, temperature=0.3, max_tokens=200
                 )
-                return completion.text
 
             return await suggest_next(
                 complete, task=task, answer=answer, files_changed=files_changed,
@@ -1028,35 +1134,20 @@ class Runtime:
         holder: list[CompactionEngine] = []
 
         async def complete(messages: list[dict[str, str]]) -> str:
-            resolved = await self.providers.resolve(model_ref, role="mechanical")
             if holder:
                 holder[0].last_call = CompactionCall(
-                    model=resolved.ref, max_tokens=reserve, thinking=False
-                )
-            # The transcript being summarised can be larger than the summariser's own
-            # window -- and it routinely is, because `mechanical` is deliberately a
-            # cheaper, smaller model than `main`. A real session hit 61,537 prompt
-            # tokens plus 4,000 requested output against a 65,536 window: over by one
-            # token, failing forever. Trim to fit before asking, and keep the head and
-            # the tail, since the beginning of a session sets up what the end resolves.
-            budget = _summary_budget(resolved.context_window, reserve=reserve)
-            completion = await resolved.endpoint.complete_nonstreaming(
-                ChatRequest(
-                    model=resolved.model_id,
-                    messages=_fit(list(messages), budget),
-                    temperature=0.0,
+                    model=(await self.providers.resolve(model_ref, role="mechanical")).ref,
                     max_tokens=reserve,
-                    # Without this, compaction silently never worked on a long session:
-                    # the model spends the whole budget deliberating and returns
-                    # `content: null`. Measured on a real 26k-token transcript --
-                    # thinking on, 7,731 characters of reasoning and a zero-character
-                    # summary; thinking off, 4,252 characters of summary. Summarising is
-                    # reading, not deliberation. Third instance of this trap in ramp,
-                    # after vision turns and the next-prompt suggester.
-                    extra={"chat_template_kwargs": {"enable_thinking": False}},
+                    thinking=False,
                 )
+            # Thinking off, or compaction silently never works on a long session: the
+            # model spends the whole budget deliberating and returns `content: null`.
+            # Measured on a real 26k-token transcript -- thinking on, 7,731 characters
+            # of reasoning and a zero-character summary; thinking off, 4,252 characters
+            # of summary. Summarising is reading, not deliberation.
+            return await self._mechanical_complete(
+                messages, reserve=reserve, temperature=0.0, max_tokens=reserve
             )
-            return completion.text
 
         engine = CompactionEngine(
             summarizer=build_summarizer(complete),

@@ -25,7 +25,7 @@ from ramp.cli.headless import (
     make_ask_handler,
     make_confirm_handler,
 )
-from ramp.cli.runtime import Runtime
+from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS, Runtime
 from ramp.cli.wizard import Wizard
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
@@ -1769,6 +1769,85 @@ def memory_forget(
     _run(_memory_write("forget", scope, text))
 
 
+@memory_app.command("distill")
+def memory_distill(
+    session: Annotated[
+        str | None, typer.Option("--session", help="Session id or prefix; the newest when omitted")
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would be kept")] = False,
+    apply: Annotated[bool, typer.Option("--apply", help="Write without asking")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Distil a session already distilled")] = False,
+) -> None:
+    """Ask the mechanical model what a finished session taught, and keep it."""
+    code = _run(_memory_distill(session, dry_run, apply, force))
+    if code:
+        raise typer.Exit(code)
+
+
+async def _memory_distill(session: str | None, dry_run: bool, apply: bool, force: bool) -> int:
+    from rich.markup import escape
+
+    runtime = await Runtime.create()
+    try:
+        try:
+            target = await _resolve_session(runtime, session)
+        except LookupError as exc:
+            console.print(f"[red]{escape(str(exc))}[/]")
+            return 2
+        outcome = await runtime.distill_session(target, apply=False, force=force)
+        if not outcome.performed:
+            if outcome.reason.startswith("malformed"):
+                console.print(f"[red]✗ {escape(outcome.reason)}[/]")
+                console.print(f"[dim]{escape(outcome.raw[:300])}[/]")
+                return 1
+            console.print(f"[dim]{escape(outcome.reason)}[/]")
+            return 0
+        for fact in outcome.facts:
+            console.print(f"[green]+[/] [{fact.scope}] {escape(fact.text)}")
+        for fact, why in outcome.skipped_facts:
+            console.print(f"[dim]  skipped ({why}): {escape(fact.text[:80])}[/]")
+        for proposal in outcome.proposals:
+            mark = "~ patch" if proposal.action == "patch" else "+ create"
+            console.print(f"[green]{mark}[/] {proposal.name} [dim]({escape(proposal.reason)})[/]")
+        for proposal, why in outcome.skipped_proposals:
+            console.print(f"[dim]  skipped ({why}): {proposal.action} {proposal.name}[/]")
+        if dry_run:
+            return 0
+        if not apply:
+            if not sys.stdin.isatty():
+                console.print("[dim]no terminal to confirm in; nothing written (pass --apply)[/]")
+                return 0
+            if not typer.confirm("apply?", default=False):
+                return 0
+        applied = await runtime.distill_session(target, apply=True, force=True)
+        console.print(
+            f"[green]✓[/] {len(applied.facts)} fact(s) remembered, "
+            f"{len(applied.proposals)} proposal(s) staged"
+            + (" -- `ramp skills proposals` to review" if applied.proposals else "")
+        )
+        return 0
+    finally:
+        await runtime.aclose()
+
+
+async def _resolve_session(runtime: Runtime, session: str | None) -> str:
+    """A full session id from a prefix, or the newest in the profile."""
+    if session is None:
+        newest = await runtime.store.list_sessions(limit=1, profile=runtime.config.profile)
+        if not newest:
+            raise LookupError("no sessions yet")
+        return newest[0].id
+    if len(session) >= 16:
+        return session
+    candidates = [
+        s for s in await runtime.store.list_sessions(limit=500, profile=runtime.config.profile)
+        if s.id.startswith(session)
+    ]
+    if len(candidates) != 1:
+        raise LookupError(f"{session!r} matches {len(candidates)} sessions")
+    return candidates[0].id
+
+
 async def _memory_write(action: str, scope: str, text: str) -> None:
     runtime = await Runtime.create()
     try:
@@ -1784,15 +1863,31 @@ async def _memory_write(action: str, scope: str, text: str) -> None:
         await runtime.aclose()
 
 
-@app.command()
-def skills(
+skills_app = typer.Typer(
+    help="Skills: the procedures the model can read, and where they come from.",
+    invoke_without_command=True,
+)
+app.add_typer(skills_app, name="skills")
+
+
+@skills_app.callback()
+def skills_root(ctx: typer.Context) -> None:
+    """List skills; `add`, `remove`, `update` manage the ones from elsewhere."""
+    if ctx.invoked_subcommand is None:
+        _run(_skills_list(None))
+
+
+@skills_app.command("list")
+def skills_list(
     task: Annotated[str | None, typer.Argument(help="Filter skills by name or description")] = None,
 ) -> None:
     """List available skills, optionally filtered."""
-    _run(_skills(task))
+    _run(_skills_list(task))
 
 
-async def _skills(task: str | None) -> None:
+async def _skills_list(task: str | None) -> None:
+    from ramp.context.skill_install import Manifest
+
     runtime = await Runtime.create()
     try:
         loaded = runtime.skills.load()
@@ -1805,13 +1900,13 @@ async def _skills(task: str | None) -> None:
         if task:
             console.print(f"[dim]matching: {task}[/]\n")
 
+        installed = Manifest(runtime.paths.skills_dir / "installed.json").load()
         table = Table(show_header=True, header_style="bold", box=None)
         table.add_column("skill")
         table.add_column("description")
         table.add_column("source")
         for skill in found:
-            where = skill.path.parent.name if skill.path else ""
-            table.add_row(skill.name, skill.description[:60], where)
+            table.add_row(skill.name, skill.description[:60], _skill_source(skill, runtime, installed))
         console.print(table)
         if not found:
             console.print(f"[dim]no skill matching {task!r}[/]")
@@ -1819,6 +1914,299 @@ async def _skills(task: str | None) -> None:
             console.print(f"\n[dim]{len(found)} of {len(loaded)} skills[/]")
     finally:
         await runtime.aclose()
+
+
+def _skill_source(skill: Any, runtime: Runtime, installed: dict[str, Any]) -> str:
+    """Where a skill came from, for the list: installed, profile, project, a corpus,
+    or the box."""
+    if skill.path is None:
+        return ""
+    entry = installed.get(skill.name)
+    if entry is not None and skill.path.is_relative_to(runtime.paths.skills_dir):
+        commit = f"@{entry.commit[:7]}" if entry.commit else ""
+        return f"installed {entry.source.get('spec') or entry.source.get('url', '')}{commit}"
+    if skill.path.is_relative_to(runtime.paths.skills_dir):
+        return "profile"
+    if skill.path.is_relative_to(runtime.workdir):
+        return "project"
+    if skill.path.is_relative_to(PACKAGED_SKILLS):
+        return "packaged"
+    for corpus in DEFAULT_SKILL_PATHS:
+        if skill.path.is_relative_to(corpus):
+            return str(corpus).replace(str(Path.home()), "~")
+    return skill.path.parent.name
+
+
+def _installer() -> tuple[Any, Any]:
+    """The installer for this profile, without booting a Runtime -- `ramp skills add`
+    is config work, like `ramp cron add`."""
+    from ramp.config.profile import ensure_profile
+    from ramp.context.skill_install import Installer
+
+    config = load_config()
+    paths = ensure_profile(config.profile)
+    return Installer(paths.skills_dir, paths.cache_dir / "skill-staging"), paths
+
+
+@skills_app.command("add")
+def skills_add(
+    source: Annotated[
+        str,
+        typer.Argument(help="owner/repo[/sub/path][#ref], a git URL, a URL to a SKILL.md, or a path"),
+    ],
+    all_: Annotated[bool, typer.Option("--all", help="Install every skill the source holds")] = False,
+    names: Annotated[
+        list[str] | None, typer.Option("--name", help="Pick these from a source with several")
+    ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Replace an existing skill; install past high findings with --yes")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask; stops on high findings unless --force")] = False,
+) -> None:
+    """Fetch a skill, scan it, show it, and install it when you say so."""
+    code = _run(_skills_add(source, all_, names or [], force, yes))
+    if code:
+        raise typer.Exit(code)
+
+
+async def _skills_add(source_spec: str, all_: bool, names: list[str], force: bool, yes: bool) -> int:
+    from rich.markup import escape
+
+    from ramp.context.skill_guard import highest, render, summarise
+    from ramp.context.skill_install import SkillInstallError
+
+    installer, _paths = _installer()
+    try:
+        source = installer.resolve(source_spec)
+        fetched = await installer.fetch(source)
+    except SkillInstallError as exc:
+        console.print(f"[red]✗ {escape(str(exc))}[/]")
+        return 2
+    try:
+        try:
+            candidates = installer.discover(fetched, source)
+        except SkillInstallError as exc:
+            console.print(f"[red]✗ {escape(str(exc))}[/]")
+            return 2
+        console.print(f"source  {escape(source.describe())}")
+        console.print(
+            f"fetched {fetched.commit[:7] or 'no commit'} ({fetched.files} files, {fetched.size // 1024} KB)"
+        )
+        if not candidates:
+            console.print("[yellow]no skills found there[/]")
+            return 2
+        if names:
+            chosen = [c for c in candidates if c.name in names]
+            missing = sorted(set(names) - {c.name for c in chosen})
+            if missing:
+                console.print(f"[red]✗ not in the source: {', '.join(missing)}[/]")
+                return 2
+        elif len(candidates) == 1 or all_:
+            chosen = candidates
+        elif yes:
+            console.print(
+                f"[yellow]{len(candidates)} skills there: "
+                f"{', '.join(c.name for c in candidates)}; pass --all or --name[/]"
+            )
+            return 2
+        else:
+            for number, candidate in enumerate(candidates, start=1):
+                console.print(f"  {number:>3}  {candidate.name}  [dim]{escape(candidate.skill.index_line()[:80])}[/]")
+            answer = typer.prompt("install which? (numbers, or 'all')", default="all")
+            if answer.strip().lower() == "all":
+                chosen = candidates
+            else:
+                picked = {int(t) for t in re.findall(r"\d+", answer)}
+                chosen = [c for n, c in enumerate(candidates, start=1) if n in picked]
+        other_dirs = [*DEFAULT_SKILL_PATHS, PACKAGED_SKILLS]
+        installed = 0
+        for candidate in chosen:
+            findings = installer.scan(candidate)
+            console.print(f"\n[bold]── {candidate.name} ──[/]")
+            console.print(f"  {escape(candidate.skill.description or '(no description)')}")
+            console.print(f"  [dim]from[/]  {escape(source.describe())}")
+            files = candidate.files
+            shown = ", ".join(files[:6]) + (f" … +{len(files) - 6}" if len(files) > 6 else "")
+            console.print(f"  [dim]files[/] {escape(shown)}")
+            note = installer.collision(candidate.name, other_dirs)
+            if note:
+                console.print(f"  [yellow]note[/]  {escape(note)}")
+            console.print(f"  findings: {summarise(findings)}")
+            for line in render(findings):
+                console.print(f"    {escape(line)}", highlight=False)
+            if yes:
+                if highest(findings) == "high" and not force:
+                    console.print("  [red]high findings; pass --force to install anyway[/]")
+                    return 3
+            elif not typer.confirm(f"install {candidate.name}?", default=False):
+                console.print("  [dim]skipped[/]")
+                continue
+            try:
+                entry = installer.install(candidate, source, fetched, findings, force=force)
+            except SkillInstallError as exc:
+                console.print(f"  [red]✗ {escape(str(exc))}[/]")
+                return 1
+            installed += 1
+            console.print(f"  [green]✓[/] installed {entry.name} → {installer.skills_dir / entry.name}")
+        return 0 if installed else 1
+    finally:
+        installer.discard(fetched)
+
+
+@skills_app.command("proposals")
+def skills_proposals() -> None:
+    """Skill edits a session proposed, waiting for review."""
+    from ramp.context.proposals import ProposalStore
+
+    _installer_paths = _installer()[1]
+    pending = ProposalStore(_installer_paths.skills_dir).list()
+    if not pending:
+        console.print("[dim]no proposals[/]")
+        return
+    table = Table(show_header=True, header_style="bold", box=None)
+    for column in ("skill", "action", "session", "when", "reason"):
+        table.add_column(column)
+    for p in pending:
+        table.add_row(p.name, p.action, p.session_id[:8], p.created_at[:16], p.reason[:60])
+    console.print(table)
+    console.print("\n[dim]ramp skills review <skill> shows the diff and applies it[/]")
+
+
+@skills_app.command("review")
+def skills_review(
+    name: Annotated[str, typer.Argument()],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Show a proposal's diff against the current skill and apply it."""
+    _run(_skills_review(name, yes))
+
+
+async def _skills_review(name: str, yes: bool) -> None:
+    from rich.markup import escape
+
+    from ramp.context.proposals import ProposalStore
+
+    runtime = await Runtime.create()
+    try:
+        store = ProposalStore(runtime.paths.skills_dir)
+        proposal = store.get(name)
+        if proposal is None:
+            console.print(f"[yellow]no proposal named {name!r}[/]")
+            raise typer.Exit(1)
+        console.print(
+            f"[bold]{proposal.name}[/] · {proposal.action} · from session "
+            f"{proposal.session_id[:8]} · {escape(proposal.reason)}"
+        )
+        console.print(escape(store.diff(name, runtime.skills.get(name))), highlight=False)
+        if not yes and not typer.confirm(f"apply to {name}?", default=False):
+            console.print("[dim]left pending[/]")
+            return
+        written = store.apply(name)
+        console.print(f"[green]✓[/] wrote {written}")
+    finally:
+        await runtime.aclose()
+
+
+@skills_app.command("discard")
+def skills_discard(name: Annotated[str, typer.Argument()]) -> None:
+    """Drop a proposal without applying it."""
+    from ramp.context.proposals import ProposalStore
+
+    paths = _installer()[1]
+    if ProposalStore(paths.skills_dir).discard(name):
+        console.print(f"[green]✓[/] discarded {name}")
+    else:
+        console.print(f"[yellow]no proposal named {name!r}[/]")
+        raise typer.Exit(1)
+
+
+@skills_app.command("remove")
+def skills_remove(
+    name: Annotated[str, typer.Argument()],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Remove a skill from the profile."""
+    from rich.markup import escape
+
+    from ramp.context.skill_install import SkillInstallError
+
+    installer, _paths = _installer()
+    entry = installer.manifest.get(name)
+    present = (installer.skills_dir / name).is_dir() or (installer.skills_dir / f"{name}.md").is_file()
+    if entry is None and not present:
+        if any((d / name / "SKILL.md").is_file() or (d / f"{name}.md").is_file() for d in [*DEFAULT_SKILL_PATHS, PACKAGED_SKILLS]):
+            console.print(f"[yellow]{name} is not in the profile; packaged and corpus skills are not removed here[/]")
+        else:
+            console.print(f"[yellow]no skill {name!r} in the profile[/]")
+        raise typer.Exit(1)
+    if entry is None and not yes:
+        console.print(f"{name} was not installed by `ramp skills add`")
+        if not typer.confirm("remove it anyway?", default=False):
+            raise typer.Exit(1)
+    try:
+        installer.remove(name)
+    except SkillInstallError as exc:
+        console.print(f"[red]✗ {escape(str(exc))}[/]")
+        raise typer.Exit(2) from None
+    console.print(f"[green]✓[/] removed {name}")
+
+
+@skills_app.command("update")
+def skills_update(
+    name: Annotated[str | None, typer.Argument(help="One installed skill; all when omitted")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Re-fetch installed skills from where they came and replace the changed ones."""
+    code = _run(_skills_update(name, yes))
+    if code:
+        raise typer.Exit(code)
+
+
+async def _skills_update(name: str | None, yes: bool) -> int:
+    from rich.markup import escape
+
+    from ramp.context.skill_guard import highest, render, summarise
+    from ramp.context.skill_install import SkillInstallError, content_hash
+
+    installer, _paths = _installer()
+    entries = installer.manifest.load()
+    targets = [entries[name]] if name and name in entries else list(entries.values())
+    if name and name not in entries:
+        console.print(f"[yellow]{name} was not installed by `ramp skills add`[/]")
+        return 1
+    if not targets:
+        console.print("[dim]nothing installed[/]")
+        return 0
+    failures = 0
+    for entry in targets:
+        try:
+            source, fetched, candidate = await installer.refetch(entry)
+        except SkillInstallError as exc:
+            console.print(f"[red]✗ {entry.name}: {escape(str(exc))}[/]")
+            failures += 1
+            continue
+        try:
+            if content_hash(candidate.root) == entry.content_hash or (
+                candidate.root.is_file() and content_hash(installer.skills_dir / entry.name) == entry.content_hash
+            ):
+                console.print(f"[dim]{entry.name} is up to date ({entry.commit[:7] or 'local'})[/]")
+                continue
+            findings = installer.scan(candidate)
+            console.print(f"\n[bold]── {entry.name} ──[/]  {entry.commit[:7] or '?'} → {fetched.commit[:7] or '?'}")
+            console.print(f"  findings: {summarise(findings)}")
+            for line in render(findings):
+                console.print(f"    {escape(line)}", highlight=False)
+            if yes:
+                if highest(findings) == "high":
+                    console.print("  [red]high findings; update it interactively[/]")
+                    failures += 1
+                    continue
+            elif not typer.confirm(f"update {entry.name}?", default=False):
+                console.print("  [dim]skipped[/]")
+                continue
+            installer.install(candidate, source, fetched, findings, force=True)
+            console.print(f"  [green]✓[/] updated {entry.name}")
+        finally:
+            installer.discard(fetched)
+    return 1 if failures else 0
 
 
 @app.command()

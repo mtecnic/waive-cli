@@ -8,6 +8,18 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp memory distill` and `memory.distill_on_end`: the mechanical model extracts durable
+  facts (into memory, with provenance) and skill proposals (staged under `.proposals/`,
+  reviewed with `ramp skills proposals|review|discard`; `skills.auto_apply_proposals`)
+  from a finished session, once per session.
+- Thirteen more shipped skills (44 in all): humanizer, i-have-adhd,
+  make-interfaces-feel-better, loopy, five from addyosmani/agent-skills, four from
+  mattpocock/skills, each with provenance frontmatter. `skills.index_budget` default
+  6000.
+- `ramp skills add owner/repo[/path][#ref] | git-url | SKILL.md-url | path`, `remove`,
+  `update`: fetched into staging, scanned for injection patterns and secrets, shown,
+  installed on confirmation (`--yes` stops on high findings unless `--force`);
+  `installed.json` records the source, commit and content hash.
 - Telemetry: `provider.request`, `tool.call` and `turn` spans plus `usage`, `compaction`,
   `permission` and `hook` events through one seam; sinks `jsonl`, `log`, `otlp`
   (`ramp[otel]`). `ramp usage --since 7d --by model|day|session` rolls up every
@@ -64,6 +76,7 @@ behind each entry and the reference it was modelled on.
   `SECURITY.md`, this changelog.
 
 ### Changed
+- `ramp skills <task>` is now `ramp skills list <task>`; `ramp skills` alone still lists.
 - `--dev` installs download chromium, because the suite drives a real browser.
 - The version has one source, `ramp/__init__.py`.
 

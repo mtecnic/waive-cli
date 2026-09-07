@@ -410,6 +410,12 @@ class LoggingConfig(BaseModel):
     format: Literal["text", "json"] = "text"
 
 
+class MemoryConfig(BaseModel):
+    #: As a session closes, ask the mechanical model for durable facts and skill
+    #: proposals worth keeping. Off because it costs one completion per session.
+    distill_on_end: bool = False
+
+
 class SecurityConfig(BaseModel):
     # Replace credential-shaped values in tool output with a «redacted:…» marker before
     # they are stored or shown to the model. The store is what the model re-reads every
@@ -469,7 +475,12 @@ class SkillConfig(BaseModel):
     # for -- but names alone lose the routing signal, so the default is sized for the
     # real case rather than the packaged one: ~31 shipped skills plus a user corpus of
     # a dozen came to 3.1 KB, which the first default of 2500 silently truncated.
-    index_budget: int = 4000
+    # 6000: 44 shipped skills at short descriptions take ~3.5 KB (~900 tokens); this
+    # leaves the full tier room for the user's own before the index degrades.
+    index_budget: int = 6000
+    #: Apply distilled skill proposals as they are made instead of staging them for
+    #: `ramp skills review`. Off: a procedure the next session will trust deserves a look.
+    auto_apply_proposals: bool = False
 
 
 class TuiConfig(BaseModel):
@@ -498,6 +509,7 @@ class Config(BaseModel):
     tui: TuiConfig = Field(default_factory=TuiConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

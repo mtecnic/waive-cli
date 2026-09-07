@@ -119,6 +119,9 @@ ramp cron add NAME "PROMPT" -s daily             # scheduled runs
 ramp mcp add NAME COMMAND [ARGS...]              # MCP servers (stdio)
 ramp mcp add NAME --url URL [--oauth]            # … over streamable HTTP; `ramp mcp login NAME`
 ramp usage --since 7d --by model                 # tokens and requests per model, day or session
+ramp skills add owner/repo/skills/name           # fetch, scan, show, confirm; remove | update
+ramp memory distill [--dry-run]                  # what the last session taught, into memory
+ramp skills proposals | review NAME | discard     # skill edits a session proposed
 ```
 
 ## Configuration
@@ -162,6 +165,16 @@ archive:
   enabled: false       # mirror conversations to a git repo
   detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
+
+Skills are markdown procedures the model reads on demand; 44 ship in the box (ported
+from hermes-agent, addyosmani/agent-skills, mattpocock/skills, humanizer, loopy and
+others, with provenance in each file), and `ramp skills add owner/repo[/path]` fetches
+more: scanned for injection patterns and secrets, shown, installed only when you say
+so. A starter stack from the community lists, all one command each:
+`ramp skills add Panniantong/Agent-Reach` (public sites without API keys),
+`ramp skills add ZeroPointRepo/youtube-skills`, `ramp skills add kepano/defuddle`,
+`ramp skills add mukul975/Anthropic-Cybersecurity-Skills --name <skill>` (818 skills;
+pick), `ramp skills add addyosmani/agent-skills --all` for the rest of that pack.
 
 Hooks run your own commands on the agent's lifecycle:
 

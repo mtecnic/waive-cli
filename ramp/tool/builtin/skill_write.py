@@ -14,12 +14,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from ramp.context.skills import MAX_DESCRIPTION, NAME_PATTERN
+from ramp.context.skills import MAX_BODY_CHARS, MAX_DESCRIPTION, NAME_PATTERN, write_skill_file
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
-
-MAX_BODY_CHARS = 40_000
 
 
 class SkillWriteInput(BaseModel):
@@ -94,11 +92,7 @@ class SkillWriteTool(ToolBase[SkillWriteInput]):
                 f"action must be 'create' or 'patch', got {args.action!r}",
             )
 
-        directory.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n",
-            encoding="utf-8",
-        )
+        write_skill_file(directory, name, description, body)
 
         # The manager caches on directory mtime, so the new skill shows up in the next
         # listing without anything else being told about it.
