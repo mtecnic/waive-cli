@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import signal
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -1049,6 +1051,77 @@ def trust_command(
         return
     store.grant(report.directory, report.digest, report.manifest.describe())
     console.print(f"[green]✓[/] trusted {report.directory}")
+
+
+@app.command("usage")
+def usage_command(
+    since: Annotated[
+        str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")
+    ] = "7d",
+    by: Annotated[str, typer.Option("--by", help="model | day | session")] = "model",
+    as_json: Annotated[bool, typer.Option("--json", help="One JSON object per line")] = False,
+) -> None:
+    """Tokens and requests per model, day or session, from every completion recorded."""
+    if by not in ("model", "day", "session"):
+        raise typer.BadParameter("--by is model, day or session")
+    _run(_usage(since, by, as_json))
+
+
+def _since(window: str) -> datetime | None:
+    if window == "all":
+        return None
+    match = re.fullmatch(r"(\d+)([hd])", window)
+    if match is None:
+        raise typer.BadParameter("--since is like 24h, 7d, or all")
+    amount, unit = int(match.group(1)), match.group(2)
+    delta = timedelta(hours=amount) if unit == "h" else timedelta(days=amount)
+    return datetime.now(UTC) - delta
+
+
+async def _usage(since: str, by: str, as_json: bool) -> None:
+    import json as _json
+
+    runtime = await Runtime.create()
+    try:
+        rows = await runtime.store.usage_rollup(since=_since(since), by=by)
+    finally:
+        await runtime.aclose()
+    if as_json:
+        for row in rows:
+            console.print(_json.dumps(row.__dict__), markup=False, highlight=False)
+        return
+    if not rows:
+        console.print(f"[dim]no completions recorded in the last {since}[/]")
+        return
+    table = Table(show_header=True, header_style="bold", box=None)
+    columns = (by, "requests", "failed", "prompt", "completion", "cache read", "cache write", "reasoning", "time")
+    for column in columns:
+        table.add_column(column, justify="left" if column == by else "right")
+    totals = [0, 0, 0, 0, 0, 0, 0, 0.0]
+    for row in rows:
+        values = (
+            row.requests, row.failures, row.prompt_tokens, row.completion_tokens,
+            row.cache_read_tokens, row.cache_write_tokens, row.reasoning_tokens, row.duration_ms,
+        )
+        table.add_row(row.key if by != "session" else row.key[:8], *_usage_cells(values))
+        for k, value in enumerate(values):
+            totals[k] += value
+    table.add_row("[bold]total[/]", *_usage_cells(tuple(totals)))
+    console.print(table)
+
+
+def _usage_cells(values: tuple[Any, ...]) -> list[str]:
+    requests, failures, prompt, completion, cache_read, cache_write, reasoning, duration = values
+    return [
+        str(int(requests)),
+        str(int(failures)) if failures else "",
+        f"{int(prompt):,}",
+        f"{int(completion):,}",
+        f"{int(cache_read):,}" if cache_read else "",
+        f"{int(cache_write):,}" if cache_write else "",
+        f"{int(reasoning):,}" if reasoning else "",
+        f"{duration / 1000:.0f}s",
+    ]
 
 
 @app.command(name="audit")

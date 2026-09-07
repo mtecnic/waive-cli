@@ -118,6 +118,17 @@ DESCRIPTIONS: dict[str, str] = {
         "before they are stored or shown to the model. Ramp's own configured keys are "
         "always masked. Off means the archive scanner is the only guard."
     ),
+    "telemetry.sinks": (
+        "Where spans and events go: jsonl (a file under the ramp home), log (the log "
+        "file, for logging.format: json), otlp (an OpenTelemetry collector; needs "
+        "`pip install ramp[otel]`). Empty means measured and discarded. Every provider "
+        "request, tool call and turn is a span; usage, compaction, permission and hook "
+        "records are events. No arguments or text ever ride along."
+    ),
+    "telemetry.jsonl_path": "The jsonl sink's file; default ~/.ramp/telemetry.jsonl.",
+    "telemetry.otlp_endpoint": "The OTLP/HTTP traces endpoint for the otlp sink.",
+    "telemetry.otlp_headers": "Headers for the otlp sink (an auth token, typically).",
+    "logging.format": "Log file format: text (default), or json for one redacted object per line.",
     "web.enabled": "Allow web_search and web_fetch to reach the network.",
     "web.url": (
         "Base URL of the Sorted search instance. Any Sorted deployment works; for "

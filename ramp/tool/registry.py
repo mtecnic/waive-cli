@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ramp import telemetry
 from ramp.config.schema import ToolConfig
 from ramp.error.classifier import classify_tool_exception
 from ramp.error.types import ToolError, ToolErrorKind
@@ -226,6 +227,23 @@ class ToolRegistry:
     # --- execution -----------------------------------------------------------------
 
     async def execute(
+        self, name: str, raw_args: dict[str, Any], context: ToolContext
+    ) -> ToolResult:
+        """`_execute`, measured: one `tool.call` span per call, whatever the outcome."""
+        async with telemetry.span("tool.call", session=context.session_id, tool=name) as span:
+            result = await self._execute(name, raw_args, context)
+            span.set(
+                ok=not result.is_error,
+                error_kind=result.metadata.get("error_kind") if result.is_error else None,
+                permission=(result.metadata.get("permission") or {}).get("policy")
+                if isinstance(result.metadata.get("permission"), dict)
+                else None,
+            )
+            if result.is_error:
+                span.fail(result.content[:200])
+            return result
+
+    async def _execute(
         self, name: str, raw_args: dict[str, Any], context: ToolContext
     ) -> ToolResult:
         """Validate, permission-check and run a tool, always returning a ToolResult.

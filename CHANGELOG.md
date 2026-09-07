@@ -8,6 +8,10 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- Telemetry: `provider.request`, `tool.call` and `turn` spans plus `usage`, `compaction`,
+  `permission` and `hook` events through one seam; sinks `jsonl`, `log`, `otlp`
+  (`ramp[otel]`). `ramp usage --since 7d --by model|day|session` rolls up every
+  completion from the new `usage_events` table. `logging.format: json`.
 - MCP over streamable HTTP: `ramp mcp add NAME --url URL [--header K=V] [--oauth]
   [--trust full|untrusted]`, `ramp mcp login`/`logout`. OAuth through the server's own
   discovery and dynamic registration, grants in `~/.ramp/mcp_auth.json`. Remote servers

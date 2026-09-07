@@ -118,6 +118,7 @@ ramp archive init|on|off|sync|status|detail|scan # conversation mirror
 ramp cron add NAME "PROMPT" -s daily             # scheduled runs
 ramp mcp add NAME COMMAND [ARGS...]              # MCP servers (stdio)
 ramp mcp add NAME --url URL [--oauth]            # … over streamable HTTP; `ramp mcp login NAME`
+ramp usage --since 7d --by model                 # tokens and requests per model, day or session
 ```
 
 ## Configuration
@@ -176,6 +177,12 @@ hooks:
 The event's JSON arrives on stdin; exit 2 blocks a call, a prompt, or stopping; stdout
 JSON `{"context": ...}` is shown to the model. Hooks from a project's `.ramp.yaml` run
 only after `ramp trust`.
+
+Telemetry is off until a sink is named: `telemetry.sinks: [jsonl]` writes every provider
+request, tool call and turn as a span and every completion as a `usage` event to
+`~/.ramp/telemetry.jsonl`; `otlp` sends them to a collector (`pip install ramp[otel]`,
+`telemetry.otlp_endpoint`). Records carry numbers and names, never arguments or text.
+`logging.format: json` makes the log one redacted object per line.
 
 `ramp run --json` writes one JSON object per line to stdout (`session`, `turn_start`,
 `tool_call`, `tool_result`, `text_delta`, `turn_complete`, `summary`, …) and keeps every

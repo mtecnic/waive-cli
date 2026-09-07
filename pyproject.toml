@@ -60,6 +60,11 @@ dev = [
 keyring = [
     "keyring==25.6.0",
 ]
+# `telemetry.sinks: [otlp]`. The API alone is not enough: the exporter needs the SDK.
+otel = [
+    "opentelemetry-sdk==1.36.0",
+    "opentelemetry-exporter-otlp-proto-http==1.36.0",
+]
 
 [project.scripts]
 ramp = "ramp.cli.main:app"

@@ -433,6 +433,31 @@ this session's explorer reports; each step below names what it was modelled on.
    The OAuth flow has run only against the fake authorization server: no real
    OAuth-protected MCP server was reachable from this machine.
 
+7. **The telemetry seam, structured logs, and a usage rollup** (`ramp/telemetry.py`,
+   `ramp usage`, `logging.format`). Three things in the agent are worth a number and
+   each now says so once, through one module: a `provider.request` span per attempt
+   in the fallback chain (endpoint, model, tokens, finish reason, whether it failed
+   over), a `tool.call` span per call in the registry (tool, outcome, error kind,
+   permission policy), a `turn` span per turn in the loop (iterations, tokens, files
+   changed, outcome); and events for the facts -- `usage` per completion,
+   `compaction`, `permission`, `hook`. Records are flat JSON with scalar attributes
+   and never carry arguments, text or file contents, which is what makes them safe to
+   ship anywhere; a test dumps every record from a turn and asserts the prompt, the
+   path and the file's contents are absent. The sinks are the vendor part:
+   `jsonl` (a file under the ramp home, flushed per record so a tail sees each span
+   as it ends), `log` (structured lines for a `logging.format: json` pipeline), and
+   `otlp` through the OpenTelemetry SDK behind `ramp[otel]`, loaded dynamically so
+   the extra is a config error with the install named rather than an ImportError at
+   the first span. A sink that raises is dropped with a log line; bookkeeping never
+   fails the work it describes. Every completion is also a row in a new
+   `usage_events` table (a table, never a column) -- errors and truncations
+   included, so a failing endpoint shows in the rollup rather than vanishing from it
+   -- and `ramp usage --since 7d --by model|day|session` sums them. `logging.format:
+   json` makes the log one redacted object per line; the redaction runs on the text
+   before it is wrapped, so a key in a traceback is masked inside the JSON too. The
+   OTLP sink has not met a collector here; the JSONL sink and the rollup ran live.
+   Modelled on opencode's `Bus`/`Log` split and hermes-agent's usage tables.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

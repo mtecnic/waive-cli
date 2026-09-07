@@ -17,10 +17,11 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
+from ramp import telemetry
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.endpoint import ChatRequest, Endpoint
-from ramp.provider.stream import CompletionDone, StreamEvent
+from ramp.provider.stream import Completion, CompletionDone, StreamEvent
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -196,42 +197,50 @@ class FallbackChain:
             committed = False
             self._aim(request, endpoint)
 
-            try:
-                async for event in endpoint.stream_chat(request):
-                    if not committed:
-                        committed = True
-                        health.record_success()
-                    if isinstance(event, CompletionDone):
-                        # `_aim` has already pointed `request.model` at what this
-                        # endpoint serves, so the pair is the true provenance even
-                        # after a failover; the caller's resolved ref is only who it
-                        # *asked*. Short name, because that is what refs carry --
-                        # vLLM ids are filesystem paths.
-                        event.completion.served_by = (
-                            f"{endpoint.name}/{request.model.rsplit('/', 1)[-1]}"
+            async with telemetry.span(
+                "provider.request", endpoint=endpoint.name, model=request.model
+            ) as span:
+                try:
+                    async for event in endpoint.stream_chat(request):
+                        if not committed:
+                            committed = True
+                            health.record_success()
+                        if isinstance(event, CompletionDone):
+                            _note_completion(span, event.completion)
+                            # `_aim` has already pointed `request.model` at what this
+                            # endpoint serves, so the pair is the true provenance even
+                            # after a failover; the caller's resolved ref is only who it
+                            # *asked*. Short name, because that is what refs carry --
+                            # vLLM ids are filesystem paths.
+                            event.completion.served_by = (
+                                f"{endpoint.name}/{request.model.rsplit('/', 1)[-1]}"
+                            )
+                        yield event
+                    served[0] = True
+                    return
+
+                except LLMError as exc:
+                    if committed:
+                        # Output already reached the caller. Failing over now would splice
+                        # two responses; surface the error and let the loop retry cleanly.
+                        health.record_failure(exc)
+                        span.fail(f"{exc.kind.value}: {exc.detail}")
+                        span.set(after_output=True)
+                        log.warning(
+                            "%s failed mid-stream after emitting output; not failing over: %s",
+                            endpoint.name,
+                            exc,
                         )
-                    yield event
-                served[0] = True
-                return
+                        raise
 
-            except LLMError as exc:
-                if committed:
-                    # Output already reached the caller. Failing over now would splice
-                    # two responses; surface the error and let the loop retry cleanly.
                     health.record_failure(exc)
-                    log.warning(
-                        "%s failed mid-stream after emitting output; not failing over: %s",
-                        endpoint.name,
-                        exc,
-                    )
-                    raise
+                    errors.append((endpoint.name, exc))
+                    span.fail(f"{exc.kind.value}: {exc.detail}")
+                    span.set(failover=exc.should_failover)
+                    log.warning("%s failed before any output (%s); trying next", endpoint.name, exc)
 
-                health.record_failure(exc)
-                errors.append((endpoint.name, exc))
-                log.warning("%s failed before any output (%s); trying next", endpoint.name, exc)
-
-                if not exc.should_failover:
-                    raise
+                    if not exc.should_failover:
+                        raise
 
     async def complete(self, request: ChatRequest):  # type: ignore[no-untyped-def]
         """Non-streaming variant with the same failover semantics."""
@@ -271,4 +280,15 @@ def _combined_error(errors: list[tuple[str, LLMError]]) -> LLMError:
         kind,
         f"all {len(errors)} endpoints failed -- {summary}",
         retry_after=told.retry_after if told else None,
+    )
+
+
+def _note_completion(span: telemetry.Span, completion: Completion) -> None:
+    usage = completion.usage
+    span.set(
+        finish_reason=completion.finish_reason,
+        prompt_tokens=usage.prompt_tokens if usage else 0,
+        completion_tokens=usage.completion_tokens if usage else 0,
+        cache_read_tokens=usage.cache_read_tokens if usage else 0,
+        cache_write_tokens=usage.cache_write_tokens if usage else 0,
     )

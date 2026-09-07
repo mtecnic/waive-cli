@@ -14,6 +14,7 @@ handler are wired to the log as well.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import logging.handlers
 import sys
@@ -66,6 +67,44 @@ def configure_logging(
 
     _CONFIGURED = True
     return target
+
+
+class JsonFormatter(RedactingFormatter):
+    """One JSON object per line, still redacted: the parent formats the text, and the
+    text is what the regexes run over, so a key in a message or a traceback is
+    masked before it is wrapped."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        payload: dict[str, Any] = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": message,
+        }
+        telemetry = getattr(record, "telemetry", None)
+        if isinstance(telemetry, dict):
+            payload["telemetry"] = telemetry
+        if record.exc_info:
+            payload["exception"] = record.exc_info[0].__name__ if record.exc_info[0] else None
+        return json.dumps(payload, default=str)
+
+
+def set_log_format(fmt: str) -> None:
+    """Swap the file handler's formatter: `text` or `json`. The config is loaded after
+    the handler exists, so the format is applied here rather than at configure time."""
+    root = logging.getLogger("ramp")
+    for handler in root.handlers:
+        if isinstance(handler, logging.handlers.RotatingFileHandler):
+            if fmt == "json":
+                handler.setFormatter(JsonFormatter("%(message)s"))
+            else:
+                handler.setFormatter(
+                    RedactingFormatter(
+                        "%(asctime)s %(levelname)-7s %(name)-28s %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S",
+                    )
+                )
 
 
 def get_logger(name: str) -> logging.Logger:

@@ -166,6 +166,27 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_session
 -- because a second system message mid-conversation confuses local models. Stored here
 -- rather than as a column for the reason above: a new column lands on a fresh database
 -- and silently does nothing on an existing one.
+-- One row per provider completion: what the window held, what came back, from whom,
+-- how long. `ramp usage` rolls these up; the telemetry sinks see the same record as
+-- an event. Errors are rows too (`outcome` != 'ok'), so a failing endpoint shows up in
+-- the rollup rather than vanishing from it.
+CREATE TABLE IF NOT EXISTS usage_events (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id        TEXT NOT NULL,
+    ts                TEXT NOT NULL,
+    provider          TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    role              TEXT NOT NULL,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
+    duration_ms       REAL NOT NULL DEFAULT 0,
+    outcome           TEXT NOT NULL DEFAULT 'ok'
+);
+CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
+
 CREATE TABLE IF NOT EXISTS message_flags (
     message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     flag            TEXT NOT NULL,
@@ -347,6 +368,36 @@ class InboxEntry:
         if self.completed_at is None:
             return None
         return (self.completed_at - self.created_at).total_seconds() * 1000
+
+
+@dataclass(slots=True)
+class UsageRecord:
+    session_id: str
+    ts: str
+    provider: str
+    model: str
+    role: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    duration_ms: float = 0.0
+    outcome: str = "ok"
+
+
+@dataclass(slots=True)
+class UsageRow:
+    key: str
+    requests: int
+    failures: int
+    prompt_tokens: int
+    completion_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    reasoning_tokens: int
+    duration_ms: float
+    last: str
 
 
 @dataclass(slots=True)
@@ -1049,6 +1100,56 @@ class SessionStore:
         await self.db.commit()
 
     # --- permission audit ------------------------------------------------------------
+
+    async def record_usage(self, usage: UsageRecord) -> None:
+        """One provider completion. Best-effort, like the permission audit."""
+        try:
+            await self.db.execute(
+                "INSERT INTO usage_events(session_id, ts, provider, model, role, prompt_tokens,"
+                " completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,"
+                " duration_ms, outcome) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    usage.session_id, usage.ts, usage.provider, usage.model, usage.role,
+                    usage.prompt_tokens, usage.completion_tokens, usage.cache_read_tokens,
+                    usage.cache_write_tokens, usage.reasoning_tokens, usage.duration_ms,
+                    usage.outcome,
+                ),
+            )
+            await self.db.commit()
+        except aiosqlite.Error as exc:
+            log.debug("usage not recorded for %s: %s", usage.session_id, exc)
+
+    async def usage_rollup(
+        self, *, since: datetime | None = None, by: str = "model"
+    ) -> list[UsageRow]:
+        """Totals grouped by `model`, `day` or `session`, newest group last."""
+        key = {
+            "model": "provider || '/' || model",
+            "day": "substr(ts, 1, 10)",
+            "session": "session_id",
+        }[by]
+        where = "WHERE ts >= ?" if since is not None else ""
+        params: tuple[Any, ...] = (since.isoformat(),) if since is not None else ()
+        async with self.db.execute(
+            f"SELECT {key} AS k, COUNT(*) AS requests,"
+            " SUM(CASE WHEN outcome = 'ok' THEN 0 ELSE 1 END) AS failures,"
+            " SUM(prompt_tokens) AS p, SUM(completion_tokens) AS c,"
+            " SUM(cache_read_tokens) AS cr, SUM(cache_write_tokens) AS cw,"
+            " SUM(reasoning_tokens) AS r, SUM(duration_ms) AS d, MAX(ts) AS last"
+            f" FROM usage_events {where} GROUP BY k ORDER BY last",
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            UsageRow(
+                key=str(row["k"]), requests=int(row["requests"]), failures=int(row["failures"] or 0),
+                prompt_tokens=int(row["p"] or 0), completion_tokens=int(row["c"] or 0),
+                cache_read_tokens=int(row["cr"] or 0), cache_write_tokens=int(row["cw"] or 0),
+                reasoning_tokens=int(row["r"] or 0), duration_ms=float(row["d"] or 0.0),
+                last=str(row["last"] or ""),
+            )
+            for row in rows
+        ]
 
     async def record_permission_event(
         self, event: Any, *, parent_session_id: str | None = None

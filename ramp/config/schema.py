@@ -395,6 +395,21 @@ class WebConfig(BaseModel):
     timeout: float = 15.0
 
 
+class TelemetryConfig(BaseModel):
+    #: Where spans and events go: `jsonl` (a file under the ramp home), `log` (the
+    #: log, for `logging.format: json` pipelines), `otlp` (needs `ramp[otel]`). Empty
+    #: means measured and discarded.
+    sinks: list[Literal["jsonl", "log", "otlp"]] = Field(default_factory=list)
+    jsonl_path: Path | None = None
+    otlp_endpoint: str | None = None
+    otlp_headers: dict[str, str] = Field(default_factory=dict)
+
+
+class LoggingConfig(BaseModel):
+    #: `json`: one object per line with the fields a pipeline wants, still redacted.
+    format: Literal["text", "json"] = "text"
+
+
 class SecurityConfig(BaseModel):
     # Replace credential-shaped values in tool output with a «redacted:…» marker before
     # they are stored or shown to the model. The store is what the model re-reads every
@@ -483,6 +498,8 @@ class Config(BaseModel):
     tui: TuiConfig = Field(default_factory=TuiConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     profile: str = "default"
     workdir: Path | None = None

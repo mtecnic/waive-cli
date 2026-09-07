@@ -29,10 +29,11 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ramp import telemetry
 from ramp.agent import notes
 from ramp.agent.checkpoint import Checkpoint, GitCheckpointer
 from ramp.agent.compaction import (
@@ -67,7 +68,7 @@ from ramp.session.actor import SessionActor
 from ramp.session.budget import Budget, schema_digest
 from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
-from ramp.session.store import TRIMMED_FLAG, SessionStore
+from ramp.session.store import TRIMMED_FLAG, SessionStore, UsageRecord
 from ramp.tool.base import ToolContext, ToolResult
 from ramp.tool.hooks import HookEvent, HookOutcome
 from ramp.tool.registry import ToolRegistry
@@ -226,49 +227,61 @@ class AgentLoop:
             thresholds=self.doom_thresholds, window=self.doom_window
         )
 
-        hooks = self.tool_context.hooks
-        if hooks is not None:
-            if not self._hooks_started:
-                self._hooks_started = True
-                await self._lifecycle_hook(actor, HookEvent.SESSION_START, session_id)
-            outcome = await self._lifecycle_hook(
-                actor, HookEvent.USER_PROMPT, session_id, prompt=prompt
-            )
-            if outcome is not None and outcome.blocked:
-                # Nothing stored: the turn never started, and the transcript should
-                # not hold a prompt the model never saw.
-                await actor.publish(
-                    ev.TurnComplete(session_id=session_id, text=outcome.reason, iterations=0)
+        async with telemetry.span("turn", session=session_id) as turn_span:
+            hooks = self.tool_context.hooks
+            if hooks is not None:
+                if not self._hooks_started:
+                    self._hooks_started = True
+                    await self._lifecycle_hook(actor, HookEvent.SESSION_START, session_id)
+                outcome = await self._lifecycle_hook(
+                    actor, HookEvent.USER_PROMPT, session_id, prompt=prompt
                 )
+                if outcome is not None and outcome.blocked:
+                    # Nothing stored: the turn never started, and the transcript should
+                    # not hold a prompt the model never saw.
+                    await actor.publish(
+                        ev.TurnComplete(session_id=session_id, text=outcome.reason, iterations=0)
+                    )
+                    return
+                if outcome is not None and outcome.context:
+                    prompt = f"{prompt}\n\n[user_prompt hook context]\n{outcome.context}"
+
+            entry_id = await self.store.admit_prompt(session_id, prompt)
+            await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
+
+            try:
+                complete = await self._run(actor, prompt, stats, doom, cancel)
+                complete = await self._until_hooks_accept(actor, complete, stats, doom, cancel)
+            except Cancelled:
+                turn_span.set(outcome="cancelled", iterations=stats.iterations)
+                await self.store.complete_entry(entry_id, result="cancelled")
+                await actor.publish(ev.TurnCancelled(session_id))
                 return
-            if outcome is not None and outcome.context:
-                prompt = f"{prompt}\n\n[user_prompt hook context]\n{outcome.context}"
+            except LLMError as exc:
+                turn_span.set(outcome="error", iterations=stats.iterations)
+                turn_span.fail(f"{exc.kind.value}: {exc.detail}")
+                await self.store.complete_entry(entry_id, result=str(exc), failed=True)
+                await actor.publish(ev.ErrorEvent(exc, fatal=not exc.is_retryable))
+                return
+            finally:
+                if self.compaction is not None:
+                    await self.compaction.cancel_background()
 
-        entry_id = await self.store.admit_prompt(session_id, prompt)
-        await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
-
-        try:
-            complete = await self._run(actor, prompt, stats, doom, cancel)
-            complete = await self._until_hooks_accept(actor, complete, stats, doom, cancel)
-        except Cancelled:
-            await self.store.complete_entry(entry_id, result="cancelled")
-            await actor.publish(ev.TurnCancelled(session_id))
-            return
-        except LLMError as exc:
-            await self.store.complete_entry(entry_id, result=str(exc), failed=True)
-            await actor.publish(ev.ErrorEvent(exc, fatal=not exc.is_retryable))
-            return
-        finally:
-            if self.compaction is not None:
-                await self.compaction.cancel_background()
-
-        # Settle the durable row BEFORE the terminal event goes out. The old order
-        # let a subagent's drainer see TurnComplete, tear the actor down, and leave
-        # the row `pending` forever -- 20 stuck rows and four 10-second stop timeouts
-        # in one week's log. The terminal event now means "everything, including the
-        # bookkeeping, is done".
-        await self.store.complete_entry(entry_id, result="ok")
-        await actor.publish(complete)
+            # Settle the durable row BEFORE the terminal event goes out. The old order
+            # let a subagent's drainer see TurnComplete, tear the actor down, and leave
+            # the row `pending` forever -- 20 stuck rows and four 10-second stop timeouts
+            # in one week's log. The terminal event now means "everything, including the
+            # bookkeeping, is done".
+            turn_span.set(
+                outcome="iteration_limit" if complete.hit_iteration_limit else "ok",
+                iterations=complete.iterations,
+                prompt_tokens=complete.prompt_tokens,
+                completion_tokens=complete.completion_tokens,
+                tool_calls=stats.tool_calls,
+                files_changed=len(complete.files_changed),
+            )
+            await self.store.complete_entry(entry_id, result="ok")
+            await actor.publish(complete)
 
     async def _lifecycle_hook(
         self, actor: SessionActor, event: HookEvent, session_id: str, **fields: Any
@@ -278,6 +291,7 @@ class AgentLoop:
         if hooks is None or not hooks.for_event(event, ""):
             return None
         outcome = await hooks.run(event, session_id=session_id, **fields)
+        telemetry.event("hook", session=session_id, event=event.value, blocked=outcome.blocked)
         await actor.publish(
             ev.HookFiredEvent(
                 event=event.value, tool_name="", blocked=outcome.blocked, output=outcome.output
@@ -668,6 +682,7 @@ class AgentLoop:
 
         completion = None
         stats.output_started = False
+        started = time.monotonic()
         async for event in self.providers.stream(request, resolved):
             _check_cancel(cancel)
 
@@ -690,8 +705,46 @@ class AgentLoop:
         if completion.usage is not None:
             stats.prompt_tokens = completion.usage.prompt_tokens
             stats.completion_tokens += completion.usage.completion_tokens
+        await self._record_usage(actor.session_id, resolved, completion, started)
 
         return completion
+
+    async def _record_usage(
+        self, session_id: str, resolved: ResolvedModel, completion: Completion, started: float
+    ) -> None:
+        """One row and one event per completion: who answered, what it cost, how long."""
+        served = completion.served_by or resolved.ref
+        provider, _, model = served.partition("/")
+        usage = completion.usage
+        record = UsageRecord(
+            session_id=session_id,
+            ts=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            provider=provider,
+            model=model,
+            role=self.role,
+            prompt_tokens=usage.prompt_tokens if usage else 0,
+            completion_tokens=usage.completion_tokens if usage else 0,
+            cache_read_tokens=usage.cache_read_tokens if usage else 0,
+            cache_write_tokens=usage.cache_write_tokens if usage else 0,
+            reasoning_tokens=usage.reasoning_tokens if usage else 0,
+            duration_ms=round((time.monotonic() - started) * 1000, 1),
+            outcome="ok" if completion.finish_reason != "length" else "truncated",
+        )
+        await self.store.record_usage(record)
+        telemetry.event(
+            "usage",
+            session=session_id,
+            provider=provider,
+            model=model,
+            role=self.role,
+            prompt_tokens=record.prompt_tokens,
+            completion_tokens=record.completion_tokens,
+            cache_read_tokens=record.cache_read_tokens,
+            cache_write_tokens=record.cache_write_tokens,
+            reasoning_tokens=record.reasoning_tokens,
+            duration_ms=record.duration_ms,
+            finish_reason=completion.finish_reason,
+        )
 
     def _response_ceiling(self, resolved: ResolvedModel) -> int:
         """What one response may spend here: the configured number, or a derived one.
@@ -1159,6 +1212,14 @@ class AgentLoop:
             summary_chars=len(outcome.summary),
         )
 
+        telemetry.event(
+            "compaction",
+            session=session_id,
+            trigger=str(trigger),
+            messages_before=outcome.messages_before,
+            messages_after=outcome.messages_after,
+            tokens_before=usage.used,
+        )
         await actor.publish(
             ev.CompactionEvent(
                 messages_before=outcome.messages_before,

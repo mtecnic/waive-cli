@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from ramp import telemetry
 from ramp.agent import worktree
 from ramp.agent.checkpoint import GitCheckpointer
 from ramp.agent.compaction import CompactionCall, CompactionEngine, build_summarizer
@@ -58,13 +59,14 @@ from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
+from ramp.telemetry import build_sinks
 from ramp.terminal import TerminalSession
 from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
-from ramp.util.log import configure_logging, get_logger
+from ramp.util.log import configure_logging, get_logger, set_log_format
 from ramp.util.secrets import add_known, redact
 
 # Skills that ship inside the wheel. Lowest precedence, so a user copy of the same name
@@ -238,6 +240,21 @@ class Runtime:
         )
         paths = ensure_profile(config.profile, home)
         configure_logging(home / "ramp.log")
+        set_log_format(config.logging.format)
+        try:
+            telemetry.configure(
+                build_sinks(
+                    list(config.telemetry.sinks),
+                    home=home,
+                    jsonl_path=config.telemetry.jsonl_path,
+                    otlp_endpoint=config.telemetry.otlp_endpoint,
+                    otlp_headers=dict(config.telemetry.otlp_headers),
+                )
+            )
+        except RuntimeError as exc:
+            # Configured and unusable: said loudly, and the run goes on unmeasured.
+            log.error("telemetry disabled: %s", exc)
+            telemetry.configure([])
 
         store = SessionStore(paths.sessions_db)
         await store.open()
@@ -496,6 +513,7 @@ class Runtime:
             await _shutting_down("terminal", terminal.shutdown(), 10.0)
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
+        telemetry.current().close()
 
     # --- wiring the interactive surfaces --------------------------------------------
 
@@ -572,6 +590,15 @@ class Runtime:
         if event.resource:
             event.resource = redact(event.resource)
         await self.store.record_permission_event(event, parent_session_id=parent)
+        telemetry.event(
+            "permission",
+            session=parent or event.session_id,
+            tool=event.tool_name,
+            action=event.action,
+            allowed=event.allowed,
+            reason=event.reason,
+            prompted=event.prompted,
+        )
 
     def set_confirm_handler(self, handler: ConfirmHandler) -> None:
         """Install the permission prompt.
