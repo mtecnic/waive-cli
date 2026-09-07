@@ -355,7 +355,7 @@ class Runtime:
             registry=registry,
             providers=providers,
             permission=permission,
-            memory=MemoryStore(directory=paths.memory_dir),
+            memory=MemoryStore(directory=paths.memory_dir, budget=config.memory.budget),
             skills=skills,
             workdir=workdir,
             mcp=mcp,

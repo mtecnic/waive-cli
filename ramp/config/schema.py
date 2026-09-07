@@ -411,6 +411,10 @@ class LoggingConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
+    #: Characters of memory rendered into every prompt. Past it the *newest* entries
+    #: are cut -- `MemoryStore.render` keeps the top of the file -- and `ramp memory
+    #: list` says what the model never sees. ~250 tokens per thousand characters.
+    budget: int = 4000
     #: As a session closes, ask the mechanical model for durable facts and skill
     #: proposals worth keeping. Off because it costs one completion per session.
     distill_on_end: bool = False

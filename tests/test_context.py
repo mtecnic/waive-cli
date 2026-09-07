@@ -132,6 +132,59 @@ class TestMemory:
     def test_missing_directory_is_empty_not_an_error(self, tmp_path: Path) -> None:
         assert MemoryStore(directory=tmp_path / "nope").render() == ""
 
+    def test_hidden_names_what_the_model_never_sees(self, tmp_path: Path) -> None:
+        """Truncation keeps the top of the rendering, so a later scope can vanish whole
+        while an earlier one is cut mid-entry; the CLI must be able to say which."""
+        store = MemoryStore(directory=tmp_path / "memory", budget=60)
+        store.write("project", "p" * 70)  # "[project]\n" + 70 = 80 chars, cut after 60
+        store.write("user", "u" * 20)
+
+        hidden = store.hidden()
+        assert hidden == {"project": 20, "user": len("[user]\n") + 20}
+        assert store.hidden() == hidden, "pure"
+        store.budget = 1000
+        assert store.hidden() == {}
+
+    async def test_the_config_budget_reaches_the_store(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        """`memory.budget` did not exist: the store was built on its 4000 default
+        while a real profile carried 7850 chars, and one whole scope never reached
+        a prompt."""
+        from ramp.cli.runtime import Runtime
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "memory:\n  budget: 12000\n",
+            encoding="utf-8",
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            assert runtime.memory.budget == 12000
+        finally:
+            await runtime.aclose()
+
+    def test_list_reports_the_overflow(self, isolated_home: Path) -> None:
+        from typer.testing import CliRunner
+
+        from ramp.cli.main import app
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "memory:\n  budget: 60\n",
+            encoding="utf-8",
+        )
+        memory = isolated_home / "profiles" / "default" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "project.md").write_text("- " + "p" * 68 + "\n")
+        (memory / "user.md").write_text("- prefers short answers\n")
+
+        result = CliRunner().invoke(app, ["memory", "list"])
+        assert result.exit_code == 0, result.output
+        assert "over budget" in result.output
+        assert "user (all)" in result.output
+        assert "project (last" in result.output
+
     async def test_memory_reaches_the_prompt(self, workspace: Path, tmp_path: Path) -> None:
         store = MemoryStore(directory=tmp_path / "memory")
         store.append("user", "always run ruff before committing")

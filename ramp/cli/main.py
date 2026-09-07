@@ -1933,9 +1933,18 @@ async def _memory_list() -> None:
                 for line in content.splitlines():
                     console.print(f"  {line}")
                 console.print()
-        console.print(
-            f"[dim]{len(runtime.memory.render())} chars, budget {runtime.memory.budget}[/]"
-        )
+        hidden = runtime.memory.hidden()
+        total = sum(len(runtime.memory.read(s)) for s in scopes)
+        console.print(f"[dim]{total} chars, budget {runtime.memory.budget}[/]")
+        if hidden:
+            cut = ", ".join(
+                f"{scope} ({'all' if n >= len(runtime.memory.read(scope)) else f'last {n}'})"
+                for scope, n in hidden.items()
+            )
+            console.print(
+                f"[yellow]over budget: the model never sees {cut}. "
+                "Raise memory.budget or `ramp memory forget` what is stale.[/]"
+            )
     finally:
         await runtime.aclose()
 

@@ -84,6 +84,28 @@ class MemoryStore:
         """Characters left under the budget once everything is rendered."""
         return max(0, self.budget - len(self.render()))
 
+    def hidden(self) -> dict[str, int]:
+        """Characters per scope that `render` cuts: what the model never sees.
+
+        Truncation is silent at the prompt -- a trailing marker line is all the model
+        gets -- so this is what the CLI shows. A budget that has been quietly over for
+        weeks is indistinguishable from memory that was never written.
+        """
+        out: dict[str, int] = {}
+        offset = 0
+        for index, scope in enumerate(self.scopes()):
+            content = self.read(scope)
+            if not content:
+                continue
+            block = f"[{scope}]\n{content}"
+            if index:
+                offset += 2  # the "\n\n" between blocks
+            end = offset + len(block)
+            if end > self.budget:
+                out[scope] = end - max(offset, self.budget)
+            offset = end
+        return out
+
     def scopes(self) -> list[str]:
         if not self.directory.is_dir():
             return []

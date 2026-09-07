@@ -118,6 +118,10 @@ DESCRIPTIONS: dict[str, str] = {
         "before they are stored or shown to the model. Ramp's own configured keys are "
         "always masked. Off means the archive scanner is the only guard."
     ),
+    "memory.budget": (
+        "Characters of memory carried into every prompt. Past it the newest entries "
+        "are cut and `ramp memory list` reports what the model never sees."
+    ),
     "memory.distill_on_end": (
         "Ask the mechanical model, as a session closes, for durable facts and skill "
         "proposals worth keeping; off because it costs one completion per session."

@@ -8,6 +8,9 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `memory.budget`: the character budget memory gets in every prompt was a constant
+  nobody could set, and past it the newest entries were cut without a word. `ramp
+  memory list` now reports what the model never sees.
 - `ramp goal --metric CMD --minimize|--maximize [--target N] [--plateau K]`: a goal
   with a number. Each turn is measured and kept only when it beats the best so far;
   otherwise the tree is reverted to the best state and the model is told. `--until`
