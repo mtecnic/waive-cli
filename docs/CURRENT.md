@@ -267,7 +267,13 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
     a GitHub release with that section as notes; no PyPI until the distribution name
     is chosen. The version has one source, `ramp/__init__.py`, read by hatchling.
     `CHANGELOG.md` (Keep a Changelog), `CONTRIBUTING.md`, `SECURITY.md`, a README
-    badge. `tests/test_version.py`.
+    badge. `tests/test_version.py`. Rehearsed: the first run failed twice (no
+    ripgrep in the lint job; `uv run` re-resolving the 3.11 leg to the runner's
+    3.12 and rebuilding the venv without the dev extra -- `UV_PYTHON` is now job-wide
+    and every `uv run` is `--no-sync`), the second was green on both interpreters;
+    a throwaway `v0.1.0` tag produced a release with the wheel, the sdist and the
+    changelog section as notes, a mismatched tag was refused by the guard, and both
+    were deleted afterwards. The real `v0.1.0` is the user's call.
 
 **Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
 print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after

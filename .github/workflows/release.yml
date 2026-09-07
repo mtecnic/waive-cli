@@ -38,11 +38,14 @@ jobs:
           grep -q "^## \[$TAG\]" CHANGELOG.md || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
       - run: uv build
       - name: Release notes from the changelog section
+        # The section ends at the next heading or at the link references that close
+        # the file; the rehearsal release carried those two lines as notes.
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           awk -v tag="$TAG" '
             $0 ~ "^## \\[" tag "\\]" { on = 1; next }
             on && /^## \[/ { exit }
+            on && /^\[[^]]+\]: / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md || echo "See CHANGELOG.md." > notes.md
