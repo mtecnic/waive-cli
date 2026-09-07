@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -178,3 +179,60 @@ async def test_clean_completion_leaves_nothing_pending(tmp_path: Path) -> None:
         assert await store.pending_entries("s1") == []
     finally:
         await store.close()
+
+
+# Writes a session and one permission decision, signals readiness, then hangs forever.
+AUDIT_VICTIM = """\
+import asyncio, sys
+from pathlib import Path
+from ramp.permission.manager import PermissionEvent
+from ramp.session.store import SessionStore
+
+async def main() -> None:
+    store = SessionStore(Path(sys.argv[1]))
+    await store.open()
+    await store.create_session(session_id="victim", workdir="/tmp")
+    await store.record_permission_event(PermissionEvent(
+        session_id="victim", ts="2026-09-07T00:00:00+00:00", tool_name="terminal",
+        action="bash", resource="rm -rf build", mode="dev", allowed=True,
+        reason="user_allowed", prompted=True, findings=("destructive",), detail=None,
+    ))
+    Path(sys.argv[2]).write_text("ready")
+    await asyncio.sleep(300)
+
+asyncio.run(main())
+"""
+
+
+async def test_permission_row_survives_sigkill(tmp_path: Path) -> None:
+    """The audit is written before the decision is returned, so a crash after an
+    allow still shows the allow."""
+    script = tmp_path / "audit_victim.py"
+    script.write_text(textwrap.dedent(AUDIT_VICTIM), encoding="utf-8")
+    db = tmp_path / "audit.db"
+    ready = tmp_path / "audit-ready"
+
+    process = subprocess.Popen(
+        [sys.executable, str(script), str(db), str(ready)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                stderr = process.stderr.read() if process.stderr else b""
+                pytest.fail(f"victim never became ready: {stderr.decode()[:500]}")
+            await asyncio.sleep(0.05)
+        process.send_signal(signal.SIGKILL)
+        process.wait(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+    store = SessionStore(db)
+    await store.open()
+    try:
+        rows = await store.permission_events("victim")
+    finally:
+        await store.close()
+    assert len(rows) == 1 and rows[0].allowed and rows[0].findings == ("destructive",)

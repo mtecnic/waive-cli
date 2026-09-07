@@ -114,6 +114,15 @@ class HeadlessRenderer:
                     f"[yellow]⚠ {name} repeated {count} times without progress[/]"
                 )
 
+            case ev.PermissionDecisionEvent(allowed=False, prompted=False) as denial:
+                # A denial the user never saw a dialog for: a preset, a rule, a
+                # remembered answer, an unattended run. The prompted ones were on screen.
+                self._close_all()
+                self.console.print(
+                    f"[yellow]denied: {denial.action} {denial.resource or ''} — "
+                    f"{denial.reason.replace('_', ' ')}[/]"
+                )
+
             case ev.StatusEvent(text=text, level=level):
                 if not self.quiet:
                     colour = {"warning": "yellow", "error": "red"}.get(level, "dim")

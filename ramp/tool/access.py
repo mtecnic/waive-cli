@@ -72,7 +72,7 @@ async def resolve_readable(
         )
     except PathEscapeError as exc:
         decision = await context.permission.check(
-            "external_directory", str(path), detail=str(exc)
+            "external_directory", str(path), detail=str(exc), session_id=context.session_id
         )
         if not decision.allowed:
             raise ToolError(

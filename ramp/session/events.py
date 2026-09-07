@@ -78,10 +78,21 @@ class HookFiredEvent:
 
 
 @dataclass(slots=True)
-class PermissionAskEvent:
+class PermissionDecisionEvent:
+    """A permission decision reached for a tool call.
+
+    Published by the loop from the result's metadata after every call that went
+    through the permission layer. Renderers show unprompted denials -- the ones the
+    user never saw a dialog for -- and stay quiet about the rest.
+    """
+
     action: str
     resource: str | None
     tool_name: str | None
+    allowed: bool
+    prompted: bool
+    reason: str
+    findings: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -159,7 +170,7 @@ SessionEvent = (
     | ReasoningDeltaEvent
     | ToolCallStartEvent
     | ToolResultEvent
-    | PermissionAskEvent
+    | PermissionDecisionEvent
     | CompactionEvent
     | DoomLoopEvent
     | CheckpointEvent

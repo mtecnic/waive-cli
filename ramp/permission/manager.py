@@ -17,8 +17,10 @@ opt into non-interactive behaviour explicitly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from ramp.config.preset import preset_policy
 from ramp.config.schema import PermissionConfig, PermissionMode, PermissionPolicy
@@ -67,6 +69,39 @@ class PermissionDecision:
     reason: str | None = None
     remembered: bool = False
     findings: tuple[Finding, ...] = ()
+    #: Why, as one of REASONS -- the audit's vocabulary, not the prose in `reason`.
+    reason_code: str = ""
+    #: Whether a person was actually asked.
+    prompted: bool = False
+
+
+#: Every way a decision can be reached. The SQL CHECK in `session/store.py` lists the
+#: same words; a test asserts the two cannot drift.
+REASONS: tuple[str, ...] = (
+    "preset_allow", "preset_deny", "rule_match", "session_grant", "user_allowed",
+    "user_denied", "no_handler", "non_interactive", "risk_finding", "hook_blocked",
+)
+
+
+@dataclass(slots=True)
+class PermissionEvent:
+    """One decision, as the audit records it. Written before the decision is returned."""
+
+    session_id: str | None
+    ts: str
+    tool_name: str | None
+    action: str
+    resource: str | None
+    mode: str
+    allowed: bool
+    reason: str
+    prompted: bool
+    findings: tuple[str, ...] = ()
+    detail: str | None = None
+
+
+#: Where decisions go. Set at the composition root; the manager never imports the store.
+PermissionSink = Callable[[PermissionEvent], Awaitable[None]]
 
 
 class PermissionScope:
@@ -156,6 +191,7 @@ class PermissionManager:
         # runs, where there is nobody to answer.
         self.non_interactive = non_interactive
         self._warned_no_handler = False
+        self._sink: PermissionSink | None = None
         # One prompt at a time. Parallel tool calls have always been able to reach here
         # together, and writing subagents make it routine: four of them hitting one
         # modal means four questions racing for one dialog, of which the user sees the
@@ -166,6 +202,41 @@ class PermissionManager:
 
     def set_handler(self, handler: ConfirmHandler) -> None:
         self._handler = handler
+
+    def set_sink(self, sink: PermissionSink | None) -> None:
+        """Where every decision is recorded. Bookkeeping: a failing sink never
+        changes a decision, and it is awaited outside the ask lock."""
+        self._sink = sink
+
+    async def _emit(
+        self, decision: PermissionDecision, request: PermissionRequest, session_id: str | None
+    ) -> None:
+        if self._sink is None:
+            return
+        event = PermissionEvent(
+            session_id=session_id,
+            ts=datetime.now(UTC).isoformat(),
+            tool_name=request.tool_name,
+            action=request.action,
+            resource=request.resource,
+            mode=self.mode,
+            allowed=decision.allowed,
+            reason=decision.reason_code,
+            prompted=decision.prompted,
+            findings=request.kinds,
+            detail=decision.reason,
+        )
+        with contextlib.suppress(Exception):
+            await self._sink(event)
+
+    async def note_block(self, session_id: str | None, tool_name: str, reason: str) -> None:
+        """A pre-tool hook blocked a call. Recorded like a denial: until now a hook
+        block was invisible in every record."""
+        await self._emit(
+            PermissionDecision(allowed=False, policy="deny", reason=reason, reason_code="hook_blocked"),
+            PermissionRequest(action="hook", resource=None, tool_name=tool_name),
+            session_id,
+        )
 
     @property
     def has_handler(self) -> bool:
@@ -185,10 +256,12 @@ class PermissionManager:
         *,
         tool_name: str | None = None,
         detail: str | None = None,
+        session_id: str | None = None,
     ) -> PermissionDecision:
         """Resolve an action to an allow/deny, prompting if the policy says to ask."""
         return await self.check_request(
-            PermissionRequest(action=action, resource=resource, tool_name=tool_name, detail=detail)
+            PermissionRequest(action=action, resource=resource, tool_name=tool_name, detail=detail),
+            session_id=session_id,
         )
 
     def accepts(self, findings: tuple[Finding, ...]) -> bool:
@@ -197,14 +270,23 @@ class PermissionManager:
             f.kind.value in self.accept_findings for f in findings
         )
 
-    async def check_request(self, request: PermissionRequest) -> PermissionDecision:
-        """Resolve a request. Order: the deny tier, the session scope, rules and
-        presets -- with a finding turning `auto` into `ask` unless accepted -- then
-        the prompt.
+    async def check_request(
+        self, request: PermissionRequest, *, session_id: str | None = None
+    ) -> PermissionDecision:
+        """Resolve a request and record the decision. Order: the deny tier, the
+        session scope, rules and presets -- with a finding turning `auto` into `ask`
+        unless accepted -- then the prompt.
 
         The deny tier comes first and nothing lifts it: pinned access to a protected
-        path is refused whatever the mode, the rules or the standing grants say.
+        path is refused whatever the mode, the rules or the standing grants say. The
+        record is written before the decision is returned, like the inbox row before
+        a tool runs: a crash after an allow still shows the allow.
         """
+        decision = await self._decide(request)
+        await self._emit(decision, request, session_id)
+        return decision
+
+    async def _decide(self, request: PermissionRequest) -> PermissionDecision:
         action, resource, findings = request.action, request.resource, request.findings
         if any(f.policy == "deny" for f in findings):
             return PermissionDecision(
@@ -216,6 +298,7 @@ class PermissionManager:
                     "permission.unprotect widens the set"
                 ).replace("  ", " "),
                 findings=findings,
+                reason_code="risk_finding",
             )
 
         remembered = self.scope.lookup(action, resource, findings)
@@ -226,16 +309,24 @@ class PermissionManager:
                 reason=None if remembered else "denied earlier in this session",
                 remembered=True,
                 findings=findings,
+                reason_code="session_grant" if remembered else "user_denied",
             )
 
-        policy = self.policy_for(action, resource)
+        rule = self.rules.match(action, resource)
+        policy = rule.policy if rule is not None else preset_policy(self.mode, action)
+        from_rule = rule is not None
         if policy == "auto" and findings and not self.accepts(findings):
             # A rule or preset is a statement about the action; a finding is a fact
             # about this command the rule never saw.
             policy = "ask"
 
         if policy == "auto":
-            return PermissionDecision(allowed=True, policy=policy, findings=findings)
+            return PermissionDecision(
+                allowed=True,
+                policy=policy,
+                findings=findings,
+                reason_code="rule_match" if from_rule else "preset_allow",
+            )
 
         if policy == "deny":
             return PermissionDecision(
@@ -243,6 +334,7 @@ class PermissionManager:
                 policy=policy,
                 reason=f"{action} is denied by the {self.mode!r} permission policy",
                 findings=findings,
+                reason_code="rule_match" if from_rule else "preset_deny",
             )
 
         return await self._ask(request)
@@ -265,6 +357,7 @@ class PermissionManager:
                         f"is non-interactive{hint}"
                     ),
                     findings=request.findings,
+                    reason_code="non_interactive",
                 )
             # Not a normal denial -- something failed to wire up. Say so loudly, once,
             # because the symptom (a tool that silently never runs) is very confusing.
@@ -281,6 +374,7 @@ class PermissionManager:
                 policy="ask",
                 reason=f"{request.action} needs confirmation but no prompt is available",
                 findings=request.findings,
+                reason_code="no_handler",
             )
 
         # Created lazily: PermissionManager is built at import-adjacent time in some
@@ -298,6 +392,7 @@ class PermissionManager:
                     reason=None if remembered else "denied earlier in this session",
                     remembered=True,
                     findings=request.findings,
+                    reason_code="session_grant" if remembered else "user_denied",
                 )
             allowed, remember = await self._handler(request)
 
@@ -309,6 +404,8 @@ class PermissionManager:
             policy="ask",
             reason=None if allowed else f"the user declined to allow {request.describe()}",
             findings=request.findings,
+            reason_code="user_allowed" if allowed else "user_denied",
+            prompted=True,
         )
 
     def grant_for_session(

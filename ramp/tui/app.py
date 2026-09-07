@@ -1157,6 +1157,13 @@ class RampApp(App[None]):
                     f"{name} repeated {count} times without progress", "warning"
                 )
 
+            case ev.PermissionDecisionEvent(allowed=False, prompted=False) as denial:
+                await self.write(
+                    f"denied: {denial.action} {denial.resource or ''} — "
+                    f"{denial.reason.replace('_', ' ')}",
+                    "warning",
+                )
+
             case ev.StatusEvent(text=text, level=level):
                 await self.write(text, level)
 

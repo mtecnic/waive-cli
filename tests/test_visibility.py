@@ -102,6 +102,21 @@ class TestFilesChanged:
             assert "cli.py" in notices(app)
             assert "test_cli.py" in notices(app)
 
+    async def test_an_unprompted_denial_is_a_warning_notice(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.PermissionDecisionEvent("bash", "rm -rf build", "terminal", False, False, "non_interactive", ("destructive",))
+            )
+            await app._render(
+                ev.PermissionDecisionEvent("bash", "git push", "terminal", False, True, "user_denied", ("publishes",))
+            )
+            await pilot.pause()
+            text = notices(app)
+            assert "denied: bash rm -rf build" in text
+            assert "git push" not in text
+
     async def test_a_turn_that_changed_nothing_says_nothing(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
         async with app.run_test() as pilot:

@@ -297,7 +297,9 @@ class ToolRegistry:
         except ToolError as exc:
             return ToolResult.error(exc)
         if request is not None:
-            decision = await context.permission.check_request(request)
+            decision = await context.permission.check_request(
+                request, session_id=context.session_id
+            )
             permission_meta = {
                 "action": request.action,
                 "resource": request.resource,
@@ -305,6 +307,8 @@ class ToolRegistry:
                 "allowed": decision.allowed,
                 "remembered": decision.remembered,
                 "findings": list(request.kinds),
+                "reason": decision.reason_code,
+                "prompted": decision.prompted,
             }
             if not decision.allowed:
                 result = ToolResult.error(
@@ -321,6 +325,7 @@ class ToolRegistry:
         if hooks is not None:
             outcome = await hooks.run(HookEvent.PRE_TOOL, name, raw_args)
             if outcome.blocked:
+                await context.permission.note_block(context.session_id, name, outcome.reason)
                 result = ToolResult.error(
                     ToolError(ToolErrorKind.PERMISSION_DENIED, outcome.reason)
                 )

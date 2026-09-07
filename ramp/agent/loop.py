@@ -790,6 +790,19 @@ class AgentLoop:
         await self.store.complete_entry(
             entry_id, result=result.content[:2000], failed=result.is_error
         )
+        meta = result.metadata.get("permission")
+        if isinstance(meta, dict):
+            actor.publish_nowait(
+                ev.PermissionDecisionEvent(
+                    action=str(meta.get("action", "")),
+                    resource=meta.get("resource"),
+                    tool_name=call.name,
+                    allowed=bool(meta.get("allowed")),
+                    prompted=bool(meta.get("prompted")),
+                    reason=str(meta.get("reason", "")),
+                    findings=tuple(meta.get("findings", ())),
+                )
+            )
         return call, result, (time.monotonic() - started) * 1000
 
     def _record_touched(

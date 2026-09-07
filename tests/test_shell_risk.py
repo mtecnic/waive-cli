@@ -224,6 +224,7 @@ class TestTerminalWiring:
         assert result.metadata["permission"] == {
             "action": "bash", "resource": "> existing.txt", "policy": "ask",
             "allowed": True, "remembered": False, "findings": ["destructive"],
+            "reason": "user_allowed", "prompted": True,
         }
         assert (workspace / "existing.txt").read_text() == ""
 

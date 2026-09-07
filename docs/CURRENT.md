@@ -200,6 +200,17 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    Grok Build `permission/exec_risk.rs` and `bash_command_splitting.rs`, hermes-agent
    `tools/approval.py`. `tests/test_shell_risk.py`, `tests/test_shell_parse.py`,
    `tests/test_permission.py::TestFindings`.
+5. **Permission audit** (`permission_events` table, `ramp audit`). Every decision --
+   preset, rule, session grant, user answer, no handler, non-interactive, risk
+   finding, hook block -- is a `PermissionEvent` the manager emits to a sink set at
+   the composition root (the manager never imports the store), written before the
+   decision is returned so a crash after an allow still shows the allow (SIGKILL
+   test). Subagent decisions are filed under the parent session. The resource is
+   stored redacted. The loop publishes a `PermissionDecisionEvent` from the result's
+   metadata, replacing the never-published `PermissionAskEvent`; renderers show only
+   the denials nobody saw a dialog for. `ramp audit [session] [--denied] [--json]`.
+   Modelled on Grok Build `permission/types.rs::PermissionEvent`.
+   `tests/test_permission_audit.py`.
 
 ## Delegation-first (2026-09-01)
 

@@ -932,6 +932,74 @@ async def _sessions(limit: int, search: str | None) -> None:
         await runtime.aclose()
 
 
+@app.command(name="audit")
+def audit_command(
+    session: Annotated[
+        str | None, typer.Argument(help="Session id or prefix; the newest when omitted")
+    ] = None,
+    denied: Annotated[bool, typer.Option("--denied", help="Only what was refused")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="One JSON object per line")] = False,
+) -> None:
+    """Every permission decision a session caused, subagents included."""
+    _run(_audit(session, denied, as_json))
+
+
+async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
+    import json as _json
+
+    runtime = await Runtime.create()
+    try:
+        target = session
+        if target is None:
+            newest = await runtime.store.list_sessions(limit=1, profile=runtime.config.profile)
+            if not newest:
+                console.print("[dim]no sessions yet[/]")
+                return
+            target = newest[0].id
+        elif len(target) < 16:
+            candidates = [
+                s for s in await runtime.store.list_sessions(limit=500, profile=runtime.config.profile)
+                if s.id.startswith(target)
+            ]
+            if len(candidates) != 1:
+                console.print(f"[red]{target!r} matches {len(candidates)} sessions[/]")
+                raise typer.Exit(2)
+            target = candidates[0].id
+        rows = await runtime.store.permission_events(target, denied_only=denied)
+        if as_json:
+            for row in rows:
+                record = {
+                    "ts": row.ts.isoformat(), "tool": row.tool, "action": row.action,
+                    "resource": row.resource, "mode": row.mode, "allowed": row.allowed,
+                    "reason": row.reason, "prompted": row.prompted,
+                    "findings": list(row.findings), "via": row.subagent_session_id,
+                }
+                console.print(_json.dumps(record), markup=False, highlight=False)
+            return
+        if not rows:
+            console.print(f"[dim]no permission decisions recorded for {target[:8]}[/]")
+            return
+        table = Table(show_header=True, header_style="bold", box=None)
+        for column in ("time", "tool", "action", "resource", "mode", "outcome", "reason", "via"):
+            table.add_column(column)
+        for row in rows:
+            outcome = "[green]allowed[/]" if row.allowed else "[red]denied[/]"
+            findings = f" [{', '.join(row.findings)}]" if row.findings else ""
+            table.add_row(
+                row.ts.strftime("%H:%M:%S"),
+                row.tool or "",
+                row.action,
+                ((row.resource or "")[:60]) + findings,
+                row.mode,
+                outcome + (" ·asked" if row.prompted else ""),
+                row.reason.replace("_", " "),
+                (row.subagent_session_id or "")[:8],
+            )
+        console.print(table)
+    finally:
+        await runtime.aclose()
+
+
 @app.command(name="config")
 def config_command(
     show_path: Annotated[bool, typer.Option("--path", help="Print the config file path")] = False,

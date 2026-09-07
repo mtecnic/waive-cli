@@ -46,7 +46,7 @@ from ramp.file.ignore import IgnoreRules
 from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission import protected
-from ramp.permission.manager import ConfirmHandler, PermissionManager
+from ramp.permission.manager import ConfirmHandler, PermissionEvent, PermissionManager
 from ramp.permission.notes import note_patterns
 from ramp.permission.protected import ProtectedPaths
 from ramp.provider.endpoint import ChatRequest
@@ -62,7 +62,7 @@ from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
-from ramp.util.secrets import add_known
+from ramp.util.secrets import add_known, redact
 
 # Skills that ship inside the wheel. Lowest precedence, so a user copy of the same name
 # always wins.
@@ -189,6 +189,9 @@ class Runtime:
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
     _subagent_scratch: dict[str, Path] = field(default_factory=dict, init=False)
+    # The user-visible session each running subagent belongs to, so its permission
+    # decisions are audited under the session the user can name.
+    _subagent_parent: dict[str, str] = field(default_factory=dict, init=False)
     # One browser for the process, not one per session: chromium costs a second to start
     # and a hundred megabytes to hold. It launches on first use, so a run that never
     # touches the web never pays for it.
@@ -316,6 +319,8 @@ class Runtime:
             non_interactive=non_interactive,
         )
         runtime._mcp_task = mcp_task
+        # Every permission decision is recorded under the session that caused it.
+        runtime.permission.set_sink(runtime._record_permission)
         return runtime
 
     def _role_model(self, role: str) -> str | None:
@@ -506,6 +511,15 @@ class Runtime:
         self.permission.mode = "plan"
         self.set_plan_mode(True, loop)
 
+    async def _record_permission(self, event: PermissionEvent) -> None:
+        """The permission sink: resolve a subagent to its parent, mask anything
+        credential-shaped in the resource (a terminal command is the resource), and
+        write the row. Best-effort by contract; the manager suppresses failures."""
+        parent = self._subagent_parent.get(event.session_id or "")
+        if event.resource:
+            event.resource = redact(event.resource)
+        await self.store.record_permission_event(event, parent_session_id=parent)
+
     def set_confirm_handler(self, handler: ConfirmHandler) -> None:
         """Install the permission prompt.
 
@@ -555,7 +569,9 @@ class Runtime:
             model_ref=self._role_model("subagent"),
         )
 
-    def subagent_runner(self, scratch_dir: Path | None = None) -> SubagentRunner:
+    def subagent_runner(
+        self, scratch_dir: Path | None = None, parent_session_id: str | None = None
+    ) -> SubagentRunner:
         """Builds the callable that runs one subagent turn.
 
         A subagent gets its own session and, crucially, no delegator of its own -- that
@@ -585,6 +601,8 @@ class Runtime:
 
             if scratch_dir is not None:
                 self._subagent_scratch[session.id] = scratch_dir
+            if parent_session_id is not None:
+                self._subagent_parent[session.id] = parent_session_id
             try:
                 outcome = await self._run_subagent(session, task, tree)
                 if tree is None:
@@ -610,6 +628,7 @@ class Runtime:
                 )
             finally:
                 self._subagent_scratch.pop(session.id, None)
+                self._subagent_parent.pop(session.id, None)
                 if tree is not None:
                     await worktree.remove(tree)
 
@@ -823,7 +842,7 @@ class Runtime:
             read_only=self.plan_mode if read_only is None else read_only,
             delegator=(
                 Delegator(
-                    self.subagent_runner(scratch),
+                    self.subagent_runner(scratch, parent_session_id=session_id),
                     max_concurrent=self.config.agent.max_subagents,
                     timeout=self.config.agent.delegate_timeout,
                 )

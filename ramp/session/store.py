@@ -112,6 +112,32 @@ CREATE TABLE IF NOT EXISTS durable_inbox (
 CREATE INDEX IF NOT EXISTS idx_inbox_pending
     ON durable_inbox(session_id, status, id);
 
+-- Every permission decision, written before it is returned (like the inbox row
+-- before a tool runs). `session_id` is the user-visible session; a subagent's own
+-- session goes in `subagent_session_id`, so `ramp audit <id>` shows everything the
+-- user's session caused. A new table, not columns -- see compaction_runs below.
+CREATE TABLE IF NOT EXISTS permission_events (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id          TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subagent_session_id TEXT,
+    ts                  TEXT NOT NULL,
+    tool                TEXT,
+    action              TEXT NOT NULL,
+    resource            TEXT,
+    mode                TEXT NOT NULL,
+    allowed             INTEGER NOT NULL,
+    reason              TEXT NOT NULL CHECK (reason IN (
+                            'preset_allow','preset_deny','rule_match','session_grant',
+                            'user_allowed','user_denied','no_handler','non_interactive',
+                            'risk_finding','hook_blocked')),
+    prompted            INTEGER NOT NULL DEFAULT 0,
+    findings            TEXT NOT NULL DEFAULT '',
+    detail              TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_permission_events_session
+    ON permission_events(session_id, id);
+
 -- `command_timings` searches by kind and status across every session, which the index
 -- above cannot serve -- it led with session_id, so the query fell back to a full reverse
 -- scan of a table that grows by one row per tool call and is never smaller tomorrow.
@@ -310,6 +336,25 @@ class InboxEntry:
         if self.completed_at is None:
             return None
         return (self.completed_at - self.created_at).total_seconds() * 1000
+
+
+@dataclass(slots=True)
+class PermissionRecord:
+    """One row of the permission audit."""
+
+    id: int
+    session_id: str
+    subagent_session_id: str | None
+    ts: datetime
+    tool: str | None
+    action: str
+    resource: str | None
+    mode: str
+    allowed: bool
+    reason: str
+    prompted: bool
+    findings: tuple[str, ...]
+    detail: str | None
 
 
 @dataclass(slots=True)
@@ -966,6 +1011,52 @@ class SessionStore:
         )
         await self.db.commit()
 
+    # --- permission audit ------------------------------------------------------------
+
+    async def record_permission_event(
+        self, event: Any, *, parent_session_id: str | None = None
+    ) -> None:
+        """Write one decision. Best-effort: an ad-hoc context has no session row, and
+        bookkeeping must never fail the call it describes."""
+        session_id = parent_session_id or event.session_id
+        if not session_id:
+            return
+        try:
+            await self.db.execute(
+                "INSERT INTO permission_events(session_id, subagent_session_id, ts, tool, "
+                "action, resource, mode, allowed, reason, prompted, findings, detail) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    session_id,
+                    event.session_id if parent_session_id else None,
+                    event.ts,
+                    event.tool_name,
+                    event.action,
+                    event.resource,
+                    event.mode,
+                    1 if event.allowed else 0,
+                    event.reason,
+                    1 if event.prompted else 0,
+                    ",".join(event.findings),
+                    event.detail,
+                ),
+            )
+            await self.db.commit()
+        except aiosqlite.IntegrityError as exc:
+            log.debug("permission event not recorded for %s: %s", session_id, exc)
+
+    async def permission_events(
+        self, session_id: str, *, denied_only: bool = False, limit: int = 500
+    ) -> list[PermissionRecord]:
+        """The audit for one user-visible session, oldest first, subagents included."""
+        where = "session_id = ?" + (" AND allowed = 0" if denied_only else "")
+        async with self.db.execute(
+            f"SELECT * FROM permission_events WHERE {where} ORDER BY id LIMIT ?",
+            (session_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_permission(row) for row in rows]
+
     async def pending_entries(self, session_id: str) -> list[InboxEntry]:
         """Entries left unfinished, oldest first.
 
@@ -1116,6 +1207,24 @@ def _flag(row: aiosqlite.Row, name: str) -> bool:
         return bool(row[name])
     except (IndexError, KeyError):
         return False
+
+
+def _row_to_permission(row: aiosqlite.Row) -> PermissionRecord:
+    return PermissionRecord(
+        id=int(row["id"]),
+        session_id=row["session_id"],
+        subagent_session_id=row["subagent_session_id"],
+        ts=_parse_dt(row["ts"]),
+        tool=row["tool"],
+        action=row["action"],
+        resource=row["resource"],
+        mode=row["mode"],
+        allowed=bool(row["allowed"]),
+        reason=row["reason"],
+        prompted=bool(row["prompted"]),
+        findings=tuple(f for f in (row["findings"] or "").split(",") if f),
+        detail=row["detail"],
+    )
 
 
 def _row_to_checkpoint(row: aiosqlite.Row) -> CheckpointRecord:
