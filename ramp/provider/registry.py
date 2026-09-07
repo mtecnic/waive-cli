@@ -21,6 +21,7 @@ from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import EndpointHealth, FallbackChain
 from ramp.provider.stream import Completion, StreamEvent
+from ramp.provider.wire import Auth, wire_for
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -80,7 +81,8 @@ class ProviderRegistry:
         endpoint = Endpoint(
             name=provider.name,
             url=provider.url,
-            api_key=api_key,
+            wire=wire_for(provider.api),
+            auth=Auth(api_key=api_key, region=provider.region),
             timeout=float(provider.timeout),
             stall_timeout=float(provider.stall_timeout),
             streaming=provider.streaming,

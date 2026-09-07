@@ -20,9 +20,18 @@ PermissionPolicy = Literal["auto", "ask", "deny"]
 PermissionMode = Literal["safe", "dev", "auto", "plan"]
 
 
+#: The dialects `ramp/provider/wire/` speaks. Everything local is `openai`.
+ProviderApi = Literal["openai", "anthropic", "gemini", "bedrock"]
+
+
 class ProviderConfig(BaseModel):
     name: str
     url: str
+    #: Which wire to speak. `openai` for every local server and most hosted ones;
+    #: `anthropic`, `gemini` and `bedrock` for the three that have their own.
+    api: ProviderApi = "openai"
+    #: Bedrock's signing region (else `AWS_REGION`); Vertex's location. Unused elsewhere.
+    region: str | None = None
     #: Plain text, or a reference the file can safely carry: `$ENV:NAME` reads the
     #: environment at startup, `$KEYRING:service/user` reads the OS keyring (needs
     #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `ramp config` prints

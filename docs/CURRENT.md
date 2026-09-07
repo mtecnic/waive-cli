@@ -280,6 +280,26 @@ print `RuntimeError: Event loop is closed` from a subprocess transport finaliser
 they return -- invariant 10 in a short-lived CLI command, where `Runtime.aclose`
 cancels the background MCP connect mid-handshake. Step 10 or a follow-up.
 
+## Native provider wires (2026-09-07)
+
+Tier 2 opens with the decision recorded on 2026-09-07: Anthropic, Gemini and Bedrock in
+their own dialects, alongside the OpenAI wire every local server speaks. The reference
+reading (pi's `packages/ai/src/api/*`, opencode's `packages/llm/src/protocols/*`) is in
+this session's explorer reports; each step below names what it was modelled on.
+
+1. **The wire seam** (`ramp/provider/wire/`). `Endpoint` was transport and dialect in
+   one file. It is now transport only -- the pooled client, the two timeouts, the
+   first-output wait, error classification -- and a `Wire` owns what differs: the chat
+   URL, the headers, a per-request signature over the body, the body, and how the
+   response bytes become `StreamEvent`s. The OpenAI wire moved out unchanged, so its
+   recorded fixtures still prove it. The internal canonical form stays OpenAI-shaped
+   messages (what the store holds; what `Message.to_openai` renders) and a native wire
+   translates at the send site, the way images already become `image_url` parts there.
+   `ProviderConfig.api` selects the wire. The body is serialised once, compactly, and
+   that byte string is what any signature covers. Proven by `tests/test_wire_seam.py`
+   with a dialect that shares nothing with OpenAI. Modelled on opencode's
+   `Route`/`Protocol`/`Auth` split in `packages/llm`.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

@@ -1,94 +1,60 @@
-"""HTTP transport for an OpenAI-compatible endpoint.
+"""HTTP transport for one provider endpoint.
 
-Everything local speaks this protocol -- Ollama, llama.cpp, vLLM, LM Studio -- and so
-do the hosted providers worth targeting. Protocol and framing are therefore fixed, and
-"adding a provider" collapses to a URL plus an optional key (ARCH.md §1).
-
-This module owns the bytes; ``stream.py`` owns their meaning. Keeping them separate is
-what makes the parser testable against recorded traffic.
+Everything local speaks the OpenAI protocol -- Ollama, llama.cpp, vLLM, LM Studio -- and
+so do most hosted providers, so "adding a provider" is usually a URL plus an optional
+key (ARCH.md §1). The three that speak their own dialect -- Anthropic, Gemini, Bedrock
+-- differ only in what `ramp/provider/wire/` owns: the chat URL, the headers, the body,
+and how the response bytes become events. This module owns the bytes; a `Wire` owns
+their meaning, and `stream.py` holds the vocabulary both sides share. Keeping them
+separate is what makes a decoder testable against recorded traffic.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 from ramp.error.classifier import classify_exception, classify_status
 from ramp.error.types import LLMError, LLMErrorKind
+from ramp.provider.request import ChatRequest, ModelInfo
 from ramp.provider.stream import (
     Completion,
     CompletionDone,
     StreamEvent,
     TextDelta,
-    parse_sse,
+)
+from ramp.provider.wire import wire_for
+from ramp.provider.wire.base import Auth, Wire, encode_body
+from ramp.provider.wire.openai import (
+    CHAT_PATH,
+    MODELS_PATH,
+    OLLAMA_TAGS_PATH,
+    TOKENIZE_PATH,
+    _context_window,
+    parse_models_payload,
 )
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
-# vLLM and llama.cpp both expose these; Ollama exposes only the OpenAI subset.
-TOKENIZE_PATH = "/tokenize"
-MODELS_PATH = "/v1/models"
-OLLAMA_TAGS_PATH = "/api/tags"
-CHAT_PATH = "/v1/chat/completions"
-
-
-@dataclass(slots=True)
-class ModelInfo:
-    """One model offered by an endpoint."""
-
-    id: str
-    context_window: int | None = None
-    size: int | None = None
-    digest: str | None = None
-    owned_by: str | None = None
-
-    @property
-    def short_name(self) -> str:
-        """Last path segment -- real vLLM ids are filesystem paths."""
-        return self.id.rsplit("/", 1)[-1]
-
-
-@dataclass(slots=True)
-class ChatRequest:
-    model: str
-    messages: list[dict[str, Any]]
-    tools: Sequence[dict[str, Any]] | None = None
-    temperature: float | None = None
-    max_tokens: int | None = None
-    stop: Sequence[str] | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    def to_payload(self, *, stream: bool) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": self.messages,
-            "stream": stream,
-        }
-        if self.tools:
-            payload["tools"] = list(self.tools)
-            payload["tool_choice"] = "auto"
-        if self.temperature is not None:
-            payload["temperature"] = self.temperature
-        if self.max_tokens is not None:
-            payload["max_tokens"] = self.max_tokens
-        if self.stop:
-            payload["stop"] = list(self.stop)
-        if stream:
-            # Ask for a usage block in the final chunk. Servers that do not support
-            # stream_options ignore it; those that do give us exact token accounting.
-            payload["stream_options"] = {"include_usage": True}
-        payload.update(self.extra)
-        return payload
+__all__ = [
+    "CHAT_PATH",
+    "MODELS_PATH",
+    "OLLAMA_TAGS_PATH",
+    "TOKENIZE_PATH",
+    "ChatRequest",
+    "Endpoint",
+    "ModelInfo",
+    "_context_window",
+    "parse_models_payload",
+]
 
 
 class Endpoint:
-    """A single OpenAI-compatible server.
+    """A single server, spoken to in its own dialect.
 
     One ``httpx.AsyncClient`` is held for the endpoint's lifetime so connections are
     pooled across turns. ``aclose`` must be called; ``ProviderRegistry`` owns that.
@@ -105,10 +71,14 @@ class Endpoint:
         stall_timeout: float = 600.0,
         streaming: bool = True,
         client: httpx.AsyncClient | None = None,
+        wire: Wire | None = None,
+        auth: Auth | None = None,
     ) -> None:
         self.name = name
         self.url = url.rstrip("/")
-        self.api_key = api_key
+        self.wire: Wire = wire or wire_for("openai")
+        self.auth = auth if auth is not None else Auth(api_key=api_key)
+        self.api_key = self.auth.api_key
         #: Bounds the connect and the wait for a turn's first output. Prefill of a long
         #: context is the slow part, and a server that hangs shows up here.
         self.timeout = timeout
@@ -126,8 +96,8 @@ class Endpoint:
         #: the same assembler, so callers see the same events either way -- just all at
         #: once, which costs the live rendering and nothing else.
         self.streaming = streaming
-        #: Cleared the first time `/tokenize` answers "no such endpoint".
-        self._can_tokenize = True
+        #: Cleared the first time the count endpoint answers "no such endpoint".
+        self._can_tokenize = self.wire.counts_tokens
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -135,19 +105,24 @@ class Endpoint:
         )
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        return headers
+        return self.wire.headers(self.auth)
 
     def __repr__(self) -> str:
-        return f"Endpoint(name={self.name!r}, url={self.url!r})"
+        return f"Endpoint(name={self.name!r}, url={self.url!r}, api={self.wire.name!r})"
 
     def _generation_timeout(self) -> httpx.Timeout:
         """Per-request timeout for a chat turn: quick to connect, patient once reading."""
-        return httpx.Timeout(
-            self.timeout, connect=self._connect_timeout, read=self.stall_timeout
-        )
+        return httpx.Timeout(self.timeout, connect=self._connect_timeout, read=self.stall_timeout)
+
+    def _post_headers(self, url: str, body: bytes) -> dict[str, str]:
+        """The wire's headers plus any per-request signature over `body`.
+
+        Sent explicitly on every request rather than relying on the client's defaults:
+        an injected client -- discovery's shared one, a test's mock transport -- has
+        none, and a wire whose key travels in a header would then send nothing.
+        """
+        static = self._headers()
+        return {**static, **self.wire.sign("POST", url, static, body, self.auth)}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -156,39 +131,33 @@ class Endpoint:
     # --- capability probes ---------------------------------------------------------
 
     async def list_models(self) -> list[ModelInfo]:
-        """List models via /v1/models, falling back to Ollama's /api/tags.
+        """List what the server serves, trying the wire's listing URLs in order.
 
-        ``max_model_len`` is read here rather than assumed. A hardcoded context window
-        makes every downstream compaction decision meaningless.
+        For the OpenAI wire that is /v1/models and then Ollama's /api/tags. The context
+        window is read here rather than assumed: a hardcoded one makes every downstream
+        compaction decision meaningless.
         """
-        try:
-            response = await self._client.get(f"{self.url}{MODELS_PATH}")
-        except httpx.HTTPError as exc:
-            raise classify_exception(exc, self.name) from exc
+        first: httpx.Response | None = None
+        for url in self.wire.models_urls(self.url):
+            try:
+                response = await self._client.get(url, headers=self._headers())
+            except httpx.HTTPError as exc:
+                if first is None:
+                    raise classify_exception(exc, self.name) from exc
+                continue
+            if first is None:
+                first = response
+            if response.status_code == 200:
+                models = self.wire.parse_models(_json_or_empty(response))
+                if models:
+                    return models
 
-        if response.status_code == 200:
-            models = _parse_openai_models(_json_or_empty(response))
-            if models:
-                return models
-
-        try:
-            legacy = await self._client.get(f"{self.url}{OLLAMA_TAGS_PATH}")
-        except httpx.HTTPError:
-            legacy = None
-
-        if legacy is not None and legacy.status_code == 200:
-            models = _parse_ollama_tags(_json_or_empty(legacy))
-            if models:
-                return models
-
-        if response.status_code != 200:
-            raise classify_status(
-                response.status_code, response.text, self.name, response.headers
-            )
+        if first is not None and first.status_code != 200:
+            raise classify_status(first.status_code, first.text, self.name, first.headers)
         return []
 
     async def count_tokens(self, text: str, model: str) -> int | None:
-        """Exact token count via /tokenize, or None when unsupported.
+        """Exact token count from the server, or None when unsupported.
 
         Callers fall back to an estimate. Returning None rather than a guess keeps the
         distinction between "measured" and "approximated" visible upstream.
@@ -196,14 +165,17 @@ class Endpoint:
         A "no" is remembered. Not every server implements `/tokenize` -- Ollama does not
         -- and without this every measurement on such an endpoint paid a doomed POST,
         twice per iteration, for the life of the process. One failed probe is enough to
-        know.
+        know. A wire with no count endpoint at all (Bedrock) never asks.
         """
         if not self._can_tokenize:
             return None
+        url, body = self.wire.count_request(self.url, model, text)
+        encoded = encode_body(body)
         try:
             response = await self._client.post(
-                f"{self.url}{TOKENIZE_PATH}",
-                json={"model": model, "prompt": text},
+                url,
+                content=encoded,
+                headers=self._post_headers(url, encoded),
                 timeout=httpx.Timeout(10.0, connect=3.0),
             )
         except httpx.HTTPError:
@@ -221,19 +193,15 @@ class Endpoint:
             payload = response.json()
         except ValueError:
             return None
-
-        count = payload.get("count")
-        if isinstance(count, int):
-            return count
-        tokens = payload.get("tokens")
-        return len(tokens) if isinstance(tokens, list) else None
+        return self.wire.parse_count(payload)
 
     async def health(self) -> bool:
         """Cheap liveness probe. Any HTTP answer at all counts as up."""
-        for path in (MODELS_PATH, "/health", "/"):
+        urls = [*self.wire.models_urls(self.url)[:1], f"{self.url}/health", f"{self.url}/"]
+        for url in urls:
             try:
                 response = await self._client.get(
-                    f"{self.url}{path}", timeout=httpx.Timeout(5.0, connect=2.0)
+                    url, headers=self._headers(), timeout=httpx.Timeout(5.0, connect=2.0)
                 )
             except httpx.HTTPError:
                 continue
@@ -257,22 +225,22 @@ class Endpoint:
             yield CompletionDone(completion)
             return
 
-        payload = request.to_payload(stream=True)
+        url = self.wire.chat_url(self.url, request.model, stream=True)
+        body = encode_body(self.wire.payload(request, stream=True))
 
         try:
             async with self._client.stream(
                 "POST",
-                f"{self.url}{CHAT_PATH}",
-                json=payload,
+                url,
+                content=body,
+                headers=self._post_headers(url, body),
                 timeout=self._generation_timeout(),
             ) as response:
                 if response.status_code != 200:
-                    body = (await response.aread()).decode("utf-8", "replace")
-                    raise classify_status(
-                        response.status_code, body, self.name, response.headers
-                    )
+                    text = (await response.aread()).decode("utf-8", "replace")
+                    raise classify_status(response.status_code, text, self.name, response.headers)
 
-                events = parse_sse(response.aiter_lines())
+                events = self.wire.events(response)
                 # The server answers with headers at once and the first chunk after
                 # prefill, so this wait -- not the socket read timeout, which is the
                 # stall limit -- is what bounds a hung or overloaded server.
@@ -314,9 +282,7 @@ class Endpoint:
         async for event in self.stream_chat(request):
             if isinstance(event, CompletionDone):
                 return event.completion
-        raise LLMError(
-            LLMErrorKind.MALFORMED_RESPONSE, "stream produced no completion", self.name
-        )
+        raise LLMError(LLMErrorKind.MALFORMED_RESPONSE, "stream produced no completion", self.name)
 
     async def complete_nonstreaming(
         self, request: ChatRequest, *, timeout: float | None = None
@@ -328,145 +294,44 @@ class Endpoint:
         bench shares the scan's short-timeout client, and a cold prefill on a slow
         box legitimately takes longer than a probe is allowed to.
         """
+        url = self.wire.chat_url(self.url, request.model, stream=False)
+        body = encode_body(self.wire.payload(request, stream=False))
         try:
-            if timeout is None:
+            response = await self._client.post(
+                url,
+                content=body,
+                headers=self._post_headers(url, body),
                 # One silent read for the whole generation: the stall limit, not the
                 # first-output one, is the honest bound.
-                response = await self._client.post(
-                    f"{self.url}{CHAT_PATH}",
-                    json=request.to_payload(stream=False),
-                    timeout=self._generation_timeout(),
-                )
-            else:
-                response = await self._client.post(
-                    f"{self.url}{CHAT_PATH}",
-                    json=request.to_payload(stream=False),
-                    timeout=timeout,
-                )
+                timeout=self._generation_timeout() if timeout is None else timeout,
+            )
         except httpx.HTTPError as exc:
             raise classify_exception(exc, self.name) from exc
 
         if response.status_code != 200:
-            raise classify_status(
-                response.status_code, response.text, self.name, response.headers
-            )
+            raise classify_status(response.status_code, response.text, self.name, response.headers)
 
         try:
-            payload = response.json()
+            payload: Any = response.json()
         except ValueError as exc:
             raise LLMError(
                 LLMErrorKind.MALFORMED_RESPONSE, "response was not JSON", self.name, source=exc
             ) from exc
-
-        return _completion_from_response(payload)
-
-
-def _completion_from_response(payload: dict[str, Any]) -> Completion:
-    """Convert a non-streamed response body into the same Completion shape.
-
-    Reuses the streaming assembler by replaying the message as a single delta, so both
-    paths share one implementation of tool-call decoding.
-    """
-    from ramp.provider.stream import CompletionAssembler
-
-    raw_choices = payload.get("choices")
-    choices: list[Any] = raw_choices if isinstance(raw_choices, list) and raw_choices else [{}]
-    choice: dict[str, Any] = choices[0] if isinstance(choices[0], dict) else {}
-    raw_message = choice.get("message")
-    message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
-
-    delta: dict[str, Any] = {}
-    for key in ("content", "reasoning", "reasoning_content", "tool_calls"):
-        if message.get(key):
-            delta[key] = message[key]
-
-    assembler = CompletionAssembler()
-    assembler.feed_payload(
-        {
-            "model": payload.get("model"),
-            "usage": payload.get("usage"),
-            "choices": [{"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason")}],
-        }
-    )
-    return assembler.finish()
-
-
-def _parse_openai_models(payload: Any) -> list[ModelInfo]:
-    if not isinstance(payload, dict):
-        return []
-    data = payload.get("data")
-    if not isinstance(data, list):
-        return []
-
-    models: list[ModelInfo] = []
-    for entry in data:
-        if not isinstance(entry, dict):
-            continue
-        model_id = entry.get("id")
-        if not isinstance(model_id, str):
-            continue
-        models.append(
-            ModelInfo(
-                id=model_id,
-                context_window=_context_window(entry),
-                owned_by=entry.get("owned_by") if isinstance(entry.get("owned_by"), str) else None,
+        if not isinstance(payload, dict):
+            raise LLMError(
+                LLMErrorKind.MALFORMED_RESPONSE, "response was not a JSON object", self.name
             )
-        )
-    return models
 
-
-def _context_window(entry: dict[str, Any]) -> int | None:
-    """The window this model is actually serving, wherever the server chose to put it.
-
-    vLLM puts `max_model_len` on the entry. **llama.cpp puts `n_ctx` inside `meta`**, and
-    looking only at the top level reported "context unknown" for a box that was answering
-    with the number in the same response -- which then failed the usable-context floor and
-    was passed over for every role. Found on a real endpoint serving a 284B model at
-    163,840.
-
-    `n_ctx` is preferred over `n_ctx_train` deliberately: the first is what was loaded and
-    is the real constraint, the second is what the weights could support. That box reports
-    163,840 loaded against 1,048,576 trained, and sending it a million tokens would fail.
-    """
-    direct = _first_int(entry, "max_model_len", "context_length", "max_context_length")
-    if direct is not None:
-        return direct
-    meta = entry.get("meta")
-    if isinstance(meta, dict):
-        return _first_int(meta, "n_ctx", "n_ctx_train")
-    return None
-
-
-def _parse_ollama_tags(payload: Any) -> list[ModelInfo]:
-    if not isinstance(payload, dict):
-        return []
-    entries = payload.get("models")
-    if not isinstance(entries, list):
-        return []
-
-    models: list[ModelInfo] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name") or entry.get("model")
-        if not isinstance(name, str):
-            continue
-        models.append(
-            ModelInfo(
-                id=name,
-                size=entry.get("size") if isinstance(entry.get("size"), int) else None,
-                digest=entry.get("digest") if isinstance(entry.get("digest"), str) else None,
-            )
-        )
-    return models
-
-
-def _first_int(payload: dict[str, Any], *keys: str) -> int | None:
-    for key in keys:
-        value = payload.get(key)
-        if isinstance(value, int) and value > 0:
-            return value
-    return None
+        try:
+            return self.wire.completion(payload)
+        except LLMError:
+            raise
+        except Exception as exc:
+            raise LLMError(
+                LLMErrorKind.MALFORMED_RESPONSE,
+                f"{type(exc).__name__}: {exc}",
+                self.name,
+            ) from exc
 
 
 def _json_or_empty(response: httpx.Response) -> dict[str, Any]:
@@ -484,9 +349,3 @@ def _json_or_empty(response: httpx.Response) -> dict[str, Any]:
     except ValueError:
         return {}
     return payload if isinstance(payload, dict) else {}
-
-
-def parse_models_payload(raw: str | dict[str, Any]) -> list[ModelInfo]:
-    """Public helper so fixtures can be parsed without a live server."""
-    payload = json.loads(raw) if isinstance(raw, str) else raw
-    return _parse_openai_models(payload) or _parse_ollama_tags(payload)
