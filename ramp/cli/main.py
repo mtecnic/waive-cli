@@ -18,6 +18,7 @@ from rich.table import Table
 
 from ramp import __version__
 from ramp.cli.headless import (
+    EventConsumer,
     HeadlessRenderer,
     make_ask_handler,
     make_confirm_handler,
@@ -150,6 +151,13 @@ def run(
         typer.Option("--until", help="Retry until this command exits 0, e.g. 'pytest -q'"),
     ] = None,
     attempts: Annotated[int, typer.Option("--attempts", help="Max --until attempts")] = 5,
+    json_output: Annotated[
+        bool,
+        typer.Option(
+            "--json",
+            help="Newline-delimited JSON events on stdout; everything human goes to stderr",
+        ),
+    ] = False,
     extend: Annotated[
         bool,
         typer.Option(
@@ -195,6 +203,7 @@ def run(
             extend=extend,
             plan_landing=landing,
             execute=execute,
+            json_output=json_output,
         )
     )
 
@@ -216,7 +225,9 @@ async def _run_agent(
     extend: bool = False,
     plan_landing: str | None = None,
     execute: bool = False,
+    json_output: bool = False,
 ) -> None:
+    from ramp.cli.jsonl import JsonRenderer
     from ramp.cli.loop import CommandCheck, run_until
     from ramp.context.references import expand
 
@@ -243,6 +254,9 @@ async def _run_agent(
     # different thing from nobody being there. Someone running with --yes is still
     # watching and can still answer a question about an ambiguous requirement.
     unattended = not sys.stdin.isatty()
+    # With --json, stdout is the machine's; prompts, notices and the session line
+    # go to stderr so `| jq` never sees a line it cannot parse.
+    human = Console(stderr=True) if json_output else console
 
     runtime = await Runtime.create(
         workdir=workdir,
@@ -254,39 +268,57 @@ async def _run_agent(
         runtime.enter_plan(plan_landing, None)
     # Wired unconditionally: an unwired prompt handler is what made the previous
     # implementation's terminal tool permanently unreachable.
-    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    runtime.set_confirm_handler(make_confirm_handler(human, assume_yes=assume_yes))
     # The question handler is NOT unconditional: wiring it for a piped run would put
     # `ask_user` in the schema of a session whose every question EOFs to "no answer".
     # Unwired, the registry never offers the tool at all.
     if not unattended:
-        runtime.set_ask_handler(make_ask_handler(console))
+        runtime.set_ask_handler(make_ask_handler(human))
 
-    _print_untrusted(runtime)
+    _print_untrusted(runtime, human)
     try:
         expansion = expand(prompt, runtime.workdir)
 
         session, actor, agent_loop = await runtime.start_session(session_id, model)
         if not quiet:
             mode = " · plan mode" if plan_mode else ""
-            console.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
+            human.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
             if expansion.included:
-                console.print(f"[dim]included: {', '.join(expansion.included)}[/]")
+                human.print(f"[dim]included: {', '.join(expansion.included)}[/]")
             if expansion.images:
-                console.print(f"[dim]attached: {', '.join(expansion.images)}[/]")
+                human.print(f"[dim]attached: {', '.join(expansion.images)}[/]")
 
-        renderer = HeadlessRenderer(console=console, show_reasoning=reasoning, quiet=quiet)
+        renderer: EventConsumer = (
+            JsonRenderer(show_reasoning=reasoning, quiet=quiet)
+            if json_output
+            else HeadlessRenderer(console=human, show_reasoning=reasoning, quiet=quiet)
+        )
+        turns = 0
+        if isinstance(renderer, JsonRenderer):
+            renderer.emit(
+                {
+                    "type": "session",
+                    "session_id": session.id,
+                    "model": session.model or model or "",
+                    "workdir": str(runtime.workdir),
+                    "version": __version__,
+                    "plan": plan_mode,
+                }
+            )
 
         if plan_mode:
             await _run_plan_phase(
                 runtime, actor, agent_loop, renderer, expansion.prompt,
-                execute=execute, quiet=quiet,
+                execute=execute, quiet=quiet, out=human,
             )
             await actor.stop()
+            _finish_json(renderer, turns=1)
             return
 
         if until is None:
             await renderer.run(actor, expansion.prompt)
             await actor.stop()
+            _finish_json(renderer, turns=1)
             return
 
         # --until measures success by running the command itself, so a self-reported
@@ -294,13 +326,18 @@ async def _run_agent(
         check = CommandCheck(command=until, workdir=runtime.workdir)
 
         async def one_attempt(task: str) -> str:
+            nonlocal turns
+            turns += 1
             return await renderer.run(actor, task)
 
         def report(attempt: object) -> None:
             number = attempt.number  # type: ignore[attr-defined]
             passed = attempt.passed  # type: ignore[attr-defined]
+            if isinstance(renderer, JsonRenderer):
+                renderer.emit({"type": "attempt", "number": number, "passed": passed, "command": until})
+                return
             mark = "[green]✓[/]" if passed else "[yellow]✗[/]"
-            console.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
+            human.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
 
         outcome = await run_until(
             expansion.prompt, check, one_attempt,
@@ -308,10 +345,12 @@ async def _run_agent(
         )
         await actor.stop()
 
+        if isinstance(renderer, JsonRenderer):
+            _finish_json(renderer, turns=turns, until_ok=outcome.succeeded)
         if outcome.succeeded:
-            console.print(f"\n[green]✓ `{until}` passes[/] [dim]after {outcome.count} attempt(s)[/]")
+            human.print(f"\n[green]✓ `{until}` passes[/] [dim]after {outcome.count} attempt(s)[/]")
         else:
-            console.print(f"\n[red]✗ {outcome.reason}[/]")
+            human.print(f"\n[red]✗ {outcome.reason}[/]")
             raise typer.Exit(1)
     finally:
         await runtime.aclose()
@@ -321,11 +360,12 @@ async def _run_plan_phase(
     runtime: Runtime,
     actor: SessionActor,
     agent_loop: object,
-    renderer: HeadlessRenderer,
+    renderer: EventConsumer,
     prompt: str,
     *,
     execute: bool,
     quiet: bool,
+    out: Console = console,
 ) -> None:
     """One planning turn, then -- with --execute -- the handoff and the work.
 
@@ -340,7 +380,7 @@ async def _run_plan_phase(
     from ramp.cli.headless import make_plan_handler
 
     handler = make_plan_handler(
-        console, approve=execute, preset=runtime.resume_preset(), quiet=quiet
+        out, approve=execute, preset=runtime.resume_preset(), quiet=quiet
     )
     runtime.set_plan_handler(handler)
     # The handler is wired after the loop was built, and contexts snapshot it.
@@ -364,7 +404,7 @@ async def _run_plan_phase(
     if not execute:
         if not handler.fired:
             plan_module.write_plan_file(runtime.workdir, "Proposed plan", final or "(no plan text)")
-        console.print(
+        out.print(
             "[dim]plan written to PLAN.md — rerun with --execute (or --auto/--safe, "
             "or open the TUI) to carry it out[/]"
         )
@@ -374,7 +414,7 @@ async def _run_plan_phase(
         # Fallback: the final text is the plan.
         text = (final or "").strip()
         if not text:
-            console.print("[red]the planning turn produced no plan[/]")
+            out.print("[red]the planning turn produced no plan[/]")
             raise typer.Exit(1)
         first = text.splitlines()[0].lstrip("# ").strip()
         title = first[:80] if first else "Plan"
@@ -384,7 +424,7 @@ async def _run_plan_phase(
             actor.session_id,
             title=title, body=text, preset=preset,
         )
-        console.print(f"[dim]plan approved ({preset}) · executing[/]")
+        out.print(f"[dim]plan approved ({preset}) · executing[/]")
 
     await renderer.run(
         actor,
@@ -933,14 +973,25 @@ async def _sessions(limit: int, search: str | None) -> None:
         await runtime.aclose()
 
 
-def _print_untrusted(runtime: Runtime) -> None:
+def _finish_json(renderer: EventConsumer, *, turns: int, until_ok: bool | None = None) -> None:
+    """Close a --json stream with its summary and exit with the code it names."""
+    from ramp.cli.jsonl import JsonRenderer
+
+    if not isinstance(renderer, JsonRenderer):
+        return
+    _outcome, code = renderer.summary(turns=turns, until_ok=until_ok)
+    if code:
+        raise typer.Exit(code)
+
+
+def _print_untrusted(runtime: Runtime, out: Console = console) -> None:
     """Headless never prompts and never trusts on its own: say what was skipped."""
     report = runtime.project_trust
     if report is None or report.trusted:
         return
     skipped = ", ".join(report.manifest.describe()[:3])
     more = "…" if len(report.manifest.describe()) > 3 else ""
-    console.print(
+    out.print(
         f"[yellow]project config not trusted; skipped: {skipped}{more}. "
         f"Run `ramp trust {report.directory}` to allow it.[/]"
     )

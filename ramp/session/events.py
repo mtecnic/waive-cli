@@ -7,7 +7,7 @@ under cron, or behind a TUI without changing the loop.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ramp.error.types import LLMError, ToolError
@@ -182,3 +182,61 @@ SessionEvent = (
     | ErrorEvent
     | StatusEvent
 )
+
+
+#: Stable names for `ramp run --json`. One table and one function rather than a
+#: `to_json` on every class: the exhaustiveness test walks the union, and fifteen
+#: near-identical methods are what scripts/duplication.py exists to catch.
+EVENT_NAMES: dict[type, str] = {
+    SessionReady: "session_ready",
+    HookFiredEvent: "hook",
+    TurnStart: "turn_start",
+    TextDeltaEvent: "text_delta",
+    ReasoningDeltaEvent: "reasoning_delta",
+    ToolCallStartEvent: "tool_call",
+    ToolResultEvent: "tool_result",
+    PermissionDecisionEvent: "permission",
+    CompactionEvent: "compaction",
+    DoomLoopEvent: "doom_loop",
+    CheckpointEvent: "checkpoint",
+    TurnComplete: "turn_complete",
+    TurnCancelled: "turn_cancelled",
+    ErrorEvent: "error",
+    StatusEvent: "status",
+}
+
+
+def to_wire(event: SessionEvent) -> dict[str, Any]:
+    """One event as a JSON-ready dict with a stable ``type``.
+
+    Two shapes are special: a tool result is flattened and loses ``display`` (UI-only,
+    never sent to the model either) and ``images`` (paths a tool vouched for, which
+    mean nothing to a reader of the stream); an error renders its structured fields
+    rather than the exception object.
+    """
+    name = EVENT_NAMES[type(event)]
+    if isinstance(event, ToolResultEvent):
+        result = event.result
+        return {
+            "type": name,
+            "call_id": event.call_id,
+            "name": event.name,
+            "is_error": result.is_error,
+            "content": result.content,
+            "paths": list(result.paths),
+            "metadata": result.metadata,
+            "duration_ms": event.duration_ms,
+        }
+    if isinstance(event, ErrorEvent):
+        error = event.error
+        kind = getattr(getattr(error, "kind", None), "value", None) or type(error).__name__
+        return {
+            "type": name,
+            "kind": kind,
+            "message": str(error),
+            "provider": getattr(error, "provider", None),
+            "status_code": getattr(error, "status_code", None),
+            "retry_after": getattr(error, "retry_after", None),
+            "fatal": event.fatal,
+        }
+    return {"type": name, **asdict(event)}

@@ -23,22 +23,26 @@ from ramp.session.actor import SessionActor
 
 
 @dataclass
-class HeadlessRenderer:
-    """Renders a session's event stream to a console."""
+class EventConsumer:
+    """Drives one prompt through an actor and hands every event to ``handle``.
 
-    console: Console = field(default_factory=lambda: Console(stderr=False))
-    show_reasoning: bool = False
-    quiet: bool = False
+    The base the rich renderer and the JSON renderer share: one drain loop, one set
+    of read-back facts (final text, files changed, whether the ceiling was hit), so
+    `--json` could not drift from the human output in what it considers the end of a
+    turn.
+    """
 
-    _in_text: bool = field(default=False, init=False)
-    _in_reasoning: bool = field(default=False, init=False)
     _final_text: str = field(default="", init=False)
     last_files_changed: list[str] = field(default_factory=list, init=False)
     last_hit_limit: bool = field(default=False, init=False)
+    last_complete: ev.TurnComplete | None = field(default=None, init=False)
+    last_error: ev.ErrorEvent | None = field(default=None, init=False)
+    last_cancelled: bool = field(default=False, init=False)
 
     async def run(self, actor: SessionActor, prompt: str) -> str:
         """Send one prompt and render until the turn ends. Returns the final text."""
         done = asyncio.Event()
+        self.last_complete, self.last_error, self.last_cancelled = None, None, False
 
         async def consume() -> None:
             # `finally`, because the stream can end without a terminal event. `events()`
@@ -49,6 +53,7 @@ class HeadlessRenderer:
             # `ramp run` or cron job hung with no output and no error.
             try:
                 async for event in actor.events():
+                    self._observe(event)
                     self.handle(event)
                     if isinstance(
                         event, (ev.TurnComplete, ev.TurnCancelled, ev.ErrorEvent)
@@ -68,6 +73,33 @@ class HeadlessRenderer:
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         return self._final_text
+
+    def _observe(self, event: ev.SessionEvent) -> None:
+        """The bookkeeping every consumer needs, done once."""
+        if isinstance(event, ev.TurnComplete):
+            self._final_text = event.text
+            self.last_files_changed = list(event.files_changed)
+            self.last_hit_limit = event.hit_iteration_limit
+            self.last_complete = event
+        elif isinstance(event, ev.ErrorEvent):
+            self.last_error = event
+        elif isinstance(event, ev.TurnCancelled):
+            self.last_cancelled = True
+
+    def handle(self, event: ev.SessionEvent) -> None:
+        raise NotImplementedError
+
+
+@dataclass
+class HeadlessRenderer(EventConsumer):
+    """Renders a session's event stream to a console."""
+
+    console: Console = field(default_factory=lambda: Console(stderr=False))
+    show_reasoning: bool = False
+    quiet: bool = False
+
+    _in_text: bool = field(default=False, init=False)
+    _in_reasoning: bool = field(default=False, init=False)
 
     def handle(self, event: ev.SessionEvent) -> None:
         match event:
@@ -130,9 +162,6 @@ class HeadlessRenderer:
 
             case ev.TurnComplete() as complete:
                 self._close_all()
-                self._final_text = complete.text
-                self.last_files_changed = list(complete.files_changed)
-                self.last_hit_limit = complete.hit_iteration_limit
                 if complete.files_changed and not self.quiet:
                     self.console.print(
                         f"[green]changed:[/] {', '.join(complete.files_changed)}"
