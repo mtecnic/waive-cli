@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 from ramp.config.preset import preset_policy
 from ramp.config.schema import PermissionConfig, PermissionMode, PermissionPolicy
+from ramp.permission.findings import Finding, kinds_of, render_glossary
 from ramp.permission.rules import PermissionRule, RuleSet
 from ramp.util.log import get_logger
 
@@ -36,11 +37,27 @@ class PermissionRequest:
     resource: str | None = None
     tool_name: str | None = None
     detail: str | None = None
+    #: What the shell-risk classifier saw (`ramp/tool/shell_risk.py`). Static labels,
+    #: never command text; rendered into the prompt and kept in the audit record.
+    findings: tuple[Finding, ...] = ()
 
     def describe(self) -> str:
         target = f" {self.resource}" if self.resource else ""
         via = f" (via {self.tool_name})" if self.tool_name else ""
-        return f"{self.action}{target}{via}"
+        kinds = f" [{', '.join(self.kinds)}]" if self.findings else ""
+        return f"{self.action}{target}{via}{kinds}"
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        return kinds_of(self.findings)
+
+    @property
+    def prompt_detail(self) -> str | None:
+        """The detail the handler shows: the caller's, plus one line per finding."""
+        glossary = render_glossary(self.findings) if self.findings else ""
+        if self.detail and glossary:
+            return f"{self.detail}\n{glossary}"
+        return self.detail or glossary or None
 
 
 @dataclass(slots=True)
@@ -49,37 +66,60 @@ class PermissionDecision:
     policy: PermissionPolicy
     reason: str | None = None
     remembered: bool = False
+    findings: tuple[Finding, ...] = ()
 
 
 class PermissionScope:
     """Grants remembered for the lifetime of one session."""
 
     def __init__(self) -> None:
-        self._granted: set[tuple[str, str | None]] = set()
+        # A grant remembers the findings it was shown: "always" on a prompt that named
+        # `publishes` covers that command with that finding, and a blanket grant for an
+        # action (`/approve bash`) covers only finding-free requests. A denial covers
+        # every finding -- deny is the safe direction.
+        self._granted: set[tuple[str, str | None, frozenset[Finding]]] = set()
         self._denied: set[tuple[str, str | None]] = set()
 
-    def remember(self, action: str, resource: str | None, allowed: bool) -> None:
-        (self._granted if allowed else self._denied).add((action, resource))
+    def remember(
+        self,
+        action: str,
+        resource: str | None,
+        allowed: bool,
+        findings: tuple[Finding, ...] = (),
+    ) -> None:
+        if allowed:
+            self._granted.add((action, resource, frozenset(findings)))
+        else:
+            self._denied.add((action, resource))
 
-    def lookup(self, action: str, resource: str | None) -> bool | None:
+    def lookup(
+        self, action: str, resource: str | None, findings: tuple[Finding, ...] = ()
+    ) -> bool | None:
+        wanted = frozenset(findings)
         for key in ((action, resource), (action, None)):
-            if key in self._granted:
-                return True
             if key in self._denied:
                 return False
+            for granted_action, granted_resource, covered in self._granted:
+                if (granted_action, granted_resource) == key and wanted <= covered:
+                    return True
         return None
 
     def clear(self) -> None:
         self._granted.clear()
         self._denied.clear()
 
-    def granted(self) -> list[tuple[str, str | None]]:
-        """What has been approved for the rest of this session.
+    def granted(self) -> list[tuple[str, str | None, tuple[str, ...]]]:
+        """What has been approved for the rest of this session, with the finding
+        kinds each grant covers.
 
         A standing grant the user cannot see or revoke is a permission system that
         only appears to be one.
         """
-        return sorted(self._granted, key=lambda pair: (pair[0], pair[1] or ""))
+        rows = [
+            (action, resource, tuple(sorted(f.kind.value for f in covered)))
+            for action, resource, covered in self._granted
+        ]
+        return sorted(rows, key=lambda row: (row[0], row[1] or "", row[2]))
 
     def denied(self) -> list[tuple[str, str | None]]:
         return sorted(self._denied, key=lambda pair: (pair[0], pair[1] or ""))
@@ -101,6 +141,7 @@ class PermissionManager:
     ) -> None:
         config = config or PermissionConfig()
         self.mode: PermissionMode = config.mode
+        self.accept_findings: frozenset[str] = frozenset(config.accept_findings)
         self.rules = RuleSet(
             [
                 PermissionRule(
@@ -146,41 +187,84 @@ class PermissionManager:
         detail: str | None = None,
     ) -> PermissionDecision:
         """Resolve an action to an allow/deny, prompting if the policy says to ask."""
-        remembered = self.scope.lookup(action, resource)
+        return await self.check_request(
+            PermissionRequest(action=action, resource=resource, tool_name=tool_name, detail=detail)
+        )
+
+    def accepts(self, findings: tuple[Finding, ...]) -> bool:
+        """Whether `permission.accept_findings` lets these run unasked."""
+        return "all" in self.accept_findings or all(
+            f.kind.value in self.accept_findings for f in findings
+        )
+
+    async def check_request(self, request: PermissionRequest) -> PermissionDecision:
+        """Resolve a request. Order: the deny tier, the session scope, rules and
+        presets -- with a finding turning `auto` into `ask` unless accepted -- then
+        the prompt.
+
+        The deny tier comes first and nothing lifts it: pinned access to a protected
+        path is refused whatever the mode, the rules or the standing grants say.
+        """
+        action, resource, findings = request.action, request.resource, request.findings
+        if any(f.policy == "deny" for f in findings):
+            return PermissionDecision(
+                allowed=False,
+                policy="deny",
+                reason=(
+                    f"{action} {resource or ''} touches a protected path (secrets, keys, "
+                    "git internals or ramp's own config) and is refused in every mode; "
+                    "permission.unprotect widens the set"
+                ).replace("  ", " "),
+                findings=findings,
+            )
+
+        remembered = self.scope.lookup(action, resource, findings)
         if remembered is not None:
             return PermissionDecision(
                 allowed=remembered,
                 policy="auto" if remembered else "deny",
                 reason=None if remembered else "denied earlier in this session",
                 remembered=True,
+                findings=findings,
             )
 
         policy = self.policy_for(action, resource)
+        if policy == "auto" and findings and not self.accepts(findings):
+            # A rule or preset is a statement about the action; a finding is a fact
+            # about this command the rule never saw.
+            policy = "ask"
 
         if policy == "auto":
-            return PermissionDecision(allowed=True, policy=policy)
+            return PermissionDecision(allowed=True, policy=policy, findings=findings)
 
         if policy == "deny":
             return PermissionDecision(
                 allowed=False,
                 policy=policy,
                 reason=f"{action} is denied by the {self.mode!r} permission policy",
+                findings=findings,
             )
 
-        return await self._ask(
-            PermissionRequest(action=action, resource=resource, tool_name=tool_name, detail=detail)
-        )
+        return await self._ask(request)
 
     async def _ask(self, request: PermissionRequest) -> PermissionDecision:
         if self._handler is None:
             if self.non_interactive:
+                named = f" ({', '.join(request.kinds)})" if request.findings else ""
+                hint = (
+                    "; set permission.accept_findings to run commands with this finding "
+                    "unattended"
+                    if request.findings
+                    else ""
+                )
                 return PermissionDecision(
                     allowed=False,
                     policy="ask",
                     reason=(
-                        f"{request.action} requires confirmation and this session is "
-                        "non-interactive"
+                        f"{request.action} requires confirmation{named} and this session "
+                        f"is non-interactive{hint}"
                     ),
+                    findings=request.findings,
                 )
             # Not a normal denial -- something failed to wire up. Say so loudly, once,
             # because the symptom (a tool that silently never runs) is very confusing.
@@ -196,6 +280,7 @@ class PermissionManager:
                 allowed=False,
                 policy="ask",
                 reason=f"{request.action} needs confirmation but no prompt is available",
+                findings=request.findings,
             )
 
         # Created lazily: PermissionManager is built at import-adjacent time in some
@@ -205,27 +290,33 @@ class PermissionManager:
 
         async with self._ask_lock:
             # Someone may have answered this exact question while we queued.
-            remembered = self.scope.lookup(request.action, request.resource)
+            remembered = self.scope.lookup(request.action, request.resource, request.findings)
             if remembered is not None:
                 return PermissionDecision(
                     allowed=remembered,
                     policy="ask",
                     reason=None if remembered else "denied earlier in this session",
                     remembered=True,
+                    findings=request.findings,
                 )
             allowed, remember = await self._handler(request)
 
         if remember:
-            self.scope.remember(request.action, request.resource, allowed)
+            self.scope.remember(request.action, request.resource, allowed, request.findings)
 
         return PermissionDecision(
             allowed=allowed,
             policy="ask",
             reason=None if allowed else f"the user declined to allow {request.describe()}",
+            findings=request.findings,
         )
 
-    def grant_for_session(self, action: str, resource: str | None = None) -> None:
-        self.scope.remember(action, resource, True)
+    def grant_for_session(
+        self, action: str, resource: str | None = None, findings: tuple[Finding, ...] = ()
+    ) -> None:
+        """A standing grant. Without ``findings`` it covers only finding-free
+        requests; with them, requests whose findings are all among those named."""
+        self.scope.remember(action, resource, True, findings)
 
 
 @dataclass(slots=True)

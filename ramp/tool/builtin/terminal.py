@@ -7,9 +7,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.permission.manager import PermissionRequest
 from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
 from ramp.terminal.pty import run_in_pty
-from ramp.tool import readonly_shell
+from ramp.tool import readonly_shell, shell_risk
+from ramp.tool.access import protection_for
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 from ramp.util.log import get_logger
@@ -59,22 +61,29 @@ class TerminalTool(ToolBase[TerminalInput]):
     def resource_for(self, args: TerminalInput) -> str | None:
         return args.command
 
-    def permission_action_for(self, args: TerminalInput, context: ToolContext) -> str | None:
-        """No approval for a command that provably only reads, while planning.
+    def permission_request_for(
+        self, args: TerminalInput, context: ToolContext
+    ) -> PermissionRequest | None:
+        """The `bash` request, carrying what the risk classifier saw.
 
-        Plan mode implies the `safe` preset, where `bash` asks. Prompting for `git log`
-        during planning is friction with nothing behind it -- the same predicate that
-        decides whether the command is allowed has already established it writes
-        nothing. One predicate, both decisions, so they cannot drift apart.
+        While planning, a command that provably only reads *and* trips no finding
+        needs no approval: plan mode implies the `safe` preset, where `bash` asks, and
+        prompting for `git log` is friction with nothing behind it. A read that touches
+        a protected path (`cat .env`) is not exempt -- it reaches the manager and its
+        deny tier. A command plan mode will refuse anyway still goes through the
+        request so the refusal, not an unanswerable prompt, is what arrives.
         """
-        if context.read_only:
-            # Either the command only reads, so there is nothing to approve, or it is
-            # about to be refused outright by run(). Asking "allow bash?" for a command
-            # plan mode will reject anyway is a question with no useful answer -- and
-            # where nobody is watching it is a prompt that never gets answered, so the
-            # refusal never arrives either.
+        verdict = shell_risk.classify(
+            args.command, workdir=context.workdir, protected=protection_for(context)
+        )
+        if context.read_only and verdict.clean:
             return None
-        return self.permission_action
+        return PermissionRequest(
+            action=self.permission_action or "bash",
+            resource=args.command,
+            tool_name=self.name,
+            findings=verdict.findings,
+        )
 
     # `mutates` stays True: the registry must keep withholding the shell by default,
     # because most of what it does writes. Plan mode is the exception, and it is handled

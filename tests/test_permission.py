@@ -153,3 +153,134 @@ class TestSessionMemory:
     def test_request_describes_itself_readably(self) -> None:
         request = PermissionRequest(action="edit", resource="src/a.py", tool_name="patch")
         assert request.describe() == "edit src/a.py (via patch)"
+
+
+class TestFindings:
+    """A shell-risk finding is a fact about this command that no rule or grant saw.
+
+    Under `dev` a blanket `bash` grant covers finding-free commands only; under
+    `auto` a finding asks unless `permission.accept_findings` names its kind; the deny
+    tier (pinned access to a protected path) is refused whatever anyone says.
+    """
+
+    @staticmethod
+    def request(*kinds: str, resource: str = "git push", policy: str = "ask") -> PermissionRequest:
+        from ramp.permission.findings import Finding, FindingKind
+
+        return PermissionRequest(
+            action="bash",
+            resource=resource,
+            tool_name="terminal",
+            findings=tuple(Finding(FindingKind(k), policy) for k in kinds),  # type: ignore[arg-type]
+        )
+
+    async def test_dev_with_a_blanket_bash_grant_still_asks_for_a_finding(self) -> None:
+        handler = RecordingHandler(answer=True)
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        manager.grant_for_session("bash")
+
+        clean = await manager.check_request(self.request(resource="ls"))
+        risky = await manager.check_request(self.request("publishes"))
+
+        assert clean.allowed and clean.remembered
+        assert risky.allowed and not risky.remembered
+        assert [r.resource for r in handler.seen] == ["git push"]
+        assert "publishes" in (handler.seen[0].prompt_detail or "")
+
+    async def test_auto_asks_for_findings_by_default(self) -> None:
+        handler = RecordingHandler(answer=False)
+        manager = PermissionManager(PermissionConfig(mode="auto"), handler=handler)
+        decision = await manager.check_request(self.request("destructive"))
+        assert not decision.allowed and decision.policy == "ask"
+        assert handler.seen
+
+    async def test_accept_findings_silences_only_the_listed_kinds(self) -> None:
+        handler = RecordingHandler(answer=False)
+        manager = PermissionManager(
+            PermissionConfig(mode="auto", accept_findings=["publishes"]), handler=handler
+        )
+        assert (await manager.check_request(self.request("publishes"))).allowed
+        assert not (await manager.check_request(self.request("publishes", "destructive"))).allowed
+
+    async def test_accept_all_silences_every_ask_tier_finding(self) -> None:
+        manager = PermissionManager(
+            PermissionConfig(mode="auto", accept_findings=["all"]), non_interactive=True
+        )
+        assert (await manager.check_request(self.request("destructive", "opaque_shell"))).allowed
+
+    async def test_the_deny_tier_ignores_accept_findings_rules_and_grants(self) -> None:
+        manager = PermissionManager(
+            PermissionConfig(mode="auto", accept_findings=["all"]), non_interactive=True
+        )
+        manager.grant_for_session("bash")
+        decision = await manager.check_request(self.request("protected_path", policy="deny", resource="cat .env"))
+        assert not decision.allowed and decision.policy == "deny"
+        assert "protected" in (decision.reason or "")
+
+    async def test_always_this_remembers_the_findings_it_was_shown(self) -> None:
+        handler = RecordingHandler(answer=True, remember=True)
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+
+        await manager.check_request(self.request("publishes"))
+        same = await manager.check_request(self.request("publishes"))
+        more = await manager.check_request(self.request("publishes", "destructive"))
+
+        assert same.remembered
+        assert not more.remembered and len(handler.seen) == 2
+
+    async def test_a_grant_keyed_by_finding_kind_covers_that_kind(self) -> None:
+        from ramp.permission.findings import Finding, FindingKind
+
+        manager = PermissionManager(PermissionConfig(mode="dev"), non_interactive=True)
+        manager.grant_for_session("bash", findings=(Finding(FindingKind.PUBLISHES),))
+        assert (await manager.check_request(self.request("publishes", resource="gh pr create"))).allowed
+        assert not (await manager.check_request(self.request("destructive", resource="rm -rf x"))).allowed
+
+    async def test_a_remembered_denial_covers_every_finding(self) -> None:
+        manager = PermissionManager(PermissionConfig(mode="dev"), non_interactive=True)
+        manager.scope.remember("bash", "git push", False)
+        decision = await manager.check_request(self.request("publishes", "destructive"))
+        assert not decision.allowed and decision.remembered
+
+    async def test_a_rule_bash_auto_does_not_silence_findings(self) -> None:
+        handler = RecordingHandler(answer=False)
+        config = PermissionConfig(
+            mode="dev", rules=[PermissionRuleConfig(action="bash", policy="auto")]
+        )
+        manager = PermissionManager(config, handler=handler)
+        assert (await manager.check_request(self.request(resource="ls"))).allowed
+        assert not (await manager.check_request(self.request("publishes"))).allowed
+        assert handler.seen
+
+    async def test_non_interactive_refusal_names_the_kind_and_the_knob(self) -> None:
+        manager = PermissionManager(PermissionConfig(mode="dev"), non_interactive=True)
+        decision = await manager.check_request(self.request("fetches_and_executes"))
+        assert "fetches_and_executes" in (decision.reason or "")
+        assert "accept_findings" in (decision.reason or "")
+
+    async def test_serialised_asks_share_one_answer_with_findings(self) -> None:
+        """Invariant 17, with findings in the key."""
+        import asyncio
+
+        handler = RecordingHandler(answer=True, remember=True)
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        results = await asyncio.gather(
+            manager.check_request(self.request("publishes")),
+            manager.check_request(self.request("publishes")),
+        )
+        assert all(r.allowed for r in results)
+        assert len(handler.seen) == 1
+
+    def test_unknown_accept_findings_value_is_rejected(self) -> None:
+        import pytest
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            PermissionConfig(accept_findings=["destroy_everything"])
+
+    def test_the_config_kinds_match_the_enum(self) -> None:
+        from ramp.config.schema import FINDING_KINDS
+        from ramp.permission.findings import FindingKind
+
+        assert tuple(k.value for k in FindingKind) == FINDING_KINDS
+

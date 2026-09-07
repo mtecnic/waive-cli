@@ -247,9 +247,31 @@ DEFAULT_PROTECTED_GUARDED: tuple[str, ...] = (
 )
 
 
+#: The shell-risk finding kinds, spelled here so config validation needs nothing from
+#: `ramp.permission` (config is the leaf). A test asserts this matches `FindingKind`.
+FINDING_KINDS: tuple[str, ...] = (
+    "destructive", "publishes", "fetches_and_executes", "protected_path",
+    "env_injection", "opaque_shell",
+)
+
+
 class PermissionConfig(BaseModel):
     mode: PermissionMode = "dev"
     rules: list[PermissionRuleConfig] = Field(default_factory=list)
+    # Shell-risk findings that run without asking even where the policy is `auto`.
+    # Empty means every finding asks, and an unattended run refuses it. `all` accepts
+    # every ask-tier finding; the deny tier (pinned secret access) is never accepted.
+    accept_findings: list[str] = Field(default_factory=list)
+
+    @field_validator("accept_findings")
+    @classmethod
+    def _known_findings(cls, value: list[str]) -> list[str]:
+        unknown = [v for v in value if v != "all" and v not in FINDING_KINDS]
+        if unknown:
+            raise ValueError(
+                f"unknown finding kind(s) {unknown}; choose from {list(FINDING_KINDS)} or 'all'"
+            )
+        return value
     # Extra protected paths (secret tier: refused for reading and writing by every
     # tool and in shell commands, in every mode), and exemptions from the built-in set.
     protect: list[str] = Field(default_factory=list)

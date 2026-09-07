@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ramp.permission.findings import Finding, FindingKind
+
 if TYPE_CHECKING:
     from ramp.tui.app import RampApp
 
@@ -917,6 +919,17 @@ def _parse_goal_args(rest: str) -> tuple[str, int, str | None]:
     return " ".join(words), turns, until
 
 
+def _findings_named(kinds: list[str]) -> tuple[Finding, ...] | None:
+    """`/approve bash publishes destructive` -> the findings; `all` -> every ask-tier
+    kind; an unknown word -> None."""
+    if "all" in kinds:
+        return tuple(Finding(kind) for kind in FindingKind)
+    try:
+        return tuple(Finding(FindingKind(kind)) for kind in kinds)
+    except ValueError:
+        return None
+
+
 async def _approve(app: RampApp, rest: str) -> None:
     """Show, add or clear the standing approvals for this session."""
     scope = app.runtime.permission.scope
@@ -928,9 +941,22 @@ async def _approve(app: RampApp, rest: str) -> None:
         return
 
     if argument:
-        app.runtime.permission.grant_for_session(argument)
+        action, *kinds = argument.split()
+        findings = _findings_named(kinds)
+        if findings is None:
+            await app.write(
+                "[$ramp-error]unknown finding; choose from "
+                f"{', '.join(k.value for k in FindingKind)}, or all[/]"
+            )
+            return
+        app.runtime.permission.grant_for_session(action, findings=findings)
+        covered = (
+            f" with {', '.join(f.kind.value for f in findings)}"
+            if findings
+            else " -- commands with a risk finding still ask; /approve bash <finding> covers one"
+        )
         await app.write(
-            f"[$ramp-success]{argument} is approved for the rest of this session[/]"
+            f"[$ramp-success]{action}{covered} is approved for the rest of this session[/]"
         )
         return
 
@@ -943,8 +969,9 @@ async def _approve(app: RampApp, rest: str) -> None:
         return
 
     lines = []
-    for action, resource in granted:
-        lines.append(f"  [$ramp-success]✓[/] {action}" + (f" {resource}" if resource else ""))
+    for action, resource, kinds_covered in granted:
+        label = f"  [$ramp-success]✓[/] {action}" + (f" {resource}" if resource else "")
+        lines.append(label + (f" [{', '.join(kinds_covered)}]" if kinds_covered else ""))
     for action, resource in denied:
         lines.append(f"  [$ramp-error]✗[/] {action}" + (f" {resource}" if resource else ""))
     lines.append("  [$ramp-faint]/approve clear to drop them[/]")
@@ -984,7 +1011,7 @@ for _command in (
         "approve",
         "Standing approvals for this session",
         _approve,
-        usage="/approve [action|clear]",
+        usage="/approve [action [finding...]|clear]",
     ),
     Command("undo", "Revert to the last checkpoint", _undo, usage="/undo [yes]"),
     Command("diff", "Changes since the last checkpoint", _diff),

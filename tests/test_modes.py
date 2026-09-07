@@ -262,7 +262,7 @@ class TestSessionApprovals:
         scope.remember("write", None, True)
         scope.remember("bash", "/tmp", True)
 
-        assert [a for a, _ in scope.granted()] == ["bash", "write"]
+        assert [a for a, _, _ in scope.granted()] == ["bash", "write"]
 
 
 class TestCliModeFlag:

@@ -63,7 +63,9 @@ async def harness(tmp_path: Path, workspace: Path):  # type: ignore[no-untyped-d
     registry = ToolRegistry()
     registry.discover()
 
-    permission = PermissionManager(PermissionConfig(mode="auto"))
+    # `all`: scripted turns run commands like `rm -rf` and `git push` to test the
+    # loop, not the permission layer; without this every finding would ask.
+    permission = PermissionManager(PermissionConfig(mode="auto", accept_findings=["all"]))
     terminal = TerminalSession.create(tmp_path / "proc-logs")
     tool_context = ToolContext(
         session_id="s1",

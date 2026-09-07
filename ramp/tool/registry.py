@@ -291,20 +291,31 @@ class ToolRegistry:
         except ToolError as exc:
             return ToolResult.error(exc)
 
-        action = tool.permission_action_for(args, context)
-        if action is not None:
-            resource = tool.resource_for(args)
-            decision = await context.permission.check(
-                action, resource, tool_name=tool.name
-            )
+        permission_meta: dict[str, Any] | None = None
+        try:
+            request = tool.permission_request_for(args, context)
+        except ToolError as exc:
+            return ToolResult.error(exc)
+        if request is not None:
+            decision = await context.permission.check_request(request)
+            permission_meta = {
+                "action": request.action,
+                "resource": request.resource,
+                "policy": decision.policy,
+                "allowed": decision.allowed,
+                "remembered": decision.remembered,
+                "findings": list(request.kinds),
+            }
             if not decision.allowed:
-                return ToolResult.error(
+                result = ToolResult.error(
                     ToolError(
                         ToolErrorKind.PERMISSION_DENIED,
                         decision.reason
                         or f"the user denied permission to {tool.permission_action}",
                     )
                 )
+                result.metadata["permission"] = permission_meta
+                return result
 
         hooks = context.hooks
         if hooks is not None:
@@ -322,6 +333,10 @@ class ToolRegistry:
             raise
         except Exception as exc:
             return ToolResult.error(classify_tool_exception(exc))
+        if permission_meta is not None:
+            # What the loop publishes and the audit records: which findings were
+            # asked about, and whether a standing grant answered.
+            result.metadata["permission"] = permission_meta
 
         if hooks is not None and not result.is_error:
             outcome = await hooks.run(HookEvent.POST_TOOL, name, raw_args, result.content)

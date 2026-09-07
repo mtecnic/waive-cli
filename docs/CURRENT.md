@@ -186,6 +186,20 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    `permission.protect` widens, `permission.unprotect` narrows. Modelled on
    hermes-agent `agent/file_safety.py` and Grok Build `permission/shell_access.rs`.
    `tests/test_protected_paths.py`.
+4. **Shell risk classifier** (`ramp/tool/shell_parse.py`, `shell_risk.py`,
+   `ramp/permission/findings.py`). One quote-aware parse, two judges: the read-only
+   judge plan mode always had, and a risk judge that yields static findings --
+   `destructive`, `publishes`, `fetches_and_executes`, `protected_path`,
+   `env_injection`, `opaque_shell` -- never command text (a test renders them and
+   checks every line is a fixed description). `terminal` attaches the verdict to its
+   permission request; the manager turns `auto` into `ask` for a finding unless
+   `permission.accept_findings` names it, a session grant remembers the findings it
+   was shown so `/approve bash` covers clean commands only, and pinned access to a
+   protected path is a deny tier nothing lifts. Documented non-findings: `rm file`,
+   `npx`, `uvx`, `docker run`, `PYTHONPATH=src pytest`, `export FOO=bar`. Modelled on
+   Grok Build `permission/exec_risk.rs` and `bash_command_splitting.rs`, hermes-agent
+   `tools/approval.py`. `tests/test_shell_risk.py`, `tests/test_shell_parse.py`,
+   `tests/test_permission.py::TestFindings`.
 
 ## Delegation-first (2026-09-01)
 

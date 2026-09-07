@@ -53,6 +53,11 @@ DESCRIPTIONS: dict[str, str] = {
     "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied).",
     "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
+    "permission.accept_findings": (
+        "Shell-risk findings that run without asking, even in auto mode: destructive, "
+        "publishes, fetches_and_executes, protected_path, env_injection, opaque_shell, "
+        "or all. Empty means every finding asks, and an unattended run refuses it."
+    ),
     "permission.protect": (
         "Extra protected paths as globs or ~-anchored paths. Matches are refused for "
         "reading and writing by every tool and in shell commands, in every mode."

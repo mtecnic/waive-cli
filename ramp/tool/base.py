@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.permission.manager import PermissionRequest
 from ramp.tool.schema import model_to_json_schema
 
 if TYPE_CHECKING:
@@ -276,6 +277,22 @@ class ToolBase(ABC, Generic[InputT]):
         Tools that touch a path override this so rules can match on path patterns.
         """
         return None
+
+    def permission_request_for(
+        self, args: InputT, context: ToolContext
+    ) -> PermissionRequest | None:
+        """The permission request this call makes, or None when it needs none.
+
+        The default composes `permission_action_for` and `resource_for`. `terminal`
+        overrides it to attach the shell-risk findings, which is what turns a blanket
+        `bash` grant into "finding-free commands only".
+        """
+        action = self.permission_action_for(args, context)
+        if action is None:
+            return None
+        return PermissionRequest(
+            action=action, resource=self.resource_for(args), tool_name=self.name
+        )
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.name}>"

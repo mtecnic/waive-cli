@@ -1,0 +1,660 @@
+"""What a shell command might do that the user would want to be asked about.
+
+The read-only judge answers one question for plan mode: does this command provably
+only read? This judge answers a different one for every other mode: is there anything
+in this command a person would want to see before it runs? The two share one parse
+(`shell_parse.py`) and disagree about nothing they both look at.
+
+The verdict is a set of *findings* from a closed vocabulary (`permission/findings.py`):
+`destructive`, `publishes`, `fetches_and_executes`, `protected_path`, `env_injection`,
+`opaque_shell`. A finding never carries command text. It is a fact about the shape of
+the command, and the permission layer turns it into an ask -- or, for pinned access to
+a protected path, a refusal nothing lifts.
+
+Deliberate non-findings, so their absence is a decision and not an oversight:
+
+- `rm file` on a named file. Under `dev` the plain `bash` ask still covers it, and a
+  session-granted `rm` of one named file is the common cleanup case. `rm -r`, a glob,
+  `/`, `~` or `.` are findings.
+- `npx`, `uvx`, `pipx run`, `docker run`. They may execute a downloaded artefact, but
+  they are how a JavaScript or Python project runs its own tooling; flagging them
+  would re-prompt on every `npx vitest` under a granted session.
+- `PYTHONPATH=src pytest`, `FOO=bar make`, `export FOO=bar`. Pointing Python at the
+  workspace is the same trust as running `make`, and a plain export is the shell-state
+  persistence feature. `PATH=`, `LD_PRELOAD=`, `GIT_SSH_COMMAND=` and their kin are
+  findings.
+- A recursive `grep` over a directory that happens to contain `.env`. The classifier
+  sees operands, not directory contents; `search_files` closes that hole with ripgrep
+  exclusions, and this is a guardrail, not a boundary.
+
+Modelled on Grok Build's `permission/exec_risk.rs` and `bash_command_splitting.rs`
+and hermes-agent's `tools/approval.py`.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+
+from ramp.permission.findings import Finding, FindingKind, kinds_of
+from ramp.permission.protected import ProtectedPaths
+from ramp.tool.shell_parse import SUBST_PLACEHOLDER, git_subcommand, parse
+
+MAX_DEPTH = 4
+
+DESTRUCTIVE = Finding(FindingKind.DESTRUCTIVE)
+PUBLISHES = Finding(FindingKind.PUBLISHES)
+FETCHES = Finding(FindingKind.FETCHES_AND_EXECUTES)
+PROTECTED_ASK = Finding(FindingKind.PROTECTED_PATH, "ask")
+PROTECTED_DENY = Finding(FindingKind.PROTECTED_PATH, "deny")
+ENV_INJECTION = Finding(FindingKind.ENV_INJECTION)
+OPAQUE = Finding(FindingKind.OPAQUE_SHELL)
+
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby", "php"})
+#: Programs that run whatever text they are handed: a pipe, a substitution, a file.
+EXECUTORS = SHELLS | INTERPRETERS | {"eval", "source", "."}
+FETCHERS = frozenset({"curl", "wget", "fetch", "http", "https"})
+PRIVILEGE = frozenset({"sudo", "doas", "pkexec"})
+TRANSPARENT_WRAPPERS = frozenset({"nice", "nohup", "time", "command", "exec", "setsid", "stdbuf", "busybox"})
+
+INJECTION_ENV_NAMES = frozenset({
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PATH", "BASH_ENV", "ENV", "IFS",
+    "PROMPT_COMMAND", "PYTHONSTARTUP", "PYTHONHOME", "NODE_OPTIONS", "RUBYOPT",
+    "PERL5OPT", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
+    "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EXEC_PATH",
+})
+INJECTION_ENV_PREFIXES = ("DYLD_", "GIT_CONFIG")
+
+#: Programs that touch a credential store by construction, without naming a path.
+CREDENTIAL_PROGRAMS: dict[str, frozenset[str]] = {
+    "gh": frozenset({"auth"}),
+    "docker": frozenset({"login", "logout"}),
+    "npm": frozenset({"login", "adduser", "token"}),
+    "aws": frozenset({"configure"}),
+    "gcloud": frozenset({"auth"}),
+    "ssh-keygen": frozenset(),
+}
+
+#: Which operands a program reads and which it writes. `*` means every non-flag
+#: operand; `last` the final one; `rest` everything but the first (a pattern).
+READERS: dict[str, str] = {
+    "cat": "*", "head": "*", "tail": "*", "less": "*", "more": "*", "nl": "*", "wc": "*",
+    "strings": "*", "xxd": "*", "od": "*", "hexdump": "*", "base64": "*", "cut": "*",
+    "sort": "*", "uniq": "*", "diff": "*", "cmp": "*", "jq": "rest", "yq": "rest",
+    "file": "*", "stat": "*", "sha256sum": "*", "md5sum": "*", "grep": "rest",
+    "ls": "*", "dir": "*", "tree": "*", "du": "*",
+    "egrep": "rest", "fgrep": "rest", "rg": "rest", "ag": "rest", "awk": "last",
+    "source": "*", ".": "*", "sed": "rest", "python": "*", "python3": "*", "node": "*",
+}
+WRITERS: dict[str, str] = {
+    "tee": "*", "truncate": "*", "rm": "*", "rmdir": "*", "touch": "*", "mkdir": "*",
+    "chmod": "rest", "chown": "rest", "chgrp": "rest", "shred": "*",
+}
+COPIERS = frozenset({"cp", "mv", "ln", "install"})
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    findings: tuple[Finding, ...]
+
+    @property
+    def clean(self) -> bool:
+        return not self.findings
+
+    @property
+    def denied(self) -> bool:
+        return any(f.policy == "deny" for f in self.findings)
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        return kinds_of(self.findings)
+
+
+def classify(
+    command: str, *, workdir: Path, protected: ProtectedPaths | None = None
+) -> Verdict:
+    """Everything in ``command`` a person would want to be asked about."""
+    found: set[Finding] = set()
+    _Judge(workdir, protected, found).command(command, depth=0)
+    # A deny-tier protected finding subsumes the ask-tier one for the same kind.
+    if PROTECTED_DENY in found:
+        found.discard(PROTECTED_ASK)
+    return Verdict(tuple(sorted(found)))
+
+
+class _Judge:
+    def __init__(self, workdir: Path, protected: ProtectedPaths | None, found: set[Finding]) -> None:
+        self.workdir = Path(workdir)
+        self.protected = protected
+        self.found = found
+        self.home = Path.home()
+        self.subst_fetch = False
+        self.fetch_context = False
+
+    # -- whole commands ----------------------------------------------------------------
+
+    def command(self, text: str, *, depth: int) -> None:
+        if depth > MAX_DEPTH:
+            self.found.add(OPAQUE)
+            return
+        parsed = parse(text)
+        if parsed.error:
+            self.found.add(OPAQUE)
+            return
+        cwd: Path | None = self.workdir
+        fetched: set[str] = set()
+        substitutions_fetch = any(_first_program(b) in FETCHERS for b in parsed.substitutions)
+        procsub_fetch = any(_first_program(b) in FETCHERS for b in parsed.process_substitutions)
+        for body in (*parsed.substitutions, *parsed.process_substitutions):
+            self.command(body, depth=depth + 1)
+
+        self.subst_fetch = substitutions_fetch or procsub_fetch
+        previous: str | None = None
+        for seg in parsed.segments:
+            if seg.words is None:
+                self.found.add(OPAQUE)
+                previous = None
+                continue
+            raw_program = seg.program or ""
+            downstream_of_fetch = bool(seg.piped_from_previous and previous in FETCHERS)
+            downstream_of_other = bool(
+                seg.piped_from_previous and previous is not None and not downstream_of_fetch
+            )
+            # A shell fed a fetched substitution (`bash <(curl x)`, `eval "$(curl x)"`)
+            # is a fetch-and-execute whatever wrappers sit in front of it.
+            if raw_program in EXECUTORS and self.subst_fetch:
+                self.found.add(FETCHES)
+            self.fetch_context = downstream_of_fetch or self.subst_fetch
+            for name, _value in seg.assignments:
+                if _injects(name):
+                    self.found.add(ENV_INJECTION)
+            for redirect in seg.redirects:
+                self._redirect(redirect.op, redirect.target, cwd)
+            if seg.heredoc_body is not None and seg.program in SHELLS:
+                self.command(seg.heredoc_body, depth=depth + 1)
+            if not seg.words:
+                previous = None
+                continue
+            words = self._peel(list(seg.words), depth)
+            if words is None:
+                previous = None
+                continue
+            if "$" in words[0]:
+                self.found.add(OPAQUE)
+                previous = None
+                continue
+            program = _basename(words[0])
+            if _runs_input(program, words):
+                if downstream_of_fetch:
+                    self.found.add(FETCHES)
+                elif downstream_of_other:
+                    self.found.add(OPAQUE)
+            self._segment(program, words, cwd, fetched, depth)
+
+            if program == "cd":
+                cwd = self._chdir(words, cwd)
+            if program in FETCHERS:
+                fetched.update(_fetch_targets(words))
+            previous = program
+
+    # -- one segment -------------------------------------------------------------------
+
+    def _peel(self, words: list[str], depth: int) -> list[str] | None:
+        """Strip wrappers (`sudo`, `env`, `timeout` ...) down to the real program.
+        Returns None when the wrapper consumed the command (a shell payload)."""
+        for _ in range(6):
+            if not words:
+                return words
+            program = _basename(words[0])
+            if program in PRIVILEGE:
+                self.found.add(ENV_INJECTION)
+                words = _skip_options(words[1:], with_value={"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"})
+                continue
+            if program == "su":
+                self.found.add(ENV_INJECTION)
+                if "-c" in words:
+                    self._payload(words[words.index("-c") + 1 :], depth)
+                return None
+            if program == "env":
+                rest = words[1:]
+                while rest and rest[0].startswith("-"):
+                    flag = rest.pop(0)
+                    if flag in ("-i", "--ignore-environment"):
+                        self.found.add(ENV_INJECTION)
+                    elif flag == "-S" or flag.startswith("--split-string"):
+                        self.found.add(OPAQUE)
+                    elif flag in ("-u", "--unset", "-C", "--chdir") and rest:
+                        rest.pop(0)
+                while rest and "=" in rest[0] and not rest[0].startswith("-"):
+                    name = rest.pop(0).split("=", 1)[0]
+                    if _injects(name):
+                        self.found.add(ENV_INJECTION)
+                words = rest
+                continue
+            if program in TRANSPARENT_WRAPPERS:
+                rest = words[1:]
+                if program == "nice" and rest[:1] == ["-n"]:
+                    rest = rest[2:]
+                elif program == "timeout":
+                    rest = _skip_options(rest, with_value={"-s", "-k", "--signal", "--kill-after"})
+                    rest = rest[1:]  # the duration
+                elif program == "stdbuf":
+                    rest = [w for w in rest if not w.startswith("-")] if rest and rest[0].startswith("-") else rest
+                    rest = rest[0:] if rest else rest
+                elif program == "command":
+                    rest = [w for w in rest if w not in ("-p", "-v", "-V")]
+                words = rest
+                continue
+            if program == "timeout":
+                rest = _skip_options(words[1:], with_value={"-s", "-k", "--signal", "--kill-after"})
+                words = rest[1:]
+                continue
+            if program == "xargs":
+                rest = _skip_options(words[1:], with_value={"-I", "-n", "-P", "-L", "-d", "-s", "-a"})
+                words = rest if rest else ["echo"]
+                continue
+            if program == "find":
+                self._find(words)
+                return None
+            if program in SHELLS:
+                return self._shell(words, depth)
+            return words
+        return words
+
+    def _shell(self, words: list[str], depth: int) -> list[str] | None:
+        rest = words[1:]
+        if "-c" in rest:
+            payload = rest[rest.index("-c") + 1 :]
+            self._payload(payload, depth)
+            return None
+        if "-s" in rest or "-" in rest:
+            self.found.add(FETCHES if self.fetch_context else OPAQUE)
+            return None
+        return words  # `bash script.sh`: a local script, judged like any program
+
+    def _payload(self, payload: list[str], depth: int) -> None:
+        if not payload:
+            return
+        text = payload[0]
+        if "$" in text or SUBST_PLACEHOLDER in text:
+            self.found.add(FETCHES if self.fetch_context else OPAQUE)
+            return
+        self.command(text, depth=depth + 1)
+
+    def _find(self, words: list[str]) -> None:
+        rest = words[1:]
+        if "-delete" in rest:
+            self.found.add(DESTRUCTIVE)
+        for flag in ("-exec", "-execdir", "-ok", "-okdir"):
+            while flag in rest:
+                start = rest.index(flag) + 1
+                end = start
+                while end < len(rest) and rest[end] not in (";", "+"):
+                    end += 1
+                inner = [w for w in rest[start:end] if w != "{}"]
+                if inner:
+                    self.command(" ".join(inner), depth=1)
+                rest = rest[end + 1 :]
+
+    def _segment(self, program: str, words: list[str], cwd: Path | None, fetched: set[str], depth: int) -> None:
+        operands, flags = _split_options(words[1:])
+
+        if program == "eval":
+            self.found.add(FETCHES if self.fetch_context else OPAQUE)
+            return
+        if program == "ssh" and len(operands) >= 2:
+            self.found.add(OPAQUE)
+            return
+        if program == "export":
+            for word in operands:
+                if _injects(word.split("=", 1)[0]):
+                    self.found.add(ENV_INJECTION)
+            return
+
+        # -- destructive --
+        if program == "rm":
+            if any(_has_short(f, "rR") or f == "--recursive" for f in flags) or any(
+                op in ("/", "~", ".", "..") or _globby(op) or op.endswith("/*") for op in operands
+            ):
+                self.found.add(DESTRUCTIVE)
+        elif program == "rmdir" or program in ("mkfs", "wipefs", "shred", "fdisk", "parted", "sfdisk", "truncate") or program.startswith("mkfs."):
+            self.found.add(DESTRUCTIVE)
+        elif program in ("chmod", "chown", "chgrp"):
+            if any(_has_short(f, "R") or f == "--recursive" for f in flags) or (
+                program == "chmod" and operands and operands[0] in ("777", "666", "o+w", "a+w", "a+rwx")
+            ):
+                self.found.add(DESTRUCTIVE)
+        elif program == "dd":
+            if any(w.startswith("of=") for w in words):
+                self.found.add(DESTRUCTIVE)
+        elif program in ("kill", "pkill", "killall"):
+            if ("-9" in flags or "-KILL" in flags or "-SIGKILL" in flags) and (
+                program != "kill" or "-1" in words
+            ):
+                self.found.add(DESTRUCTIVE)
+        elif program == "git":
+            self._git(words, cwd)
+        elif program == "gh":
+            self._gh(operands, flags, words)
+        elif program in ("npm", "yarn", "pnpm"):
+            if "publish" in operands[:2] or operands[:2] == ["npm", "publish"]:
+                self.found.add(PUBLISHES)
+            if operands[:1] in (["install"], ["add"], ["i"]) and any(_remote_package(op) for op in operands[1:]):
+                self.found.add(FETCHES)
+            if program == "npm" and operands[:1] and operands[0] in CREDENTIAL_PROGRAMS["npm"]:
+                self.found.add(PROTECTED_DENY)
+        elif program in ("twine", "cargo", "gem", "helm"):
+            if operands[:1] in (["upload"], ["publish"], ["push"]):
+                self.found.add(PUBLISHES)
+        elif program == "docker":
+            if operands[:1] == ["push"] or operands[:2] == ["compose", "push"]:
+                self.found.add(PUBLISHES)
+            if operands[:1] and operands[0] in CREDENTIAL_PROGRAMS["docker"]:
+                self.found.add(PROTECTED_DENY)
+        elif program in ("scp", "rsync", "sftp"):
+            if operands and ":" in operands[-1] and "/" not in operands[-1].split(":", 1)[0]:
+                self.found.add(PUBLISHES)
+        elif program == "kubectl":
+            if operands[:1] and operands[0] in ("apply", "delete", "rollout", "patch", "scale"):
+                self.found.add(PUBLISHES)
+        elif program == "terraform":
+            if operands[:1] and operands[0] in ("apply", "destroy"):
+                self.found.add(PUBLISHES)
+        elif program == "curl":
+            if any(f in flags for f in ("-d", "-F", "-T", "--json", "--upload-file", "--form")) or any(
+                f.startswith("--data") for f in flags
+            ) or _method(words) in ("POST", "PUT", "PATCH", "DELETE"):
+                self.found.add(PUBLISHES)
+        elif program == "wget":
+            if any(f.startswith(("--post-data", "--post-file")) for f in flags) or any(
+                f.startswith("--method=") and f.split("=", 1)[1].upper() != "GET" for f in flags
+            ):
+                self.found.add(PUBLISHES)
+        elif program in ("pip", "pip3", "pipx", "uv"):
+            verb = operands[:2] if program == "uv" else operands[:1]
+            if verb and verb[-1] == "install":
+                targets = operands[len(verb) :]
+                if any(_remote_package(t) for t in targets) or any(
+                    f.startswith(("--index-url", "--extra-index-url", "-i")) for f in flags
+                ) or ("-r" in flags and any(_remote_package(t) for t in targets)):
+                    self.found.add(FETCHES)
+        elif program in INTERPRETERS:
+            for flag, payload in pairwise(words[1:]):
+                if flag in ("-c", "-e") and any(
+                    marker in payload
+                    for marker in ("http://", "https://", "urlopen", "urllib", "requests.", "http.client", "fetch(", "socket.")
+                ):
+                    self.found.add(FETCHES)
+            if operands and operands[0] in fetched:
+                self.found.add(FETCHES)
+            if program.startswith("python") and words[1:3] == ["-m", "twine"] and "upload" in words:
+                self.found.add(PUBLISHES)
+        elif program in SHELLS and operands and operands[0] in fetched:
+            self.found.add(FETCHES)
+        elif program in ("source", "."):
+            target = operands[0] if operands else ""
+            unpinned = not target or "$" in target or SUBST_PLACEHOLDER in target
+            if unpinned:
+                self.found.add(FETCHES if self.fetch_context else OPAQUE)
+            elif cwd is not None and not self._inside_workspace(target, cwd):
+                self.found.add(OPAQUE)
+        elif (program in ("aws", "gcloud") and operands[:1] and operands[0] in CREDENTIAL_PROGRAMS[program]) or program == "ssh-keygen" or (program == "gpg" and any(f in flags for f in ("--import", "--export-secret-keys", "--export-secret-subkeys"))):
+            self.found.add(PROTECTED_DENY)
+
+        # -- protected paths, by what the program reads and writes --
+        self._operand_paths(program, words, operands, flags, cwd)
+
+    def _git(self, words: list[str], cwd: Path | None) -> None:
+        globals_ = words[1:]
+        if any(w == "-c" or (w.startswith("-c") and w != "-C") or w.startswith(("--exec-path", "--config-env")) for w in globals_[: max(0, _index_of_sub(words))]):
+            self.found.add(ENV_INJECTION)
+        sub = git_subcommand(words)
+        if sub is None:
+            return
+        after = words[words.index(sub) + 1 :]
+        flags = [w for w in after if w.startswith("-")]
+        operands = [w for w in after if not w.startswith("-")]
+        if (sub == "reset" and any(f in ("--hard", "--merge", "--keep") or (f.startswith("--h") and "--hard".startswith(f)) for f in flags)) or (sub == "clean" and any(_has_short(f, "fdx") for f in flags) and not any(f in ("-n", "--dry-run") for f in flags)) or (sub == "checkout" and ("--" in after or "." in operands)) or (sub == "restore" and "--staged" not in flags and "-S" not in flags) or (sub == "branch" and ("-D" in flags or ("-d" in flags and any(f in ("-f", "--force") for f in flags)))):
+            self.found.add(DESTRUCTIVE)
+        elif sub == "push":
+            if "--dry-run" not in flags and "-n" not in flags:
+                self.found.add(PUBLISHES)
+            if any(f in ("--force", "-f", "--force-with-lease", "--delete", "-d") or f.startswith("--force") for f in flags) or any(
+                op.startswith(":") or ":" in op for op in operands[1:]
+            ):
+                self.found.add(DESTRUCTIVE)
+        elif (sub == "stash" and operands[:1] in (["drop"], ["clear"])) or (sub == "reflog" and operands[:1] == ["expire"]) or (sub == "gc" and any(f.startswith("--prune") for f in flags)) or sub == "filter-branch":
+            self.found.add(DESTRUCTIVE)
+        elif sub == "send-email":
+            self.found.add(PUBLISHES)
+        if sub in ("add", "rm", "mv"):
+            for op in operands:
+                self._path(op, "write", cwd)
+
+    def _gh(self, operands: list[str], flags: list[str], words: list[str]) -> None:
+        if not operands:
+            return
+        group, verb = operands[0], operands[1] if len(operands) > 1 else ""
+        if group == "auth" and verb in ("login", "logout", "refresh", "setup-git", "token"):
+            self.found.add(PROTECTED_DENY)
+            return
+        publishing = {
+            "pr": {"create", "merge", "close", "edit", "comment", "review", "ready"},
+            "issue": {"create", "close", "edit", "comment"},
+            "release": {"create", "upload", "delete"},
+            "repo": {"create", "delete", "fork", "edit", "sync"},
+            "workflow": {"run"},
+            "secret": {"set"},
+            "variable": {"set"},
+        }
+        if verb in publishing.get(group, set()):
+            self.found.add(PUBLISHES)
+        if group == "api":
+            method = _method(words, flags=("-X", "--method"))
+            if (method and method != "GET") or any(
+                f in ("-f", "-F", "--field", "--raw-field", "--input") for f in flags
+            ):
+                self.found.add(PUBLISHES)
+
+    # -- paths -------------------------------------------------------------------------
+
+    def _operand_paths(self, program: str, words: list[str], operands: list[str], flags: list[str], cwd: Path | None) -> None:
+        if program in READERS:
+            mode = "read"
+            if program == "sed" and any(f == "-i" or f.startswith("-i") or f == "--in-place" for f in flags):
+                mode = "write"
+            for op in _select(READERS[program], operands):
+                self._path(op, mode, cwd)
+        elif program in WRITERS:
+            for op in _select(WRITERS[program], operands):
+                self._path(op, "write", cwd)
+        elif program in COPIERS and operands:
+            for op in operands[:-1]:
+                self._path(op, "read", cwd)
+            self._path(operands[-1], "write", cwd)
+        elif program == "dd":
+            for w in words:
+                if w.startswith("if="):
+                    self._path(w[3:], "read", cwd)
+                elif w.startswith("of="):
+                    self._path(w[3:], "write", cwd)
+        elif program == "tar":
+            for flag, value in pairwise(words[1:]):
+                if flag in ("-f", "--file") or (flag.startswith("-") and not flag.startswith("--") and flag.endswith("f")):
+                    self._path(value, "read", cwd)
+
+    def _redirect(self, op: str, target: str, cwd: Path | None) -> None:
+        if not target or target == "/dev/null" or op in ("<<", "<<<"):
+            return
+        mode = "read" if op == "<" else "write"
+        if mode == "write" and op in (">", ">|", "&>", ">&"):
+            resolved = self._pin(target, cwd)
+            if resolved is not None and resolved.is_file() and cwd is not None and self._inside_workspace(target, cwd):
+                self.found.add(DESTRUCTIVE)
+        self._path(target, mode, cwd)
+
+    def _path(self, operand: str, mode: str, cwd: Path | None) -> None:
+        if self.protected is None or not operand or operand.startswith("-"):
+            return
+        resolved = self._pin(operand, cwd)
+        if resolved is None:
+            if _looks_secret_basename(operand, self.protected):
+                self.found.add(PROTECTED_ASK)
+            return
+        tier = self.protected.classify(resolved, workdir=self.workdir)
+        if tier == "secret" or (tier == "guarded" and mode == "write"):
+            self.found.add(PROTECTED_DENY)
+
+    def _pin(self, operand: str, cwd: Path | None) -> Path | None:
+        """The literal path an operand names, or None when it cannot be known."""
+        if "$" in operand or SUBST_PLACEHOLDER in operand or _globby(operand):
+            return None
+        if operand.startswith("~/"):
+            return self.home / operand[2:]
+        if operand == "~":
+            return self.home
+        if operand.startswith("~"):
+            return None  # ~user
+        path = Path(operand)
+        if path.is_absolute():
+            return path
+        if cwd is None:
+            return None
+        return cwd / path
+
+    def _chdir(self, words: list[str], cwd: Path | None) -> Path | None:
+        operands = [w for w in words[1:] if not w.startswith("-")]
+        if not operands:
+            return self.home
+        return self._pin(operands[0], cwd)
+
+    def _inside_workspace(self, operand: str, cwd: Path) -> bool:
+        resolved = self._pin(operand, cwd)
+        if resolved is None:
+            return False
+        try:
+            resolved.resolve().relative_to(self.workdir.resolve())
+            return True
+        except ValueError:
+            return False
+
+
+# -- helpers -----------------------------------------------------------------------------
+
+
+def _basename(word: str) -> str:
+    return word.lstrip("\\").rsplit("/", 1)[-1]
+
+
+def _first_program(command: str) -> str | None:
+    parsed = parse(command)
+    return parsed.segments[0].program if parsed.segments else None
+
+
+def _injects(name: str) -> bool:
+    return name in INJECTION_ENV_NAMES or name.startswith(INJECTION_ENV_PREFIXES)
+
+
+def _has_short(flag: str, letters: str) -> bool:
+    return flag.startswith("-") and not flag.startswith("--") and any(ch in flag[1:] for ch in letters)
+
+
+def _globby(operand: str) -> bool:
+    return any(ch in operand for ch in "*?[")
+
+
+def _skip_options(words: list[str], *, with_value: set[str]) -> list[str]:
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] in with_value:
+            i += 2
+        else:
+            i += 1
+    return words[i:]
+
+
+def _runs_input(program: str, words: list[str]) -> bool:
+    """A downstream program that executes what it is piped."""
+    if program in SHELLS:
+        return "-c" not in words[1:]
+    if program in INTERPRETERS:
+        return not any(w in ("-c", "-e", "-V", "--version", "-v") for w in words[1:]) and len(words) == 1
+    return program in ("eval", "source", ".")
+
+
+def _fetch_targets(words: list[str]) -> set[str]:
+    targets: set[str] = set()
+    for flag, value in pairwise(words[1:]):
+        if flag in ("-o", "--output", "-O"):
+            targets.add(value)
+    for w in words[1:]:
+        if w.startswith("--output="):
+            targets.add(w.split("=", 1)[1])
+    return targets
+
+
+def _remote_package(operand: str) -> bool:
+    return operand.startswith(("http://", "https://", "git+", "ssh://", "github:", "git@")) or (
+        operand.startswith("git://") or (operand.endswith((".tgz", ".tar.gz", ".whl", ".zip")) and "://" in operand)
+    )
+
+
+def _method(words: list[str], flags: tuple[str, ...] = ("-X", "--request")) -> str | None:
+    """The HTTP method a curl- or gh-style invocation names, upper-cased."""
+    for flag, value in pairwise(words[1:]):
+        if flag in flags:
+            return value.upper()
+    long = flags[1] + "="
+    for w in words[1:]:
+        if w.startswith(long):
+            return w.split("=", 1)[1].upper()
+        if w.startswith("-X") and len(w) > 2:
+            return w[2:].upper()
+    return None
+
+
+def _split_options(rest: list[str]) -> tuple[list[str], list[str]]:
+    """Operands and flags, with `--` ending option parsing as it does in the shell."""
+    if "--" in rest:
+        cut = rest.index("--")
+        head, tail = rest[:cut], rest[cut + 1 :]
+    else:
+        head, tail = rest, []
+    operands = [w for w in head if not w.startswith("-")] + tail
+    flags = [w for w in head if w.startswith("-")]
+    return operands, flags
+
+
+def _select(selector: str, operands: list[str]) -> list[str]:
+    if selector == "*":
+        return operands
+    if selector == "rest":
+        return operands[1:]
+    if selector == "last":
+        return operands[-1:]
+    return []
+
+
+def _index_of_sub(words: list[str]) -> int:
+    sub = git_subcommand(words)
+    return words.index(sub) if sub else len(words)
+
+
+def _looks_secret_basename(operand: str, protected: ProtectedPaths) -> bool:
+    name = operand.rstrip("/").rsplit("/", 1)[-1]
+    for pattern in protected.secret:
+        tail = pattern[3:] if pattern.startswith("**/") else pattern.rsplit("/", 1)[-1]
+        if not tail or "/" in tail or set(tail) <= set("*?"):
+            continue
+        if fnmatch.fnmatchcase(name, tail):
+            return not any(
+                fnmatch.fnmatchcase(name, ex[3:] if ex.startswith("**/") else ex.rsplit("/", 1)[-1])
+                for ex in protected.exempt
+            )
+    return False
+
+
+__all__ = ["Verdict", "classify"]
