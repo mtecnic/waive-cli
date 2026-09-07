@@ -1,7 +1,9 @@
-"""User-defined hooks around tool calls (absent from ARCH.md).
+"""User-defined hooks on the agent's lifecycle (absent from ARCH.md).
 
-Lets a project say "run the formatter after every edit" or "never let the agent run
-`git push`" without changing ramp. Configured in ``.ramp.yaml``:
+Lets a project say "run the formatter after every edit", "never let the agent run
+`git push`", "load today's notes when a session starts" or "do not stop until the
+tests pass" without changing ramp. Configured in ``.ramp.yaml`` (which needs
+``ramp trust``) or the user's config:
 
     hooks:
       - event: post_tool
@@ -11,10 +13,30 @@ Lets a project say "run the formatter after every edit" or "never let the agent 
         tools: [terminal]
         command: "grep -qv 'git push' <<< {args}"
         block_on_failure: true
+      - event: turn_complete
+        command: "uv run pytest -q || { echo 'tests fail; keep going' >&2; exit 2; }"
 
-A ``pre_tool`` hook with ``block_on_failure`` turns a non-zero exit into a refusal the
-model sees, which is how the deny case works. ``post_tool`` hooks are advisory: their
-output is appended to the result, and a failure is reported but does not undo the call.
+Events, in the order a session meets them: ``session_start``, ``user_prompt``,
+``pre_tool``, ``post_tool``, ``pre_compact``, ``turn_complete``, ``session_end``.
+
+The contract, modelled on the one Claude Code, hermes-agent and pi converged on:
+
+* The command runs under bash in the workdir with a JSON payload on **stdin** --
+  ``event``, ``session_id``, ``cwd``, and per event ``tool_name``/``arguments``/
+  ``result``, ``prompt``, ``text``/``iterations``/``files_changed``, ``trigger`` --
+  and ``RAMP_HOOK_EVENT``/``RAMP_SESSION_ID`` in its environment. The ``{tool}``,
+  ``{path}``, ``{args}`` and ``{result}`` substitutions remain for one-liners.
+* **Exit 2 blocks**: a ``pre_tool`` call is refused, a ``user_prompt`` turn is not
+  started, a ``turn_complete`` is not final -- the model is sent back with the
+  hook's output as the reason. ``block_on_failure`` makes any non-zero exit block,
+  as before. Other events treat a non-zero exit as a reported failure.
+* Stdout that parses as a JSON object may carry ``context`` -- text appended to a
+  ``user_prompt`` turn's prompt for the model to read -- and ``reason`` for a block.
+  Anything else on stdout is the hook's output, shown and (for ``post_tool``)
+  appended to the result.
+
+A ``turn_complete`` hook that keeps sending the model back is bounded by the turn's
+iteration limit, like every other loop.
 """
 
 from __future__ import annotations
@@ -38,8 +60,19 @@ DEFAULT_TIMEOUT = 30.0
 
 
 class HookEvent(StrEnum):
+    SESSION_START = "session_start"
+    USER_PROMPT = "user_prompt"
     PRE_TOOL = "pre_tool"
     POST_TOOL = "post_tool"
+    PRE_COMPACT = "pre_compact"
+    TURN_COMPLETE = "turn_complete"
+    SESSION_END = "session_end"
+
+
+#: Exit status that means "block", whatever `block_on_failure` says.
+BLOCK_EXIT = 2
+#: Events where a block has a meaning the loop can act on.
+BLOCKING_EVENTS = frozenset({HookEvent.PRE_TOOL, HookEvent.USER_PROMPT, HookEvent.TURN_COMPLETE})
 
 
 @dataclass(slots=True)
@@ -60,6 +93,8 @@ class HookOutcome:
     output: str = ""
     blocked: bool = False
     reason: str = ""
+    #: Text a hook asked to put in front of the model (`{"context": ...}` on stdout).
+    context: str = ""
 
 
 class HookRunner:
@@ -78,36 +113,75 @@ class HookRunner:
     async def run(
         self,
         event: HookEvent,
-        tool_name: str,
-        arguments: dict[str, Any],
+        tool_name: str = "",
+        arguments: dict[str, Any] | None = None,
         result_text: str = "",
+        **fields: Any,
     ) -> HookOutcome:
-        """Run every hook for this event. Stops at the first blocking failure."""
+        """Run every hook for this event. Stops at the first block.
+
+        ``fields`` are the event's own payload keys -- `prompt`, `text`, `trigger`,
+        `session_id` -- and go to the hook as JSON on stdin beside the tool fields.
+        """
+        arguments = arguments or {}
         outputs: list[str] = []
+        contexts: list[str] = []
+        session_id = str(fields.get("session_id") or "")
+        payload = {
+            "event": event.value,
+            "cwd": str(self.workdir),
+            "tool_name": tool_name,
+            "arguments": arguments,
+            "result": result_text[:20_000],
+            **fields,
+        }
+        stdin = json.dumps(payload, default=str).encode("utf-8")
+        env = child_env(
+            self.env_passthrough,
+            extra={"RAMP_HOOK_EVENT": event.value, "RAMP_SESSION_ID": session_id},
+        )
 
         for hook in self.for_event(event, tool_name):
             command = _substitute(hook.command, tool_name, arguments, result_text)
-            ok, output = await _execute(
-                command, self.workdir, hook.timeout, child_env(self.env_passthrough)
-            )
+            status, output = await _execute(command, self.workdir, hook.timeout, env, stdin)
+            structured = _structured(output)
+            if structured is not None:
+                if isinstance(structured.get("context"), str) and structured["context"]:
+                    contexts.append(structured["context"])
+                shown = str(structured.get("reason") or structured.get("output") or "")
+            else:
+                shown = output
+            if shown.strip():
+                outputs.append(f"[{hook.event.value} hook] {shown.strip()[:500]}")
 
-            if output.strip():
-                outputs.append(f"[{hook.event.value} hook] {output.strip()[:500]}")
-
-            if not ok and hook.block_on_failure:
+            blocks = status == BLOCK_EXIT and event in BLOCKING_EVENTS
+            if blocks or (status != 0 and hook.block_on_failure):
                 return HookOutcome(
                     ok=False,
                     output="\n".join(outputs),
                     blocked=True,
                     reason=(
                         f"blocked by a {hook.event.value} hook: {command}"
-                        + (f"\n{output.strip()[:300]}" if output.strip() else "")
+                        + (f"\n{shown.strip()[:300]}" if shown.strip() else "")
                     ),
+                    context="\n\n".join(contexts),
                 )
-            if not ok:
-                log.info("non-blocking hook failed: %s", command)
+            if status != 0:
+                log.info("non-blocking hook failed (exit %s): %s", status, command)
 
-        return HookOutcome(ok=True, output="\n".join(outputs))
+        return HookOutcome(ok=True, output="\n".join(outputs), context="\n\n".join(contexts))
+
+
+def _structured(output: str) -> dict[str, Any] | None:
+    """The hook's stdout as a JSON object, if that is what it wrote."""
+    text = output.strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _substitute(
@@ -132,8 +206,9 @@ def _substitute(
 
 
 async def _execute(
-    command: str, workdir: Path, timeout: float, env: dict[str, str]
-) -> tuple[bool, str]:
+    command: str, workdir: Path, timeout: float, env: dict[str, str], stdin: bytes
+) -> tuple[int, str]:
+    """Run one hook: its exit status and its combined output."""
     try:
         process = await asyncio.create_subprocess_exec(
             "/bin/bash",
@@ -143,22 +218,22 @@ async def _execute(
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
     except OSError as exc:
-        return False, f"could not run hook: {exc}"
+        return 1, f"could not run hook: {exc}"
 
     try:
         try:
-            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            stdout, _ = await asyncio.wait_for(process.communicate(stdin), timeout=timeout)
         except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
-            return False, f"hook timed out after {timeout:.0f}s"
+            return 1, f"hook timed out after {timeout:.0f}s"
 
-        return process.returncode == 0, stdout.decode("utf-8", "replace")
+        return process.returncode or 0, stdout.decode("utf-8", "replace")
     finally:
         release(process)
 

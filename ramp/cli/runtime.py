@@ -61,7 +61,7 @@ from ramp.terminal import TerminalSession
 from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
-from ramp.tool.hooks import HookRunner, load_hooks
+from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
 from ramp.util.secrets import add_known, redact
@@ -180,6 +180,8 @@ class Runtime:
     _closed: bool = False
     #: The background MCP connect started by `create`; settled or cancelled in aclose.
     _mcp_task: Any = None
+    #: Sessions this process started, for the `session_end` hook at shutdown.
+    _started_sessions: list[str] = field(default_factory=list)
     # Nobody is watching this run: cron, evals, or a piped `ramp run`. Until now this
     # was passed to PermissionManager and dropped, so the only thing it changed was
     # how an unhandled "ask" was refused. It also decides what the prompt says to do
@@ -470,6 +472,14 @@ class Runtime:
         # had already exited left `browser.shutdown()` waiting forever, so the MCP server
         # below was never stopped and the terminal was never handed back. ctrl-c cancels
         # rather than raises precisely so this code gets to run -- it has to finish.
+        if self.hooks.for_event(HookEvent.SESSION_END, ""):
+            for session_id in self._started_sessions:
+                await _shutting_down(
+                    "session_end hooks",
+                    self.hooks.run(HookEvent.SESSION_END, session_id=session_id),
+                    15.0,
+                )
+        self._started_sessions.clear()
         if self._browser is not None:
             await _shutting_down("browser", self._browser.shutdown(), 15.0)
         if self._mcp_task is not None and not self._mcp_task.done():
@@ -1057,6 +1067,7 @@ class Runtime:
 
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
+        self._started_sessions.append(session.id)
         pending = -1
         if self.config.archive.enabled:
             pending = await self.store.pending_archive_count(self.config.profile)

@@ -8,6 +8,10 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- Lifecycle hooks: `session_start`, `user_prompt`, `pre_compact`, `turn_complete` and
+  `session_end` join `pre_tool`/`post_tool`; the event's JSON on stdin, exit 2 blocks,
+  stdout JSON `{context}` reaches the model. A `turn_complete` hook can send the model
+  back until it accepts, bounded by the iteration limit.
 - Native provider wires: `api: anthropic` (the Messages API, prompt-cache breakpoints,
   signed thinking replayed), `api: gemini` (thought signatures replayed; Vertex AI through
   `auth: gcloud`, your own `gcloud auth application-default login` credentials, refreshed
@@ -54,6 +58,10 @@ behind each entry and the reference it was modelled on.
 ### Changed
 - `--dev` installs download chromium, because the suite drives a real browser.
 - The version has one source, `ramp/__init__.py`.
+
+### Fixed
+- `ramp sessions` and `ramp audit` no longer print `RuntimeError: Event loop is closed`
+  after returning: a cancelled MCP connect left its server running.
 
 ## [0.1.0] - 2026-09-06
 

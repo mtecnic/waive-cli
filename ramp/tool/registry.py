@@ -323,7 +323,9 @@ class ToolRegistry:
 
         hooks = context.hooks
         if hooks is not None:
-            outcome = await hooks.run(HookEvent.PRE_TOOL, name, raw_args)
+            outcome = await hooks.run(
+                HookEvent.PRE_TOOL, name, raw_args, session_id=context.session_id
+            )
             if outcome.blocked:
                 await context.permission.note_block(context.session_id, name, outcome.reason)
                 result = ToolResult.error(
@@ -344,7 +346,9 @@ class ToolRegistry:
             result.metadata["permission"] = permission_meta
 
         if hooks is not None and not result.is_error:
-            outcome = await hooks.run(HookEvent.POST_TOOL, name, raw_args, result.content)
+            outcome = await hooks.run(
+                HookEvent.POST_TOOL, name, raw_args, result.content, session_id=context.session_id
+            )
             if outcome.output:
                 result = ToolResult(
                     content=f"{result.content}\n\n{outcome.output}",

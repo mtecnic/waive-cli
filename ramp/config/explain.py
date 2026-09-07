@@ -96,7 +96,12 @@ DESCRIPTIONS: dict[str, str] = {
     "tool.disabled": "Tool names to withhold entirely.",
     "tool.packs": "Toolsets to allow: core, file, shell, memory, mcp, readonly. Empty = all.",
     # hooks
-    "hooks": "Commands run around tool calls. pre_tool can block; post_tool annotates. From a project .ramp.yaml this needs `ramp trust`.",
+    "hooks": (
+        "Commands run on the agent's lifecycle: session_start, user_prompt, pre_tool, "
+        "post_tool, pre_compact, turn_complete, session_end. The event's JSON arrives on "
+        "stdin; exit 2 blocks (a call, a prompt, or stopping); stdout JSON {context} is "
+        "shown to the model. From a project .ramp.yaml this needs `ramp trust`."
+    ),
     # terminal
     "terminal.default_timeout": "Seconds before a shell command is killed.",
     "terminal.max_timeout": "Ceiling the agent may request for one command.",

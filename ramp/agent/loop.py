@@ -69,6 +69,7 @@ from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
 from ramp.session.store import TRIMMED_FLAG, SessionStore
 from ramp.tool.base import ToolContext, ToolResult
+from ramp.tool.hooks import HookEvent, HookOutcome
 from ramp.tool.registry import ToolRegistry
 from ramp.util.log import get_logger
 from ramp.util.secrets import RESULT_RULES, redact
@@ -184,6 +185,8 @@ class AgentLoop:
     active_plan: str | None = field(default=None, init=False, repr=False)
     #: The plans-table row backing `active_plan`, so completion can mark it done.
     active_plan_id: int = field(default=0, init=False, repr=False)
+    #: `session_start` fires on this loop's first turn; the loop is per session.
+    _hooks_started: bool = field(default=False, init=False, repr=False)
     max_parallel_tools: int = 4
     #: Run lengths that earn a reminder, ascending. Escalating rather than a single
     #: number: a model that ignored the short nudge needs the specifics.
@@ -223,11 +226,30 @@ class AgentLoop:
             thresholds=self.doom_thresholds, window=self.doom_window
         )
 
+        hooks = self.tool_context.hooks
+        if hooks is not None:
+            if not self._hooks_started:
+                self._hooks_started = True
+                await self._lifecycle_hook(actor, HookEvent.SESSION_START, session_id)
+            outcome = await self._lifecycle_hook(
+                actor, HookEvent.USER_PROMPT, session_id, prompt=prompt
+            )
+            if outcome is not None and outcome.blocked:
+                # Nothing stored: the turn never started, and the transcript should
+                # not hold a prompt the model never saw.
+                await actor.publish(
+                    ev.TurnComplete(session_id=session_id, text=outcome.reason, iterations=0)
+                )
+                return
+            if outcome is not None and outcome.context:
+                prompt = f"{prompt}\n\n[user_prompt hook context]\n{outcome.context}"
+
         entry_id = await self.store.admit_prompt(session_id, prompt)
         await self.store.add_message(session_id, Message(role=Role.USER, content=prompt))
 
         try:
             complete = await self._run(actor, prompt, stats, doom, cancel)
+            complete = await self._until_hooks_accept(actor, complete, stats, doom, cancel)
         except Cancelled:
             await self.store.complete_entry(entry_id, result="cancelled")
             await actor.publish(ev.TurnCancelled(session_id))
@@ -247,6 +269,59 @@ class AgentLoop:
         # bookkeeping, is done".
         await self.store.complete_entry(entry_id, result="ok")
         await actor.publish(complete)
+
+    async def _lifecycle_hook(
+        self, actor: SessionActor, event: HookEvent, session_id: str, **fields: Any
+    ) -> HookOutcome | None:
+        """Run a non-tool hook, announce it, and hand back what it said."""
+        hooks = self.tool_context.hooks
+        if hooks is None or not hooks.for_event(event, ""):
+            return None
+        outcome = await hooks.run(event, session_id=session_id, **fields)
+        await actor.publish(
+            ev.HookFiredEvent(
+                event=event.value, tool_name="", blocked=outcome.blocked, output=outcome.output
+            )
+        )
+        return outcome
+
+    async def _until_hooks_accept(
+        self,
+        actor: SessionActor,
+        complete: ev.TurnComplete,
+        stats: TurnStats,
+        doom: DoomLoopDetector,
+        cancel: asyncio.Event,
+    ) -> ev.TurnComplete:
+        """A `turn_complete` hook that exits 2 sends the model back with its reason.
+
+        "Do not stop until the tests pass" is the use. The reason becomes a user
+        message in ramp's voice, the loop runs again, and the hook is asked again.
+        Bounded by the iteration limit like every other loop: a turn that hit it is
+        final whatever the hook says, or the hook and the model would trade the same
+        failure forever.
+        """
+        while True:
+            outcome = await self._lifecycle_hook(
+                actor,
+                HookEvent.TURN_COMPLETE,
+                complete.session_id,
+                text=complete.text,
+                iterations=complete.iterations,
+                files_changed=list(complete.files_changed),
+                hit_iteration_limit=complete.hit_iteration_limit,
+            )
+            if outcome is None or not outcome.blocked or complete.hit_iteration_limit:
+                return complete
+            follow_up = f"[turn_complete hook]\n{outcome.reason}"
+            # Announced, or the two attempts' text runs together in the transcript.
+            await actor.publish(
+                ev.StatusEvent(f"{_clock()} · a turn_complete hook sent the model back", "warning")
+            )
+            await self.store.add_message(
+                complete.session_id, Message(role=Role.USER, content=follow_up, synthetic=True)
+            )
+            complete = await self._run(actor, follow_up, stats, doom, cancel)
 
     async def _run(
         self,
@@ -1043,6 +1118,9 @@ class AgentLoop:
         ):
             return False
 
+        await self._lifecycle_hook(
+            actor, HookEvent.PRE_COMPACT, session_id, trigger=str(trigger), used=usage.used
+        )
         # Opened before the work and closed after it, so a crash leaves a row with no
         # finish rather than a completion that never happened.
         run_id = await self.store.begin_compaction(session_id, str(trigger))

@@ -275,10 +275,15 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
     changelog section as notes, a mismatched tag was refused by the guard, and both
     were deleted afterwards. The real `v0.1.0` is the user's call.
 
-**Found on the way (2026-09-07, not yet fixed):** `ramp sessions` and `ramp audit`
-print `RuntimeError: Event loop is closed` from a subprocess transport finaliser after
-they return -- invariant 10 in a short-lived CLI command, where `Runtime.aclose`
-cancels the background MCP connect mid-handshake. Step 10 or a follow-up.
+**Found on the way (2026-09-07; fixed the same day):** `ramp sessions` and `ramp audit`
+printed `RuntimeError: Event loop is closed` from a subprocess transport finaliser after
+they returned. `Runtime.aclose` cancels the background MCP connect, the cancellation
+landed inside the handshake, and `MCPClient.connect` caught `Exception` -- not the
+`CancelledError` -- so the server it had spawned was in no registry and nobody stopped
+it; its transport was finalised after the loop closed. `connect` now disconnects on
+`BaseException` and `connect_all` re-raises the cancellation rather than returning it
+as a value (invariant 13). `tests/test_mcp.py::TestCancelledConnect` fails on the old
+client.
 
 ## Native provider wires (2026-09-07)
 
@@ -374,6 +379,23 @@ this session's explorer reports; each step below names what it was modelled on.
    budget estimates and says so. Proven on the four Bedrock recordings (real frames,
    real CRCs), a corrupted frame, a cut frame, exception frames, and the request
    shape against what Bedrock accepted.
+
+5. **Lifecycle hooks** (`ramp/tool/hooks.py`). The pre/post tool hooks grew into seven
+   events -- `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `pre_compact`,
+   `turn_complete`, `session_end` -- on the contract Claude Code, hermes-agent and pi
+   converged on: the event's JSON on stdin (`RAMP_HOOK_EVENT`/`RAMP_SESSION_ID` in the
+   environment; the `{tool}`/`{path}`/`{args}`/`{result}` substitutions kept), exit 2
+   blocks where a block has a meaning -- a call refused, a prompt not started, a turn
+   not final -- and stdout JSON `{context}` appended to a prompt for the model,
+   `{reason}` for a block. A `turn_complete` hook that exits 2 sends the model back with
+   its reason as a synthetic user message and asks again, which is "do not stop until
+   the tests pass"; the iteration limit bounds it like every other loop, and a turn
+   that hit the limit is final whatever the hook says. `session_start` fires on a
+   loop's first turn, `session_end` from `Runtime.aclose` for every session the
+   process started, each step bounded. Every event publishes `HookFiredEvent`, so a
+   hook rewriting files is visible in the transcript and the JSON stream. Project
+   hooks still need `ramp trust`. `tests/test_lifecycle_hooks.py` drives the real loop
+   with real bash hooks that write what they received.
 
 ## Delegation-first (2026-09-01)
 

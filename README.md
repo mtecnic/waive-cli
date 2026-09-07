@@ -161,6 +161,21 @@ archive:
   detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
 
+Hooks run your own commands on the agent's lifecycle:
+
+```yaml
+hooks:
+  - event: post_tool          # session_start | user_prompt | pre_tool | post_tool |
+    tools: [patch, write_file]  # pre_compact | turn_complete | session_end
+    command: "ruff format {path}"
+  - event: turn_complete      # exit 2 sends the model back with the reason
+    command: "uv run pytest -q || { echo 'tests fail; keep going' >&2; exit 2; }"
+```
+
+The event's JSON arrives on stdin; exit 2 blocks a call, a prompt, or stopping; stdout
+JSON `{"context": ...}` is shown to the model. Hooks from a project's `.ramp.yaml` run
+only after `ramp trust`.
+
 `ramp run --json` writes one JSON object per line to stdout (`session`, `turn_start`,
 `tool_call`, `tool_result`, `text_delta`, `turn_complete`, `summary`, …) and keeps every
 human line on stderr. The closing `summary` names the outcome and its exit code: `ok`
