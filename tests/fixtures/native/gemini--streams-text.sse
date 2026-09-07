@@ -1,0 +1,2 @@
+data: {"candidates": [{"content": {"parts": [{"text": "Hello!"}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 11,"candidatesTokenCount": 2,"totalTokenCount": 29,"promptTokensDetails": [{"modality": "TEXT","tokenCount": 11}],"thoughtsTokenCount": 16},"modelVersion": "gemini-2.5-flash","responseId": "NyTxaczMAZ-b_uMP6u--iQg"}
+

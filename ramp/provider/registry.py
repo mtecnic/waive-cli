@@ -7,7 +7,9 @@ fallback chain behind it.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,9 +67,7 @@ class ProviderRegistry:
         # per profile -- two stores describing one network. Bench figures (prefill
         # speed above all) land only in the scan's store, so `discovery_snapshot`
         # consults it as a fallback when the composition root says where it is.
-        self._scan_cache = (
-            DiscoveryCache(scan_cache_root) if scan_cache_root is not None else None
-        )
+        self._scan_cache = DiscoveryCache(scan_cache_root) if scan_cache_root is not None else None
         # Shared across every chain this registry builds. See FallbackChain.__init__.
         self._health: dict[str, EndpointHealth] = {}
 
@@ -90,9 +90,7 @@ class ProviderRegistry:
         self._endpoints[provider.name] = endpoint
         return endpoint
 
-    async def probe_host(
-        self, host: str, ports: list[int] | None = None
-    ) -> list[DiscoveryResult]:
+    async def probe_host(self, host: str, ports: list[int] | None = None) -> list[DiscoveryResult]:
         """Scan one address for OpenAI-compatible endpoints, without touching config.
 
         For pointing a session at a box that is not configured -- a model someone just
@@ -100,9 +98,7 @@ class ProviderRegistry:
         `ramp scan` uses, narrowed to a single host, so a bare address costs a handful
         of TCP probes and one HTTP request per survivor.
         """
-        report = await self._discovery.scan(
-            hosts=[host], ports=ports, deep=False, bench=False
-        )
+        report = await self._discovery.scan(hosts=[host], ports=ports, deep=False, bench=False)
         return report.healthy
 
     def adopt(self, name: str, url: str) -> Endpoint:
@@ -143,21 +139,32 @@ class ProviderRegistry:
         full probe timeout before the next was tried, which on a machine with a box
         switched off is seconds of nothing.
         """
-        names = list(self._endpoints)
+        names = [n for n, e in self._endpoints.items() if e.wire.name == "openai"]
         results = await self._discovery.discover_many(
             [self._endpoints[name].url for name in names], force=force
         )
+        native = [n for n in self._endpoints if n not in names]
+        for name, result in zip(
+            native,
+            await asyncio.gather(*(self._discover(self._endpoints[n]) for n in native)),
+            strict=True,
+        ):
+            self._discovered[name] = result
         for name, result in zip(names, results, strict=True):
             self._discovered[name] = result
             if result.healthy:
                 log.info(
                     "discovered %s at %s: %d model(s)",
-                    name, self._endpoints[name].url, len(result.models),
+                    name,
+                    self._endpoints[name].url,
+                    len(result.models),
                 )
             else:
                 log.warning(
                     "provider %s at %s is down: %s",
-                    name, self._endpoints[name].url, result.error,
+                    name,
+                    self._endpoints[name].url,
+                    result.error,
                 )
         return dict(self._discovered)
 
@@ -167,9 +174,39 @@ class ProviderRegistry:
             endpoint = self._endpoints.get(name)
             if endpoint is None:
                 return []
-            result = await self._discovery.discover(endpoint.url)
+            result = await self._discover(endpoint)
             self._discovered[name] = result
         return result.models
+
+    async def _discover(self, endpoint: Endpoint) -> DiscoveryResult:
+        """What ``endpoint`` serves.
+
+        The OpenAI wire goes through discovery -- cached on disk, shared with `ramp
+        scan`, and probing `/v1/models` unauthenticated is exactly right for a LAN box.
+        A native wire lists through the endpoint itself: the listing lives at its own
+        path, needs the key, and the shared probe client has neither, so a hosted
+        provider came back "unhealthy, auth required" and every model on it fell to
+        the 8,192-token default window.
+        """
+        if endpoint.wire.name == "openai":
+            return await self._discovery.discover(endpoint.url)
+        try:
+            models = await endpoint.list_models()
+        except LLMError as exc:
+            return DiscoveryResult(
+                address=endpoint.url,
+                healthy=False,
+                discovered_at=time.time(),
+                error=str(exc)[:300],
+                auth_required=exc.kind is LLMErrorKind.AUTH,
+            )
+        return DiscoveryResult(
+            address=endpoint.url,
+            healthy=bool(models),
+            models=models,
+            server=endpoint.wire.name,
+            discovered_at=time.time(),
+        )
 
     def discovery_snapshot(self, provider_name: str) -> DiscoveryResult | None:
         """What is already known about one provider's endpoint. Never probes.
@@ -228,9 +265,7 @@ class ProviderRegistry:
         name, endpoint = next(iter(self._endpoints.items()))
         models = await self.models_for(name)
         if not models:
-            raise LLMError(
-                LLMErrorKind.PROVIDER_ERROR, f"provider {name!r} reported no models"
-            )
+            raise LLMError(LLMErrorKind.PROVIDER_ERROR, f"provider {name!r} reported no models")
         return await self._resolve_on(endpoint, name, models[0].id, role=role)
 
     async def _resolve_on(
@@ -238,7 +273,7 @@ class ProviderRegistry:
     ) -> ResolvedModel:
         result = self._discovered.get(provider_name)
         if result is None:
-            result = await self._discovery.discover(endpoint.url)
+            result = await self._discover(endpoint)
             self._discovered[provider_name] = result
 
         info = result.find_model(model_name) if result.healthy else None

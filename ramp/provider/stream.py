@@ -45,9 +45,16 @@ THINK_CLOSE = "</think>"
 
 @dataclass(slots=True)
 class Usage:
+    #: The whole prompt, cache hits included -- what the window has to hold.
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    #: Of the prompt, what was read from or written to a prompt cache. Only the
+    #: native wires report these; the budget ignores them, the transcript shows them.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    #: Of the completion, what was spent thinking, when the provider says.
+    reasoning_tokens: int = 0
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> Usage:
@@ -93,6 +100,10 @@ class Completion:
     #: echoed; after a failover the two disagree, and a transcript that credits the
     #: requested primary hides which model wrote the reply.
     served_by: str | None = None
+    #: What a wire needs back on the next request to continue this turn -- a signed
+    #: thinking block, a thought signature -- keyed by wire. Stored beside the message
+    #: (`message_provider_state`) and rendered by `Message.to_openai`.
+    provider_state: dict[str, str] = field(default_factory=dict)
 
     @property
     def truncated(self) -> bool:

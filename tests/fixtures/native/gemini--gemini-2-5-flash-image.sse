@@ -1,0 +1,2 @@
+data: {"candidates": [{"content": {"parts": [{"text": "jiggling restroom prison"}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 291,"candidatesTokenCount": 5,"totalTokenCount": 402,"promptTokensDetails": [{"modality": "TEXT","tokenCount": 33},{"modality": "IMAGE","tokenCount": 258}],"thoughtsTokenCount": 106,"serviceTier": "standard"},"modelVersion": "gemini-2.5-flash","responseId": "p9wMarTSBZy3_uMPvM_bGA"}
+

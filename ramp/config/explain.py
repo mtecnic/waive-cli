@@ -47,6 +47,7 @@ DESCRIPTIONS: dict[str, str] = {
         " api_key may be plain text, $ENV:NAME (read from the environment at startup) "
         "or $KEYRING:service/user (needs `pip install ramp[keyring]`); ramp config never "
         "prints a plain key."
+        " api selects the dialect: openai (default; every local server) or anthropic."
     ),
     # discovery
     "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",

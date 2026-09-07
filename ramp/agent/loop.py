@@ -356,6 +356,7 @@ class AgentLoop:
                     for c in completion.tool_calls
                 ],
                 tokens=completion.usage.completion_tokens if completion.usage else None,
+                provider_state=dict(completion.provider_state),
             )
             stored = await self.store.add_message(session_id, assistant)
             # What produced this reply, for the facts the message cannot carry. The tool

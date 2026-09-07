@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from ramp.provider.wire.anthropic import AnthropicWire
 from ramp.provider.wire.base import Auth, Wire
 from ramp.provider.wire.openai import OpenAIWire
 
 #: By the config `api:` value. One stateless instance each.
 WIRES: dict[str, Wire] = {
     "openai": OpenAIWire(),
+    "anthropic": AnthropicWire(),
 }
 
 

@@ -43,9 +43,11 @@ class ChatRequest:
 
     def to_payload(self, *, stream: bool) -> dict[str, Any]:
         """The OpenAI chat-completions body."""
+        from ramp.provider.wire.base import strip_state
+
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": self.messages,
+            "messages": strip_state(self.messages),
             "stream": stream,
         }
         if self.tools:

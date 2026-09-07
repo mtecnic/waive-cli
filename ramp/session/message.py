@@ -92,6 +92,10 @@ class Message:
     # mid-conversation confuses local models, which left a row in every transcript,
     # search index and archive that nobody had said.
     synthetic: bool = False
+    #: What a native wire must replay to continue this turn -- a signed thinking
+    #: block, a thought signature -- keyed by wire (`anthropic.thinking`, ...). Rows in
+    #: `message_provider_state`; only assistant messages that had some carry any.
+    provider_state: dict[str, str] = field(default_factory=dict)
 
     def to_openai(self) -> dict[str, Any]:
         """Render for the chat-completions API.
@@ -112,6 +116,11 @@ class Message:
             # the turn was purely tool calls.
             payload["content"] = self.content or None
             payload["tool_calls"] = [c.to_openai() for c in self.tool_calls]
+            if self.provider_state:
+                # For the native wires, which translate it; the OpenAI wire strips
+                # it before sending (`ChatRequest.to_payload`). Only on a message
+                # with calls: that is the one turn a provider makes replay mandatory.
+                payload["provider_state"] = dict(self.provider_state)
             return payload
 
         payload["content"] = self.content
@@ -150,6 +159,7 @@ class Message:
             {
                 "session_id": self.session_id,
                 "reasoning": self.reasoning,
+                "provider_state": dict(self.provider_state),
                 "tool_calls": [c.to_dict() for c in self.tool_calls],
                 "tool_call_id": self.tool_call_id,
                 "is_error": self.is_error,
@@ -180,6 +190,9 @@ class Message:
             created_at=datetime.fromisoformat(payload["created_at"]),
             hidden=bool(payload.get("hidden", False)),
             synthetic=bool(payload.get("synthetic", False)),
+            provider_state={
+                str(k): str(v) for k, v in (payload.get("provider_state") or {}).items()
+            },
         )
 
     def encode_tool_calls(self) -> str | None:

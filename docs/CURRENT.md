@@ -300,6 +300,34 @@ this session's explorer reports; each step below names what it was modelled on.
    with a dialect that shares nothing with OpenAI. Modelled on opencode's
    `Route`/`Protocol`/`Auth` split in `packages/llm`.
 
+2. **Anthropic** (`ramp/provider/wire/anthropic.py`, `api: anthropic`). The Messages
+   API directly: `system` as a block array, content blocks, `input_schema` tools, SSE
+   with `event:`/`data:` pairs decoded by index. Three prompt-cache breakpoints -- the
+   system block, the last tool, the last block of the newest message -- which is where
+   pi and opencode both put them: the frozen prompt and fixed tool set are the stable
+   prefix, and the newest message caches the conversation so far for the next turn.
+   Tool arguments arrive as JSON fragments and go through the OpenAI wire's finaliser,
+   so invariant 1 holds without a second implementation. Usage counts cache reads and
+   writes as prompt, since the window holds them; `Usage` gained the split for the
+   transcript. Thinking has the two families -- a token budget for older models, and
+   `adaptive` plus an effort level for the 4.6+/5 family -- and is replayed signed:
+   the API requires the last tool-calling turn's thinking blocks back verbatim, so
+   `Completion.provider_state` carries them, a new `message_provider_state` table
+   keeps them (a table, never a column), and `Message.to_openai` hands them to the
+   wire under a key the OpenAI wire strips before sending. Unsigned blocks are dropped
+   from the replay rather than refused by the API. An orphaned tool result -- its call
+   trimmed or compacted away -- is rendered as text, because a `tool_result` without
+   its `tool_use` is a 400. Listing comes from `/v1/models` with windows from
+   `ramp/provider/catalog.py` (the listing carries none); counting from
+   `/v1/messages/count_tokens`. Proven on opencode's recordings of the real API
+   (`tests/fixtures/native/`, MIT, byte-for-byte) through the real transport, plus
+   adversarial streams: fragmented and interleaved calls, a cut-off call, an error
+   event, a drop before `message_stop`. The consumer OAuth flow both references
+   carried -- Claude Code's client id, a mandatory "You are Claude Code" system block,
+   a `claude-cli` user agent -- impersonates another client, and opencode removed it
+   at Anthropic's request; it is not implemented. Keys go in `api_key`, with the
+   `$ENV:`/`$KEYRING:` forms from Tier 1.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

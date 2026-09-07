@@ -1,0 +1,20 @@
+Recorded provider traffic, copied from opencode (MIT, Copyright (c) 2025 opencode),
+packages/llm/test/fixtures/recordings/, recorded 2026-04-28 by that project against the real
+Anthropic, Gemini and Bedrock APIs. Response bodies are byte-for-byte: SSE for Anthropic and
+Gemini, the binary AWS event stream (base64 in the cassette, decoded here) for Bedrock. The
+matching request body sits beside each as *.request.json, as the shape the provider accepted.
+
+anthropic--accepts-malformed-assistant-tool-order-with-default-patch.sse  <- anthropic-messages/accepts-malformed-assistant-tool-order-with-default-patch.json interaction 0 (200, 1339 bytes)
+anthropic--anthropic-opus-4-7-image-tool-result.sse  <- anthropic-messages/anthropic-opus-4-7-image-tool-result.json interaction 0 (200, 1310 bytes)
+anthropic--claude-opus-4-7-drives-a-tool-loop--0.sse  <- anthropic-messages/claude-opus-4-7-drives-a-tool-loop.json interaction 0 (200, 1690 bytes)
+anthropic--claude-opus-4-7-drives-a-tool-loop--1.sse  <- anthropic-messages/claude-opus-4-7-drives-a-tool-loop.json interaction 1 (200, 1292 bytes)
+anthropic--rejects-malformed-assistant-tool-order-without-patch.sse  <- anthropic-messages/rejects-malformed-assistant-tool-order-without-patch.json interaction 0 (400, 296 bytes)
+anthropic--streams-text.sse  <- anthropic-messages/streams-text.json interaction 0 (200, 1165 bytes)
+anthropic--streams-tool-call.sse  <- anthropic-messages/streams-tool-call.json interaction 0 (200, 1569 bytes)
+gemini--gemini-2-5-flash-image.sse  <- gemini/gemini-2-5-flash-image.json interaction 0 (200, 461 bytes)
+gemini--streams-text.sse  <- gemini/streams-text.json interaction 0 (200, 375 bytes)
+gemini--streams-tool-call.sse  <- gemini/streams-tool-call.json interaction 0 (200, 866 bytes)
+bedrock--drives-a-tool-loop--0.bin  <- bedrock-converse/drives-a-tool-loop.json interaction 0 (200, 6779 bytes)
+bedrock--drives-a-tool-loop--1.bin  <- bedrock-converse/drives-a-tool-loop.json interaction 1 (200, 3522 bytes)
+bedrock--streams-a-tool-call.bin  <- bedrock-converse/streams-a-tool-call.json interaction 0 (200, 1214 bytes)
+bedrock--streams-text.bin  <- bedrock-converse/streams-text.json interaction 0 (200, 1076 bytes)

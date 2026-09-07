@@ -13,7 +13,7 @@ import httpx
 
 from ramp.provider.request import ChatRequest, ModelInfo
 from ramp.provider.stream import Completion, CompletionAssembler, StreamEvent, parse_sse
-from ramp.provider.wire.base import Auth
+from ramp.provider.wire.base import Auth, WireBase
 
 # vLLM and llama.cpp both expose these; Ollama exposes only the OpenAI subset.
 TOKENIZE_PATH = "/tokenize"
@@ -22,9 +22,8 @@ OLLAMA_TAGS_PATH = "/api/tags"
 CHAT_PATH = "/v1/chat/completions"
 
 
-class OpenAIWire:
+class OpenAIWire(WireBase):
     name = "openai"
-    counts_tokens = True
 
     def chat_url(self, base: str, model: str, *, stream: bool) -> str:
         return f"{base}{CHAT_PATH}"
@@ -37,11 +36,6 @@ class OpenAIWire:
         if auth.api_key:
             headers["Authorization"] = f"Bearer {auth.api_key}"
         return headers
-
-    def sign(
-        self, method: str, url: str, headers: dict[str, str], body: bytes, auth: Auth
-    ) -> dict[str, str]:
-        return {}
 
     def payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
         return request.to_payload(stream=stream)

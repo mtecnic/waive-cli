@@ -172,6 +172,17 @@ CREATE TABLE IF NOT EXISTS message_flags (
     PRIMARY KEY (message_id, flag)
 );
 
+-- What a native provider wire needs back to continue an assistant turn: Anthropic's
+-- signed thinking blocks, Gemini's thought signatures, Bedrock's reasoning signature.
+-- Opaque to ramp, keyed by wire, replayed by `Message.to_openai`. A table for the
+-- same reason as the flags above.
+CREATE TABLE IF NOT EXISTS message_provider_state (
+    message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    key             TEXT NOT NULL,
+    value           TEXT NOT NULL,
+    PRIMARY KEY (message_id, key)
+);
+
 -- One row per compaction attempt, opened before the work and closed after it.
 --
 -- The order is the point: the row is written first and `finished_at` set last, so a
@@ -549,6 +560,12 @@ class SessionStore:
                 "INSERT OR IGNORE INTO message_flags(message_id, flag) VALUES (?, 'synthetic')",
                 (message.id,),
             )
+        if message.provider_state:
+            await self.db.executemany(
+                "INSERT OR REPLACE INTO message_provider_state(message_id, key, value)"
+                " VALUES (?,?,?)",
+                [(message.id, key, value) for key, value in message.provider_state.items()],
+            )
         await self.db.execute(
             "UPDATE sessions SET updated_at = ? WHERE id = ?",
             (datetime.now(UTC).isoformat(), session_id),
@@ -586,7 +603,27 @@ class SessionStore:
             (session_id, limit, offset),
         ) as cursor:
             rows = await cursor.fetchall()
-        return [_row_to_message(row) for row in rows]
+        return await self._with_state([_row_to_message(row) for row in rows])
+
+    async def _with_state(self, messages: list[Message]) -> list[Message]:
+        """Attach `message_provider_state` rows. One query for the batch: this runs
+        on every iteration's history load."""
+        ids = [m.id for m in messages if m.id is not None]
+        if not ids:
+            return messages
+        marks = ",".join("?" * len(ids))
+        async with self.db.execute(
+            f"SELECT message_id, key, value FROM message_provider_state"
+            f" WHERE message_id IN ({marks})",
+            ids,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        if not rows:
+            return messages
+        by_id = {m.id: m for m in messages}
+        for row in rows:
+            by_id[row["message_id"]].provider_state[row["key"]] = row["value"]
+        return messages
 
     # --- archive bookkeeping ---------------------------------------------------------
 
@@ -634,7 +671,7 @@ class SessionStore:
             (session_id, after_id, limit),
         ) as cursor:
             rows = await cursor.fetchall()
-        return [_row_to_message(row) for row in rows]
+        return await self._with_state([_row_to_message(row) for row in rows])
 
     async def sessions_pending_archive(
         self, profile: str | None = None, limit: int = 500

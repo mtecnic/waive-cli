@@ -1,0 +1,1 @@
+{"contents":[{"role":"user","parts":[{"text":"Reply with exactly: Hello!"}]}],"systemInstruction":{"parts":[{"text":"You are concise."}]},"generationConfig":{"maxOutputTokens":80,"temperature":0}}

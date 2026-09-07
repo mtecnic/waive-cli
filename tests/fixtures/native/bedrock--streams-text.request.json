@@ -1,0 +1,1 @@
+{"modelId":"us.amazon.nova-micro-v1:0","messages":[{"role":"user","content":[{"text":"Say hello."}]}],"system":[{"text":"Reply with the single word 'Hello'."}],"inferenceConfig":{"maxTokens":16,"temperature":0}}
