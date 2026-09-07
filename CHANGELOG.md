@@ -8,6 +8,13 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- Native provider wires: `api: anthropic` (the Messages API, prompt-cache breakpoints,
+  signed thinking replayed), `api: gemini` (thought signatures replayed; Vertex AI through
+  `auth: gcloud`, your own `gcloud auth application-default login` credentials, refreshed
+  for the life of the process) and `api: bedrock` (Converse, SigV4 by hand, the binary
+  event stream decoded with CRCs checked, `AWS_BEARER_TOKEN_BEDROCK` or the credential
+  chain). `Endpoint` is transport only; a `Wire` is dialect. Recorded real traffic under
+  `tests/fixtures/native/` proves each decoder.
 - Shell risk classifier: `terminal` requests carry static findings (`destructive`,
   `publishes`, `fetches_and_executes`, `protected_path`, `env_injection`,
   `opaque_shell`); a finding asks even under a blanket `bash` grant, pinned access to a

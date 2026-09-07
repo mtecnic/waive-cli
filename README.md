@@ -3,8 +3,9 @@
 [![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
 
 **Real Agents Maximizing Productivity** — a local-first agent harness for coding and
-systems work. Everything speaks the OpenAI-compatible API, so a local vLLM box and a
-hosted provider travel the same code path, and adding a provider is a URL.
+systems work. Every local server speaks the OpenAI-compatible API, so adding one is a
+URL; Anthropic, Gemini (and Vertex) and Bedrock are spoken in their own dialects behind
+the same seam.
 
 ```bash
 ./scripts/install.sh                      # builds .venv, puts `ramp` on your PATH
@@ -133,6 +134,22 @@ model:
 providers:
   - name: lan
     url: http://192.0.2.10:8000
+  - name: anthropic          # hosted providers speak their own dialect; `api` selects it
+    url: https://api.anthropic.com
+    api: anthropic
+    api_key: $ENV:ANTHROPIC_API_KEY
+  - name: gemini
+    url: https://generativelanguage.googleapis.com
+    api: gemini
+    api_key: $ENV:GEMINI_API_KEY
+  - name: vertex             # the same wire; your own `gcloud auth application-default login`
+    url: https://us-central1-aiplatform.googleapis.com/v1/projects/PROJECT/locations/us-central1/publishers/google
+    api: gemini
+    auth: gcloud
+  - name: bedrock            # AWS_BEARER_TOKEN_BEDROCK, the key variables, or a profile
+    url: https://bedrock-runtime.us-east-1.amazonaws.com
+    api: bedrock
+    region: us-east-1
 permission:
   mode: dev            # safe = ask before editing | dev = auto-edit, ask before shell | auto = no prompts
   rules:
