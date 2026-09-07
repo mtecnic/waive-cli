@@ -304,6 +304,10 @@ class TerminalConfig(BaseModel):
     max_timeout: int = 600
     max_output_bytes: int = 1024 * 1024
     persist_env: bool = True
+    #: What the agent's shell, MCP servers and hooks may see of ramp's environment
+    #: beyond the base allowlist. Exact names always pass; globs skip secret-shaped
+    #: names; `!NAME` removes a base name; `all` inherits everything, as before 2026-09.
+    env_passthrough: list[str] | Literal["all"] = []
 
 
 class WebConfig(BaseModel):

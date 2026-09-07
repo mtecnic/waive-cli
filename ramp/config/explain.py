@@ -80,6 +80,12 @@ DESCRIPTIONS: dict[str, str] = {
     "terminal.max_timeout": "Ceiling the agent may request for one command.",
     "terminal.max_output_bytes": "Bytes captured from a command before truncation.",
     "terminal.persist_env": "Carry cd and exported variables between commands.",
+    "terminal.env_passthrough": (
+        "Extra environment names or globs the agent's shell, MCP servers and hooks may "
+        "see beyond the base allowlist (PATH, HOME, locale, proxies, toolchain roots). "
+        "Names that look like secrets never pass through a glob; list the exact name to "
+        "allow one. Prefix with ! to remove a base name. `all` passes everything."
+    ),
     "web.enabled": "Allow web_search and web_fetch to reach the network.",
     "web.url": (
         "Base URL of the Sorted search instance. Any Sorted deployment works; for "

@@ -8,16 +8,18 @@ The approach avoids a PTY entirely. Each command is wrapped so that after it fin
 the shell dumps its own environment and cwd to a side file; the next command replays
 that dump before running. Simple, portable, and it survives the subprocess boundary.
 
-Secrets are filtered out of the captured state. Environment often holds API keys, and
-the captured state is surfaced in the transcript and can reach the model's context.
+Secrets are filtered out of the captured state (`ramp.util.env.is_secret`, the same
+test the child-environment allowlist uses). Environment often holds API keys, and the
+captured state is surfaced in the transcript and can reach the model's context.
 """
 
 from __future__ import annotations
 
-import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from ramp.util.env import is_secret
 
 # Variables that are process-specific and must not be replayed into a new shell.
 _NEVER_REPLAY = frozenset(
@@ -28,17 +30,7 @@ _NEVER_REPLAY = frozenset(
     }
 )
 
-# Names whose values look like credentials. Matched case-insensitively.
-_SECRET_PATTERN = re.compile(
-    r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE|SESSION_ID)",
-    re.IGNORECASE,
-)
-
 _DUMP_MARKER = "__RAMP_ENV_DUMP__"
-
-
-def is_secret(name: str) -> bool:
-    return bool(_SECRET_PATTERN.search(name))
 
 
 @dataclass(slots=True)

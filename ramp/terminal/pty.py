@@ -22,6 +22,7 @@ import termios
 from dataclasses import dataclass
 from pathlib import Path
 
+from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -69,7 +70,10 @@ async def run_in_pty(
             "-c",
             command,
             cwd=str(workdir),
-            env={**os.environ, "TERM": "xterm-256color", **(env or {})},
+            env={
+                **(env if env is not None else child_env(extra=TERMINAL_EXTRA)),
+                "TERM": "xterm-256color",
+            },
             stdin=secondary,
             stdout=secondary,
             stderr=secondary,

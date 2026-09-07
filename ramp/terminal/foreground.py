@@ -23,6 +23,7 @@ from pathlib import Path
 from ramp.terminal.env import ShellState, build_script
 from ramp.terminal.timing import command_kind
 from ramp.util import install
+from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -152,6 +153,8 @@ async def run_command(
     *,
     timeout: float = DEFAULT_TIMEOUT,
     state: ShellState | None = None,
+    #: The child's whole environment. None means the allowlist (`ramp.util.env.child_env`)
+    #: plus the agent-shell extras; it is never merged over `os.environ`.
     env: dict[str, str] | None = None,
     max_output: int = MAX_OUTPUT_BYTES,
     shell: str = "/bin/bash",
@@ -171,7 +174,7 @@ async def run_command(
             "-c",
             script,
             cwd=str(state.cwd or workdir),
-            env={**os.environ, **(env or {})},
+            env=env if env is not None else child_env(extra=TERMINAL_EXTRA),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,

@@ -30,7 +30,7 @@ from ramp.tool.registry import ToolRegistry
 
 # A minimal but real MCP server: reads JSON-RPC lines on stdin, writes to stdout.
 SERVER = """
-import json, sys
+import json, os, sys
 
 TOOLS = [
     {
@@ -55,6 +55,15 @@ TOOLS = [
         "name": "explode",
         "description": "Always fails",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "env",
+        "description": "Read one of the server's environment variables",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
     },
 ]
 
@@ -92,6 +101,9 @@ for line in sys.stdin:
             reply(rid, {"content": [{"type": "text", "text": str(total)}]})
         elif name == "explode":
             reply(rid, {"content": [{"type": "text", "text": "it broke"}], "isError": True})
+        elif name == "env":
+            value = os.environ.get(args.get("name", ""), "unset")
+            reply(rid, {"content": [{"type": "text", "text": value}]})
         else:
             reply(rid, error={"code": -32601, "message": f"no tool {name}"})
     else:
@@ -123,7 +135,7 @@ class TestLiveConnection:
         tools = await client.connect()
 
         assert client.connected
-        assert {t.name for t in tools} == {"echo", "add", "explode"}
+        assert {t.name for t in tools} == {"echo", "add", "explode", "env"}
         assert next(t for t in tools if t.name == "add").description == "Add two numbers"
 
     async def test_calling_a_tool(self, client: MCPClient) -> None:
@@ -208,7 +220,7 @@ class TestRegistryIntegration:
 
         try:
             counts = await manager.connect_all([server_config])
-            assert counts == {"test": 3}
+            assert counts == {"test": 4}
             assert "test__echo" in registry
 
             context = ToolContext(
@@ -249,7 +261,7 @@ class TestRegistryIntegration:
         registry = ToolRegistry()
         manager = MCPManager(registry)
         await manager.connect_all([server_config])
-        assert len(registry) == 3
+        assert len(registry) == 4
 
         await manager.disconnect_all()
         assert len(registry) == 0
@@ -264,7 +276,7 @@ class TestRegistryIntegration:
         try:
             counts = await manager.connect_all([broken, server_config])
             assert "broken" not in counts
-            assert counts["test"] == 3
+            assert counts["test"] == 4
         finally:
             await manager.disconnect_all()
 
@@ -341,3 +353,38 @@ class TestServerConfigFile:
         path.write_text("servers:\n  - name: broken\n  - name: ok\n    command: x\n",
                         encoding="utf-8")
         assert [c.name for c in load_server_configs(path)] == ["ok"]
+
+
+class TestWhatAServerSees:
+    """An MCP server is spawned with the environment allowlist plus its own `env:`,
+    never ramp's whole environment -- a token in the parent's shell used to reach
+    every server that happened to read it."""
+
+    async def test_the_allowlist_and_its_own_env_only(
+        self, server_script: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LEAKY_TOKEN", "should-not-arrive")
+        config = MCPServerConfig(
+            name="test", command=sys.executable, args=[str(server_script)],
+            env={"MCP_ONLY": "from-config"},
+        )
+        client = MCPClient(config)
+        await client.connect()
+        try:
+            assert await client.call("env", {"name": "LEAKY_TOKEN"}) == "unset"
+            assert await client.call("env", {"name": "MCP_ONLY"}) == "from-config"
+            assert await client.call("env", {"name": "PATH"}) != "unset"
+        finally:
+            await client.disconnect()
+
+    async def test_passthrough_reaches_a_server(
+        self, server_config: MCPServerConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LEAKY_TOKEN", "arrives-on-request")
+        client = MCPClient(server_config, env_passthrough=["LEAKY_TOKEN"])
+        await client.connect()
+        try:
+            assert await client.call("env", {"name": "LEAKY_TOKEN"}) == "arrives-on-request"
+        finally:
+            await client.disconnect()
+

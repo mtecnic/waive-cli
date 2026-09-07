@@ -28,6 +28,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from ramp.util.env import Passthrough, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -64,9 +65,12 @@ class HookOutcome:
 class HookRunner:
     """Runs hooks around tool execution."""
 
-    def __init__(self, hooks: list[Hook], workdir: Path) -> None:
+    def __init__(
+        self, hooks: list[Hook], workdir: Path, *, env_passthrough: Passthrough = ()
+    ) -> None:
         self.hooks = hooks
         self.workdir = workdir
+        self.env_passthrough = env_passthrough
 
     def for_event(self, event: HookEvent, tool_name: str) -> list[Hook]:
         return [h for h in self.hooks if h.event is event and h.applies_to(tool_name)]
@@ -83,7 +87,9 @@ class HookRunner:
 
         for hook in self.for_event(event, tool_name):
             command = _substitute(hook.command, tool_name, arguments, result_text)
-            ok, output = await _execute(command, self.workdir, hook.timeout)
+            ok, output = await _execute(
+                command, self.workdir, hook.timeout, child_env(self.env_passthrough)
+            )
 
             if output.strip():
                 outputs.append(f"[{hook.event.value} hook] {output.strip()[:500]}")
@@ -126,7 +132,7 @@ def _substitute(
 
 
 async def _execute(
-    command: str, workdir: Path, timeout: float
+    command: str, workdir: Path, timeout: float, env: dict[str, str]
 ) -> tuple[bool, str]:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -134,6 +140,7 @@ async def _execute(
             "-c",
             command,
             cwd=str(workdir),
+            env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             stdin=asyncio.subprocess.DEVNULL,

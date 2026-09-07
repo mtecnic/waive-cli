@@ -165,6 +165,15 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    a literal pre-check so the regexes run only on candidate text. Modelled on
    hermes-agent `agent/redact.py`; a static test forbids provider/MCP log calls that
    name headers or payloads. `tests/test_secrets.py`, `tests/test_log_redaction.py`.
+2. **Child processes get an allowlist, never `os.environ`** (`ramp/util/env.py`).
+   The agent's shell, MCP servers, hooks and cron delivery are spawned with a vetted
+   base (PATH, HOME, locale, TERM, proxies, CA bundles, toolchain roots,
+   `SSH_AUTH_SOCK` by decision) plus `terminal.env_passthrough`; exact names always
+   pass, globs skip secret-shaped names, `!NAME` removes, `all` inherits as before.
+   Measured before: a keyring password and a messaging token reached every command.
+   Harness-owned spawns (git, ripgrep, diagnostics) keep the full environment on
+   purpose. `ramp mcp add --env` is how a server gets a token. Modelled on
+   hermes-agent `tools/env_passthrough.py`. `tests/test_child_env.py`.
 
 ## Delegation-first (2026-09-01)
 

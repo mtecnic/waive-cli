@@ -1876,14 +1876,29 @@ def mcp_add(
     name: Annotated[str, typer.Argument(help="A short name for the server")],
     command: Annotated[str, typer.Argument(help="The executable to run")],
     args: Annotated[list[str] | None, typer.Argument(help="Arguments")] = None,
+    env: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--env", help="KEY=VALUE the server gets; repeatable. Servers see only the "
+            "base environment allowlist plus these, never ramp's whole environment."
+        ),
+    ] = None,
 ) -> None:
     """Register an MCP tool server."""
     from ramp.config.profile import ensure_profile
     from ramp.mcp import MCPServerConfig, load_server_configs, save_server_configs
 
+    server_env: dict[str, str] = {}
+    for entry in env or []:
+        key, sep, value = entry.partition("=")
+        if not sep or not key:
+            raise typer.BadParameter(f"--env expects KEY=VALUE, got {entry!r}")
+        server_env[key] = value
     paths = ensure_profile(load_config().profile)
     configs = [c for c in load_server_configs(paths.mcp_file) if c.name != name]
-    configs.append(MCPServerConfig(name=name, command=command, args=list(args or [])))
+    configs.append(
+        MCPServerConfig(name=name, command=command, args=list(args or []), env=server_env)
+    )
     save_server_configs(paths.mcp_file, configs)
     console.print(f"[green]✓[/] registered {name} — it will load on the next run")
 

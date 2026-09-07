@@ -9,6 +9,7 @@ from ramp.terminal.background import BackgroundProcess, ProcessManager, ProcessS
 from ramp.terminal.env import ShellState, build_script, is_secret
 from ramp.terminal.foreground import CommandResult, run_command
 from ramp.terminal.timing import TimingCache, command_kind, derive_timeout
+from ramp.util.env import TERMINAL_EXTRA, Passthrough, child_env
 
 
 @dataclass(slots=True)
@@ -24,10 +25,23 @@ class TerminalSession:
     #: `terminal.persist_env` was declared in the config schema and read by nothing, so
     #: the answer was always yes.
     persist_env: bool = True
+    #: What the agent's shell may see of ramp's environment beyond the base allowlist
+    #: (`terminal.env_passthrough`). `"all"` is the old inherit-everything behaviour.
+    env_passthrough: Passthrough = ()
 
     @classmethod
-    def create(cls, log_dir: Path, *, persist_env: bool = True) -> TerminalSession:
-        return cls(manager=ProcessManager(log_dir), persist_env=persist_env)
+    def create(
+        cls, log_dir: Path, *, persist_env: bool = True, env_passthrough: Passthrough = ()
+    ) -> TerminalSession:
+        return cls(
+            manager=ProcessManager(log_dir),
+            persist_env=persist_env,
+            env_passthrough=env_passthrough,
+        )
+
+    def child_env(self) -> dict[str, str]:
+        """The environment every command in this session is spawned with."""
+        return child_env(self.env_passthrough, extra=TERMINAL_EXTRA)
 
     def state_for_next_command(self) -> ShellState:
         """The shell state the next command should start from."""

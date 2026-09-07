@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +23,7 @@ from ramp.mcp.protocol import (
     initialize_params,
 )
 from ramp.util import install
+from ramp.util.env import Passthrough, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -52,8 +52,9 @@ class MCPServerConfig:
 class MCPClient:
     """One connection to one MCP server."""
 
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(self, config: MCPServerConfig, *, env_passthrough: Passthrough = ()) -> None:
         self.config = config
+        self._env_passthrough = env_passthrough
         self.tools: list[MCPToolSpec] = []
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task[None] | None = None
@@ -74,7 +75,7 @@ class MCPClient:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, **self.config.env},
+                env=child_env(self._env_passthrough, extra=self.config.env),
                 start_new_session=True,  # never share the agent's process group
                 # asyncio's StreamReader defaults to 64 KiB per line, and one JSON-RPC
                 # response is one line. An MCP tool returning a file or a rendered page
@@ -108,7 +109,13 @@ class MCPClient:
             if isinstance(entry, dict) and (spec := MCPToolSpec.from_payload(entry)) is not None
         ]
         self._connected = True
-        log.info("MCP %s: %d tool(s)", self.config.name, len(self.tools))
+        log.info(
+            "MCP %s: %d tool(s); %d env name(s) from its config, passthrough %s",
+            self.config.name,
+            len(self.tools),
+            len(self.config.env),
+            "all" if self._env_passthrough == "all" else len(self._env_passthrough),
+        )
         return self.tools
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:

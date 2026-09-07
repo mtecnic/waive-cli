@@ -18,6 +18,7 @@ from ramp.mcp.client import MCPClient, MCPServerConfig
 from ramp.mcp.protocol import MCPToolSpec
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import ToolRegistry
+from ramp.util.env import Passthrough
 from ramp.util.fs import atomic_write_bytes
 from ramp.util.log import get_logger
 
@@ -87,9 +88,10 @@ class MCPTool(ToolBase[BaseModel]):
 class MCPManager:
     """Connects to configured servers and registers their tools."""
 
-    def __init__(self, registry: ToolRegistry) -> None:
+    def __init__(self, registry: ToolRegistry, *, env_passthrough: Passthrough = ()) -> None:
         self.registry = registry
         self.clients: dict[str, MCPClient] = {}
+        self.env_passthrough = env_passthrough
 
     async def connect_all(self, configs: list[MCPServerConfig]) -> dict[str, int]:
         """Connect to each enabled server. Returns tool counts by server name.
@@ -107,7 +109,7 @@ class MCPManager:
         async def start(
             config: MCPServerConfig,
         ) -> tuple[MCPServerConfig, Started | BaseException]:
-            client = MCPClient(config)
+            client = MCPClient(config, env_passthrough=self.env_passthrough)
             try:
                 return config, (client, await client.connect())
             except Exception as exc:

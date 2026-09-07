@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from ramp.util.env import child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -85,6 +86,7 @@ async def _run_command(command: str, body: str) -> bool:
             "/bin/bash",
             "-c",
             command,
+            env=child_env(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,

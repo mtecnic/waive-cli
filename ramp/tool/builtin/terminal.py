@@ -120,7 +120,9 @@ class TerminalTool(ToolBase[TerminalInput]):
             )
 
         if args.background:
-            process = await session.manager.spawn(args.command, context.workdir)
+            process = await session.manager.spawn(
+                args.command, context.workdir, env=session.child_env()
+            )
             return ToolResult(
                 content=(
                     f"started background process {process.id} (pid {process.pid}).\n"
@@ -134,6 +136,7 @@ class TerminalTool(ToolBase[TerminalInput]):
                 args.command,
                 context.workdir,
                 timeout=float(args.timeout),
+                env=session.child_env(),
                 max_output=context.max_output_bytes,
             )
             return ToolResult(
@@ -151,6 +154,7 @@ class TerminalTool(ToolBase[TerminalInput]):
             args.command,
             context.workdir,
             timeout=timeout,
+            env=session.child_env(),
             state=session.state_for_next_command(),
             max_output=context.max_output_bytes,
             derived_timeout=timeout > args.timeout,

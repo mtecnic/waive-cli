@@ -257,7 +257,9 @@ class Runtime:
         )
 
         hooks = HookRunner(
-            load_hooks([h.model_dump() for h in config.hooks]), workdir
+            load_hooks([h.model_dump() for h in config.hooks]),
+            workdir,
+            env_passthrough=config.terminal.env_passthrough,
         )
         ignore = ignore_rules.load(workdir)
         output_store = OutputStore(paths.cache_dir / "output")
@@ -267,7 +269,7 @@ class Runtime:
         prune_directory(paths.cache_dir / "screenshots", "*.png")
         prune_scratch(paths.cache_dir / "scratch")
 
-        mcp = MCPManager(registry)
+        mcp = MCPManager(registry, env_passthrough=config.terminal.env_passthrough)
 
         # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
         # optional extension, not a startup dependency", and awaiting it here made it
@@ -524,6 +526,7 @@ class Runtime:
             self._terminals[session_id] = TerminalSession.create(
                 self.paths.root / "processes" / session_id,
                 persist_env=self.config.terminal.persist_env,
+                env_passthrough=self.config.terminal.env_passthrough,
             )
         return self._terminals[session_id]
 
