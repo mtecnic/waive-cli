@@ -480,6 +480,24 @@ so the files were never the gap. What follows closes the harness gaps the list e
    limit live in one place and `skill_write` imports them. `CLAUDE.md` no longer
    claims skills are selected from the first message.
 
+2. **The skill guard** (`ramp/context/skill_guard.py`). A skill body enters the
+   model's context as instruction, and its scripts run with the agent's leave, so a
+   skill fetched from elsewhere is read first: 36 text rules for the ways a hostile
+   file talks to a model (ignore your instructions, hide this from the user, you are
+   now …) or to a shell (curl into sh, the environment to a URL, `authorized_keys`),
+   a structural pass (a symlink out of the tree, a binary, an oversized tree, a
+   mismatched name), the invisible-character set, and `ramp.util.secrets`' own
+   credential rules with visible placeholders excused. Findings are harness-owned
+   static labels with the matched span only -- escaped, redacted, ≤ 48 chars; never
+   the surrounding line, which is the attacker's text in the terminal the user is
+   deciding from (hermes-agent's guard prints it). Severity is a signal for the card,
+   not a verdict. Every rule has a fixture, and the 31 shipped skills are the noise
+   guard: the first pass tripped six rules on legitimate lines (`host` in prose, `cat
+   id_ed25519.pub`, a token sent to the API it belongs to, a mention of an agent's
+   config path, `curl | python -m json.tool`), and each was tuned or demoted rather
+   than tolerated. Modelled on hermes-agent `tools/skills_guard.py`'s pattern
+   families, without its trust tiers, verdicts and scan cache.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;
