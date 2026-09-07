@@ -17,6 +17,7 @@ import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from ramp.util.fs import PathEscapeError, resolve_in_workspace
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
@@ -167,6 +168,63 @@ class GitCheckpointer:
         log.info("restored %d file(s) from checkpoint %s", len(changed), checkpoint.short)
         return changed
 
+    async def changed_between(
+        self, base: Checkpoint, other: Checkpoint
+    ) -> tuple[list[str], list[str]]:
+        """Paths that differ between two checkpoints: (modified or deleted in `other`,
+        added in `other`). Tree to tree, so the user's index state is irrelevant and
+        untracked files are seen -- both trees came from `add -A`."""
+        if not await self.available():
+            return [], []
+        result = await self._git("diff", "--name-status", "--no-renames", base.tree, other.tree)
+        changed: list[str] = []
+        added: list[str] = []
+        for line in (result or "").splitlines():
+            status, _, path = line.partition("\t")
+            if not path:
+                continue
+            (added if status.startswith("A") else changed).append(path)
+        return changed, added
+
+    async def revert_to(
+        self, best: Checkpoint, *, current: Checkpoint
+    ) -> tuple[list[str], list[str]]:
+        """Put the working tree back at `best`, given that it is now at `current`.
+
+        `git restore --source=<tree> --worktree` for what changed -- unlike the
+        `checkout <tree> --` in `restore`, it leaves the user's index alone -- and an
+        unlink for what `current` added, each path resolved inside the workspace
+        first. Files git ignores are in neither tree and are never touched, which is
+        what a loop that runs a build wants.
+        """
+        if not await self.available():
+            raise CheckpointError("not a git repository; nothing to revert")
+        changed, added = await self.changed_between(best, current)
+        if changed:
+            result = await self._git(
+                "restore", f"--source={best.tree}", "--worktree", "--", *changed
+            )
+            if result is None:
+                raise CheckpointError(f"could not revert to checkpoint {best.short}")
+        removed: list[str] = []
+        for path in added:
+            try:
+                target = resolve_in_workspace(path, self.root, allow_outside=False)
+            except PathEscapeError:
+                log.warning("not removing %s: outside the workspace", path)
+                continue
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+                removed.append(path)
+        if changed or removed:
+            log.info(
+                "reverted to checkpoint %s: %d restored, %d removed",
+                best.short,
+                len(changed),
+                len(removed),
+            )
+        return changed, removed
+
     async def _git(self, *args: str, env: dict[str, str] | None = None) -> str | None:
         import os
 
@@ -198,9 +256,7 @@ class GitCheckpointer:
                 return None
 
             if process.returncode != 0:
-                log.debug(
-                    "git %s failed: %s", args[0], stderr.decode("utf-8", "replace")[:200]
-                )
+                log.debug("git %s failed: %s", args[0], stderr.decode("utf-8", "replace")[:200])
                 return None
             return stdout.decode("utf-8", "replace")
         finally:

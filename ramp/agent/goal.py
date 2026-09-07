@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from ramp.agent.metric import MetricHistory, MetricLoop, MetricPoint
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -61,6 +62,7 @@ Continue from where you left off. Do not repeat work that is already done."""
 
 class StopReason(StrEnum):
     GOAL_MET = "goal met"
+    PLATEAU = "plateau"
     BUDGET_EXHAUSTED = "turn budget exhausted"
     NO_PROGRESS = "no progress"
     CANCELLED = "cancelled"
@@ -75,6 +77,8 @@ class GoalTurn:
     verified: bool | None = None
     judgement: str = ""
     hit_limit: bool = False
+    #: The measurement, when the loop has a metric.
+    metric: MetricPoint | None = None
 
     @property
     def made_progress(self) -> bool:
@@ -88,10 +92,18 @@ class GoalOutcome:
     turns: list[GoalTurn] = field(default_factory=list)
     detail: str = ""
     seconds: float = 0.0
+    metric: MetricHistory | None = None
 
     @property
     def succeeded(self) -> bool:
-        return self.reason is StopReason.GOAL_MET
+        if self.reason is StopReason.GOAL_MET:
+            return True
+        # A measured loop that improved and then ran out of ideas or turns did its job.
+        return (
+            self.metric is not None
+            and self.metric.improved
+            and self.reason in (StopReason.PLATEAU, StopReason.BUDGET_EXHAUSTED)
+        )
 
     @property
     def files_changed(self) -> list[str]:
@@ -108,6 +120,8 @@ class GoalOutcome:
         parts = [f"{self.reason.value} after {count} turn{'s' if count != 1 else ''}"]
         if files:
             parts.append(f"changed {len(files)}: {', '.join(files[:6])}")
+        if self.metric is not None:
+            parts.append(self.metric.summary())
         if self.detail:
             parts.append(self.detail)
         return " · ".join(parts)
@@ -142,6 +156,9 @@ class GoalRunner:
     judge: bool = True
     on_turn: Callable[[GoalTurn], None] | None = None
     should_stop: Callable[[], bool] | None = None
+    #: A measured loop: keep a turn only when its number beats the best. Objective,
+    #: so it replaces the judge; `verify` becomes a gate on keeping, not a stop.
+    metric: MetricLoop | None = None
 
     def __post_init__(self) -> None:
         self.max_turns = max(1, min(self.max_turns, HARD_MAX_TURNS))
@@ -157,13 +174,20 @@ class GoalRunner:
                 outcome.reason = StopReason.CANCELLED
                 break
 
-            prompt = goal if number == 1 else CONTINUE_PROMPT.format(goal=goal, status=status)
+            if number == 1:
+                if self.metric is not None and self.metric.history is None:
+                    await self.metric.baseline()
+                prompt = (self.metric.intro() if self.metric else "") + goal
+            else:
+                prompt = CONTINUE_PROMPT.format(goal=goal, status=status)
 
             try:
                 result = await self.runner(prompt)
             except Exception as exc:
                 outcome.reason = StopReason.FAILED
                 outcome.detail = f"{type(exc).__name__}: {exc}"
+                if self.metric is not None:
+                    await self.metric.settle()
                 break
 
             turn = GoalTurn(
@@ -190,17 +214,32 @@ class GoalRunner:
                     if passed
                     else f"The verification command still fails:\n\n{output[-2000:]}"
                 )
+            if self.metric is not None:
+                turn.metric = await self.metric.after_turn(
+                    number, turn.text, verified=turn.verified
+                )
+                status = limit_note + self.metric.status(turn.metric, turn.text)
             outcome.turns.append(turn)
 
             if self.on_turn is not None:
                 self.on_turn(turn)
 
-            if turn.verified:
+            if self.metric is not None:
+                why = self.metric.stop()
+                if why == "target":
+                    outcome.reason = StopReason.GOAL_MET
+                    outcome.detail = "target reached"
+                    break
+                if why == "plateau":
+                    outcome.reason = StopReason.PLATEAU
+                    outcome.detail = f"no improvement for {self.metric.plateau} turns"
+                    break
+            elif turn.verified:
                 outcome.reason = StopReason.GOAL_MET
                 break
 
             # Only consult the model when there is no objective check to consult.
-            if self.verify is None and self.judge:
+            if self.verify is None and self.metric is None and self.judge:
                 done, why = await self._judge(goal)
                 turn.judgement = why
                 if done:
@@ -215,6 +254,8 @@ class GoalRunner:
                 outcome.detail = f"nothing changed for {idle} turns"
                 break
 
+        if self.metric is not None:
+            outcome.metric = self.metric.history
         outcome.seconds = time.monotonic() - started
         log.info("goal loop finished: %s", outcome.summary())
         return outcome

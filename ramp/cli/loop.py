@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ramp.file.ignore import IgnoreRules
+from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -34,14 +35,36 @@ COMMAND_TIMEOUT = 300.0
 
 
 @dataclass(slots=True)
+class CommandOutput:
+    """What a check or metric command produced."""
+
+    returncode: int | None
+    stdout: str = ""
+    stderr: str = ""
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0 and not self.error
+
+    @property
+    def combined(self) -> str:
+        return (self.error or (self.stdout + self.stderr)).strip()
+
+
+@dataclass(slots=True)
 class CommandCheck:
-    """The success condition for ``--until``."""
+    """The success condition for ``--until``, and the spawn a metric shares."""
 
     command: str
     workdir: Path
     timeout: float = COMMAND_TIMEOUT
 
-    def run(self) -> tuple[bool, str]:
+    def capture(self) -> CommandOutput:
+        """Run the command once. It gets the full environment on purpose: the argv is
+        the user's, typed at their own shell, and a benchmark or coverage script
+        routinely needs exactly the variables the allowlist strips. The allowlist
+        exists for argv the *model* chose (invariant 19), which this is not."""
         try:
             proc = subprocess.run(
                 self.command,
@@ -50,14 +73,19 @@ class CommandCheck:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
+                env=child_env("all", extra=TERMINAL_EXTRA),
             )
         except subprocess.TimeoutExpired:
-            return False, f"`{self.command}` timed out after {self.timeout:.0f}s"
+            return CommandOutput(
+                None, error=f"`{self.command}` timed out after {self.timeout:.0f}s"
+            )
         except OSError as exc:
-            return False, f"could not run `{self.command}`: {exc}"
+            return CommandOutput(None, error=f"could not run `{self.command}`: {exc}")
+        return CommandOutput(proc.returncode, proc.stdout, proc.stderr)
 
-        output = (proc.stdout + proc.stderr).strip()
-        return proc.returncode == 0, output
+    def run(self) -> tuple[bool, str]:
+        out = self.capture()
+        return out.ok, out.combined
 
 
 @dataclass(slots=True)
@@ -223,9 +251,7 @@ async def watch(
                 changed = sorted(set(changed) | set(more))
                 deadline = time.monotonic() + settle_seconds
 
-        prompt = (prompt_template or _default_watch_prompt()).replace(
-            "{files}", ", ".join(changed)
-        )
+        prompt = (prompt_template or _default_watch_prompt()).replace("{files}", ", ".join(changed))
         await runner(prompt, changed)
         reactions += 1
 

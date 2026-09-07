@@ -879,6 +879,12 @@ async def _goal(app: RampApp, rest: str) -> None:
         await app.write("[$ramp-warning]a goal loop is already running — ctrl+c to stop it[/]")
         return
 
+    if "--metric" in rest.split():
+        await app.write(
+            "[$ramp-warning]--metric is available from `ramp goal` in the shell; "
+            "the TUI loop supports --turns and --until[/]"
+        )
+        return
     goal, turns, until = _parse_goal_args(rest)
     if not goal:
         await app.write("[$ramp-warning]give the goal some text[/]")

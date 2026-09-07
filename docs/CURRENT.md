@@ -573,6 +573,41 @@ so the files were never the gap. What follows closes the harness gaps the list e
    elision can drop a mid-session correction; provenance costs ~35 chars a line in
    the prompt, with a `render()` strip held in reserve.
 
+7. **Goal loops that measure** (`ramp/agent/metric.py`; `ramp goal "..." --metric CMD
+   --minimize|--maximize [--target N] [--plateau K] [--until CHECK]`). `--until` and
+   the goal runner know done and not-done; a tuning job has a number, and the first
+   attempt is rarely the best. A baseline is snapshotted and measured, every turn is
+   measured after it, a turn that made the number *strictly* better becomes the new
+   best, and any other turn -- equal, worse, unmeasurable -- is reverted to the best
+   tree before the model hears the verdict, the number, the best so far and what it
+   tried. Stop on the target, after `--plateau` turns without improvement (default
+   3), on the turn budget, or on ctrl-c, which settles the tree at the best state
+   after the actor has stopped. The Loopy pain, inside `GoalRunner` rather than a
+   runner of its own, so budget, cancel and the no-progress guard compose; the
+   judge is skipped, since the number is the judge. Decisions: exactly one
+   direction flag, because a default reverts every good turn without a word; a
+   failed measurement is never zero; a failed *baseline* is fatal ("make it run
+   first, with `ramp run --until`"); the files the metric command names are
+   guarded, and a turn that edits them is rejected unmeasured -- the cheapest way
+   to improve a number is to change how it is computed; `--until` with `--metric`
+   gates what may be kept rather than stopping the loop, which is the recommended
+   pairing (a suite that must still pass, a number that must fall). The metric
+   command runs with the full environment, spelled out at the spawn: its argv is
+   the user's, and the allowlist exists for argv the model chose. Reverting is
+   `GitCheckpointer.revert_to`: tree-to-tree `diff --name-status`, `git restore
+   --source=<tree> --worktree` for what changed and an unlink for what the turn
+   added, each path resolved inside the workspace; the user's index and git-ignored
+   files are never touched. Only the baseline becomes a checkpoint row, so `ramp
+   undo` keeps meaning "the last turn" and the summary prints `ramp undo <id>` as
+   the way back to where the loop started. `ramp run --until` stays as it is: a
+   boolean has no "worse", and reverting throws away the partial progress its retry
+   prompt is built on. The TUI's `/goal` says `--metric` is a shell-side option
+   rather than swallowing the flag into the goal text. Risks on the books: Goodhart
+   through a module the guard cannot see (`--metric-guard PATH` is the extension);
+   a noisy timing metric kept as an improvement (`--min-delta` is the follow-up); a
+   second ctrl-c skips the settle, and the baseline row is the recovery; `git
+   restore --source` needs git 2.23.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

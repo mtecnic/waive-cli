@@ -103,6 +103,7 @@ to guess.
 ramp run "..."          # headless, one task
 ramp tui                # interactive
 ramp goal "..."         # keep going until a condition holds
+ramp goal "..." --metric CMD --minimize   # keep only the turns that improve the number
 ramp continue           # resume the last session
 
 ramp scan [--deep] [--auto]  # find servers, rank them, assign roles

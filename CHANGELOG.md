@@ -8,6 +8,11 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp goal --metric CMD --minimize|--maximize [--target N] [--plateau K]`: a goal
+  with a number. Each turn is measured and kept only when it beats the best so far;
+  otherwise the tree is reverted to the best state and the model is told. `--until`
+  then gates what may be kept. Stops on the target, a plateau, the budget or ctrl-c;
+  the baseline is a checkpoint row for `ramp undo`.
 - `ramp memory distill` and `memory.distill_on_end`: the mechanical model extracts durable
   facts (into memory, with provenance) and skill proposals (staged under `.proposals/`,
   reviewed with `ramp skills proposals|review|discard`; `skills.auto_apply_proposals`)

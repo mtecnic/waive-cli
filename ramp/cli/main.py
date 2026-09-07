@@ -8,6 +8,7 @@ import re
 import signal
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -136,8 +137,12 @@ def run(
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     profile: Annotated[str | None, typer.Option("--profile", "-p")] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Auto-approve every action")] = False,
-    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the final answer")] = False,
-    reasoning: Annotated[bool, typer.Option("--reasoning", help="Show the model's thinking")] = False,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Only print the final answer")
+    ] = False,
+    reasoning: Annotated[
+        bool, typer.Option("--reasoning", help="Show the model's thinking")
+    ] = False,
     plan: Annotated[bool, typer.Option("--plan", help="Investigate only; change nothing")] = False,
     auto: Annotated[bool, typer.Option("--auto", help="Shorthand for --mode auto")] = False,
     safe: Annotated[bool, typer.Option("--safe", help="Shorthand for --mode manual")] = False,
@@ -163,7 +168,8 @@ def run(
     extend: Annotated[
         bool,
         typer.Option(
-            "--extend", "-e",
+            "--extend",
+            "-e",
             help="Let the run earn extra iteration blocks past the per-turn ceiling",
         ),
     ] = False,
@@ -179,7 +185,9 @@ def run(
 
     With no prompt, reads one from stdin -- so `echo 'fix the tests' | ramp run` works.
     """
-    text = " ".join(prompt) if prompt else (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
+    text = (
+        " ".join(prompt) if prompt else (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
+    )
     if not text:
         console.print("[red]no prompt given[/]")
         raise typer.Exit(2)
@@ -197,7 +205,15 @@ def run(
 
     _run(
         _run_agent(
-            text, model, session, workdir, profile, yes, quiet, reasoning, plan,
+            text,
+            model,
+            session,
+            workdir,
+            profile,
+            yes,
+            quiet,
+            reasoning,
+            plan,
             mode=resolved_mode,
             packs=[p.strip() for p in tools.split(",")] if tools else None,
             until=until,
@@ -310,8 +326,14 @@ async def _run_agent(
 
         if plan_mode:
             await _run_plan_phase(
-                runtime, actor, agent_loop, renderer, expansion.prompt,
-                execute=execute, quiet=quiet, out=human,
+                runtime,
+                actor,
+                agent_loop,
+                renderer,
+                expansion.prompt,
+                execute=execute,
+                quiet=quiet,
+                out=human,
             )
             await actor.stop()
             _finish_json(renderer, turns=1)
@@ -336,14 +358,19 @@ async def _run_agent(
             number = attempt.number  # type: ignore[attr-defined]
             passed = attempt.passed  # type: ignore[attr-defined]
             if isinstance(renderer, JsonRenderer):
-                renderer.emit({"type": "attempt", "number": number, "passed": passed, "command": until})
+                renderer.emit(
+                    {"type": "attempt", "number": number, "passed": passed, "command": until}
+                )
                 return
             mark = "[green]✓[/]" if passed else "[yellow]✗[/]"
             human.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
 
         outcome = await run_until(
-            expansion.prompt, check, one_attempt,
-            max_attempts=attempts, on_attempt=report,
+            expansion.prompt,
+            check,
+            one_attempt,
+            max_attempts=attempts,
+            on_attempt=report,
         )
         await actor.stop()
 
@@ -381,9 +408,7 @@ async def _run_plan_phase(
     from ramp.agent import plan as plan_module
     from ramp.cli.headless import make_plan_handler
 
-    handler = make_plan_handler(
-        out, approve=execute, preset=runtime.resume_preset(), quiet=quiet
-    )
+    handler = make_plan_handler(out, approve=execute, preset=runtime.resume_preset(), quiet=quiet)
     runtime.set_plan_handler(handler)
     # The handler is wired after the loop was built, and contexts snapshot it.
     agent_loop.tool_context.plan_handler = handler  # type: ignore[attr-defined]
@@ -399,8 +424,13 @@ async def _run_plan_phase(
         # read_only was still on and the plan was never seeded.
         request = handler.last_request
         await plan_module.land(
-            runtime, agent_loop, runtime.store, actor.session_id,
-            title=request.title, body=request.body, preset=handler.preset,
+            runtime,
+            agent_loop,
+            runtime.store,
+            actor.session_id,
+            title=request.title,
+            body=request.body,
+            preset=handler.preset,
         )
 
     if not execute:
@@ -422,9 +452,13 @@ async def _run_plan_phase(
         title = first[:80] if first else "Plan"
         preset = runtime.resume_preset()
         await plan_module.land(
-            runtime, agent_loop, runtime.store,
+            runtime,
+            agent_loop,
+            runtime.store,
             actor.session_id,
-            title=title, body=text, preset=preset,
+            title=title,
+            body=text,
+            preset=preset,
         )
         out.print(f"[dim]plan approved ({preset}) · executing[/]")
 
@@ -451,9 +485,7 @@ def _resolve_mode(
     if name:
         resolved = modes.resolve(name)
         if resolved is None:
-            console.print(
-                f"[red]unknown mode {name!r}[/] — expected plan, manual, normal or auto"
-            )
+            console.print(f"[red]unknown mode {name!r}[/] — expected plan, manual, normal or auto")
             raise typer.Exit(2)
         spec = modes.spec_for(resolved)
         if plan and not spec.plan:
@@ -490,7 +522,10 @@ def tui(
         raise typer.Exit(2)
     _run(
         _tui(
-            model, workdir, profile, plan,
+            model,
+            workdir,
+            profile,
+            plan,
             "auto" if auto else "safe" if safe else None,
             [p.strip() for p in tools.split(",")] if tools else None,
         )
@@ -552,24 +587,32 @@ async def _discover(address: str, refresh: bool) -> None:
     table.add_column("model")
     table.add_column("context", justify="right")
     for info in result.models:
-        table.add_row(
-            info.id, f"{info.context_window:,}" if info.context_window else "[dim]?[/]"
-        )
+        table.add_row(info.id, f"{info.context_window:,}" if info.context_window else "[dim]?[/]")
     console.print(table)
-    console.print(
-        f"\n[dim]add to config:  providers: [{{name: local, url: {result.address}}}][/]"
-    )
+    console.print(f"\n[dim]add to config:  providers: [{{name: local, url: {result.address}}}][/]")
 
 
 @app.command()
 def scan(
-    hosts: Annotated[list[str] | None, typer.Option("--host", help="Probe these hosts only")] = None,
-    ports: Annotated[list[int] | None, typer.Option("--port", help="Probe these ports only")] = None,
-    deep: Annotated[bool, typer.Option("--deep", help="Sweep the whole subnet, not just known hosts")] = False,
+    hosts: Annotated[
+        list[str] | None, typer.Option("--host", help="Probe these hosts only")
+    ] = None,
+    ports: Annotated[
+        list[int] | None, typer.Option("--port", help="Probe these ports only")
+    ] = None,
+    deep: Annotated[
+        bool, typer.Option("--deep", help="Sweep the whole subnet, not just known hosts")
+    ] = False,
     force: Annotated[bool, typer.Option("--force", help="Allow a sweep wider than a /22")] = False,
-    bench: Annotated[bool, typer.Option("--bench/--no-bench", help="Time a short completion per model")] = True,
-    auto: Annotated[bool, typer.Option("--auto", help="Propose and save a role assignment")] = False,
-    save: Annotated[bool, typer.Option("--save", help="Add discovered endpoints to config")] = False,
+    bench: Annotated[
+        bool, typer.Option("--bench/--no-bench", help="Time a short completion per model")
+    ] = True,
+    auto: Annotated[
+        bool, typer.Option("--auto", help="Propose and save a role assignment")
+    ] = False,
+    save: Annotated[
+        bool, typer.Option("--save", help="Add discovered endpoints to config")
+    ] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
 ) -> None:
     """Find OpenAI-compatible servers on this network.
@@ -666,8 +709,10 @@ async def _scan(
         if wizard is None:
             console.print("[yellow]nothing usable to assign[/]")
             raise typer.Exit(1)
-        console.print("\n[bold]choose what runs each role[/] [dim]— enter takes the "
-                      "suggestion, d ends a chain[/]")
+        console.print(
+            "\n[bold]choose what runs each role[/] [dim]— enter takes the "
+            "suggestion, d ends a chain[/]"
+        )
         chosen = wizard.run()
 
     tree = suggest(live, configured) if auto and not interactive else {}
@@ -786,12 +831,16 @@ def _reasoning_reminder(config: Config, path: Path) -> None:
         return
 
     frequency = Prompt.ask(
-        "  frequency", choices=["off", "low", "hybrid", "high"],
-        default=model.reasoning, console=console,
+        "  frequency",
+        choices=["off", "low", "hybrid", "high"],
+        default=model.reasoning,
+        console=console,
     )
     effort = Prompt.ask(
-        "  effort", choices=["default", "low", "medium", "high"],
-        default=model.reasoning_effort, console=console,
+        "  effort",
+        choices=["default", "low", "medium", "high"],
+        default=model.reasoning_effort,
+        console=console,
     )
     try:
         set_scalar(path, "model", "reasoning", frequency)
@@ -878,11 +927,7 @@ async def _models(show_roles: bool) -> None:
             raise typer.Exit(1)
 
         config = runtime.config
-        assigned = {
-            ref: role
-            for role in ROLES
-            for ref in config.model.role_chain(role)[:1]
-        }
+        assigned = {ref: role for role in ROLES for ref in config.model.role_chain(role)[:1]}
 
         for name, result in results.items():
             if not result.healthy:
@@ -1001,9 +1046,15 @@ def _print_untrusted(runtime: Runtime, out: Console = console) -> None:
 
 @app.command(name="trust")
 def trust_command(
-    directory: Annotated[Path | None, typer.Argument(help="Project directory; the current one when omitted")] = None,
-    revoke: Annotated[bool, typer.Option("--revoke", help="Forget the grant for this directory")] = False,
-    show: Annotated[bool, typer.Option("--show", help="List what the project wants to run, and stop")] = False,
+    directory: Annotated[
+        Path | None, typer.Argument(help="Project directory; the current one when omitted")
+    ] = None,
+    revoke: Annotated[
+        bool, typer.Option("--revoke", help="Forget the grant for this directory")
+    ] = False,
+    show: Annotated[
+        bool, typer.Option("--show", help="List what the project wants to run, and stop")
+    ] = False,
     list_all: Annotated[bool, typer.Option("--list", help="Every trusted directory")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Grant without asking")] = False,
 ) -> None:
@@ -1055,9 +1106,7 @@ def trust_command(
 
 @app.command("usage")
 def usage_command(
-    since: Annotated[
-        str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")
-    ] = "7d",
+    since: Annotated[str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")] = "7d",
     by: Annotated[str, typer.Option("--by", help="model | day | session")] = "model",
     as_json: Annotated[bool, typer.Option("--json", help="One JSON object per line")] = False,
 ) -> None:
@@ -1094,14 +1143,30 @@ async def _usage(since: str, by: str, as_json: bool) -> None:
         console.print(f"[dim]no completions recorded in the last {since}[/]")
         return
     table = Table(show_header=True, header_style="bold", box=None)
-    columns = (by, "requests", "failed", "prompt", "completion", "cache read", "cache write", "reasoning", "time")
+    columns = (
+        by,
+        "requests",
+        "failed",
+        "prompt",
+        "completion",
+        "cache read",
+        "cache write",
+        "reasoning",
+        "time",
+    )
     for column in columns:
         table.add_column(column, justify="left" if column == by else "right")
     totals = [0, 0, 0, 0, 0, 0, 0, 0.0]
     for row in rows:
         values = (
-            row.requests, row.failures, row.prompt_tokens, row.completion_tokens,
-            row.cache_read_tokens, row.cache_write_tokens, row.reasoning_tokens, row.duration_ms,
+            row.requests,
+            row.failures,
+            row.prompt_tokens,
+            row.completion_tokens,
+            row.cache_read_tokens,
+            row.cache_write_tokens,
+            row.reasoning_tokens,
+            row.duration_ms,
         )
         table.add_row(row.key if by != "session" else row.key[:8], *_usage_cells(values))
         for k, value in enumerate(values):
@@ -1150,7 +1215,10 @@ async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
             target = newest[0].id
         elif len(target) < 16:
             candidates = [
-                s for s in await runtime.store.list_sessions(limit=500, profile=runtime.config.profile)
+                s
+                for s in await runtime.store.list_sessions(
+                    limit=500, profile=runtime.config.profile
+                )
                 if s.id.startswith(target)
             ]
             if len(candidates) != 1:
@@ -1161,10 +1229,16 @@ async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
         if as_json:
             for row in rows:
                 record = {
-                    "ts": row.ts.isoformat(), "tool": row.tool, "action": row.action,
-                    "resource": row.resource, "mode": row.mode, "allowed": row.allowed,
-                    "reason": row.reason, "prompted": row.prompted,
-                    "findings": list(row.findings), "via": row.subagent_session_id,
+                    "ts": row.ts.isoformat(),
+                    "tool": row.tool,
+                    "action": row.action,
+                    "resource": row.resource,
+                    "mode": row.mode,
+                    "allowed": row.allowed,
+                    "reason": row.reason,
+                    "prompted": row.prompted,
+                    "findings": list(row.findings),
+                    "via": row.subagent_session_id,
                 }
                 console.print(_json.dumps(record), markup=False, highlight=False)
             return
@@ -1222,9 +1296,7 @@ def config_command(
                 setting.description,
             )
         console.print(table)
-        console.print(
-            f"\n[dim]green = changed from the default · file: {global_config_path()}[/]"
-        )
+        console.print(f"\n[dim]green = changed from the default · file: {global_config_path()}[/]")
         return
 
     console.print(f"[dim]profile: {config.profile}[/]")
@@ -1292,18 +1364,67 @@ def goal(
     model: Annotated[str | None, typer.Option("--model", "-m")] = None,
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    metric: Annotated[
+        str | None,
+        typer.Option("--metric", help="A command whose stdout is the number to improve"),
+    ] = None,
+    minimize: Annotated[bool, typer.Option("--minimize", help="Lower is better")] = False,
+    maximize: Annotated[bool, typer.Option("--maximize", help="Higher is better")] = False,
+    target: Annotated[
+        float | None, typer.Option("--target", help="Stop once the metric reaches this")
+    ] = None,
+    plateau: Annotated[
+        int, typer.Option("--plateau", help="Stop after this many turns without improvement")
+    ] = 3,
 ) -> None:
     """Work toward a goal across many turns until it is done or the budget runs out.
 
     With --until the stopping condition is objective. Without it, ramp asks the model
     to judge -- in a turn of its own, because a model asked to declare itself finished
     mid-answer says "done" about unfinished work.
+
+    With --metric the goal is a number: each turn is measured and kept only when it
+    beats the best so far; otherwise the tree is reverted. --until then gates what may
+    be kept rather than stopping the loop.
     """
     goal_text = " ".join(text) if text else ""
     if not goal_text:
         console.print("[red]give it a goal[/]")
         raise typer.Exit(2)
-    _run(_goal(goal_text, turns, until, model, workdir, yes))
+    options = _metric_options(metric, minimize, maximize, target, plateau)
+    _run(_goal(goal_text, turns, until, model, workdir, yes, options))
+
+
+@dataclass(slots=True)
+class MetricOptions:
+    command: str
+    direction: str
+    target: float | None
+    plateau: int
+
+
+def _metric_options(
+    metric: str | None, minimize: bool, maximize: bool, target: float | None, plateau: int
+) -> MetricOptions | None:
+    """Exit 2 on every combination that would run and do the wrong thing: a direction
+    is required because a default reverts every good turn without a word."""
+    if metric is None:
+        if minimize or maximize or target is not None:
+            console.print("[red]--minimize, --maximize and --target need --metric[/]")
+            raise typer.Exit(2)
+        return None
+    if minimize == maximize:
+        console.print("[red]--metric needs exactly one of --minimize or --maximize[/]")
+        raise typer.Exit(2)
+    if plateau < 1:
+        console.print("[red]--plateau must be at least 1[/]")
+        raise typer.Exit(2)
+    return MetricOptions(
+        command=metric,
+        direction="minimize" if minimize else "maximize",
+        target=target,
+        plateau=plateau,
+    )
 
 
 async def _goal(
@@ -1313,8 +1434,18 @@ async def _goal(
     model: str | None,
     workdir: Path | None,
     assume_yes: bool,
+    metric: MetricOptions | None = None,
 ) -> None:
+    from ramp.agent.checkpoint import GitCheckpointer
     from ramp.agent.goal import GoalRunner, GoalTurn, TurnResult
+    from ramp.agent.metric import (
+        CheckpointKeeper,
+        Direction,
+        MetricCommand,
+        MetricError,
+        MetricLoop,
+        guarded_paths,
+    )
     from ramp.cli.loop import CommandCheck
 
     runtime = await Runtime.create(workdir=workdir)
@@ -1323,16 +1454,57 @@ async def _goal(
         runtime.set_ask_handler(make_ask_handler(console))
 
     try:
-        _, actor, _ = await runtime.start_session(model_ref=model)
+        session, actor, _ = await runtime.start_session(model_ref=model)
         renderer = HeadlessRenderer(console=console)
         check = CommandCheck(command=until, workdir=runtime.workdir) if until else None
 
+        loop: MetricLoop | None = None
+        keeper: CheckpointKeeper | None = None
+        if metric is not None:
+            keeper = CheckpointKeeper(
+                GitCheckpointer(runtime.workdir), store=runtime.store, session_id=session.id
+            )
+            if not await keeper.available():
+                console.print(
+                    "[red]--metric needs a git repository: it reverts turns that made the number worse[/]"
+                )
+                raise typer.Exit(2)
+            loop = MetricLoop(
+                measure=MetricCommand(
+                    CommandCheck(command=metric.command, workdir=runtime.workdir)
+                ).measure,
+                keeper=keeper,
+                direction=Direction(metric.direction),
+                command=metric.command,
+                target=metric.target,
+                plateau=metric.plateau,
+                session=session.id,
+                guarded_files=guarded_paths(metric.command, runtime.workdir),
+            )
+            try:
+                baseline = await loop.baseline()
+            except MetricError as exc:
+                console.print(f"[red]{exc}[/]")
+                raise typer.Exit(2) from None
+
         console.print(f"[bold]goal:[/] {goal_text}")
-        console.print(
-            f"[dim]up to {turns} turns · "
-            + (f"until `{until}` passes" if until else "judged each turn")
-            + "[/]\n"
-        )
+        if metric is not None:
+            assert loop is not None
+            sign = "≤" if metric.direction == "minimize" else "≥"
+            console.print(
+                f"[dim]up to {turns} turns · {metric.direction} `{metric.command}` · "
+                f"baseline {baseline:g}"
+                + (f" · target {sign} {metric.target:g}" if metric.target is not None else "")
+                + f" · stop after {metric.plateau} turns without improvement"
+                + (f" · kept only when `{until}` passes" if until else "")
+                + "[/]\n"
+            )
+        else:
+            console.print(
+                f"[dim]up to {turns} turns · "
+                + (f"until `{until}` passes" if until else "judged each turn")
+                + "[/]\n"
+            )
 
         async def one_turn(prompt: str) -> TurnResult:
             text = await renderer.run(actor, prompt)
@@ -1343,6 +1515,14 @@ async def _goal(
             )
 
         def report(turn: GoalTurn) -> None:
+            if turn.metric is not None and loop is not None and loop.history is not None:
+                colour = "green" if turn.metric.kept else "yellow"
+                best = loop.history
+                console.print(
+                    f"[dim]— turn {turn.number} · [{colour}]{turn.metric.describe()}[/{colour}]"
+                    f" (best {best.best:g} at turn {best.best_turn}) —[/]"
+                )
+                return
             mark = (
                 ""
                 if turn.verified is None
@@ -1350,18 +1530,32 @@ async def _goal(
             )
             console.print(f"[dim]— turn {turn.number}{mark} —[/]")
 
-        outcome = await GoalRunner(
-            runner=one_turn,
-            verify=(check.run if check else None),
-            max_turns=turns,
-            on_turn=report,
-        ).run(goal_text)
+        try:
+            outcome = await GoalRunner(
+                runner=one_turn,
+                verify=(check.run if check else None),
+                max_turns=turns,
+                on_turn=report,
+                metric=loop,
+            ).run(goal_text)
+        except asyncio.CancelledError:
+            if loop is not None:
+                # Stop the actor first: reverting under a running tool would race it.
+                await actor.request_cancel()
+                await actor.stop()
+                await loop.settle()
+                console.print("[yellow]cancelled; the tree is at the best state measured[/]")
+            raise
 
         await actor.stop()
 
         colour = "green" if outcome.succeeded else "yellow"
         console.print(f"\n[{colour}]{outcome.summary()}[/]")
         console.print(f"[dim]{outcome.seconds:.0f}s[/]")
+        if keeper is not None and keeper.baseline_row_id is not None:
+            console.print(
+                f"[dim]back to where the loop started: ramp undo {keeper.baseline_row_id}[/]"
+            )
         if not outcome.succeeded:
             raise typer.Exit(1)
     finally:
@@ -1387,14 +1581,13 @@ async def _continue(prompt: str, assume_yes: bool) -> None:
         latest = sessions[0]
         count = await runtime.store.count_messages(latest.id)
         console.print(
-            f"[dim]resuming {latest.id[:8]} ({count} messages, "
-            f"{latest.updated_at:%m-%d %H:%M})[/]"
+            f"[dim]resuming {latest.id[:8]} ({count} messages, {latest.updated_at:%m-%d %H:%M})[/]"
         )
     finally:
         await runtime.aclose()
 
     if not prompt:
-        console.print("[dim]give it something to do, e.g. `ramp continue \"now add tests\"`[/]")
+        console.print('[dim]give it something to do, e.g. `ramp continue "now add tests"`[/]')
         raise typer.Exit(2)
 
     await _run_agent(prompt, None, latest.id, None, None, assume_yes, False, False)
@@ -1448,8 +1641,7 @@ async def _init(notes: str, model: str | None, workdir: Path | None, assume_yes:
     try:
         path, existing = init_prompt.target(runtime.workdir)
         console.print(
-            f"[dim]{'updating' if existing else 'creating'} {path.name} in "
-            f"{runtime.workdir}[/]"
+            f"[dim]{'updating' if existing else 'creating'} {path.name} in {runtime.workdir}[/]"
         )
 
         _session, actor, _ = await runtime.start_session(model_ref=model)
@@ -1502,9 +1694,7 @@ async def _archive_init(remote: str | None, create: bool) -> None:
         config = runtime.config.archive
         repo = ArchiveRepo(config)
         created = await repo.ensure()
-        console.print(
-            f"[green]✓[/] {'created' if created else 'using'} {repo.root}"
-        )
+        console.print(f"[green]✓[/] {'created' if created else 'using'} {repo.root}")
 
         url = remote or config.remote
         if create and not url:
@@ -1540,7 +1730,9 @@ async def _gh_create_repo(root: Path) -> str:
     async def gh(*args: str) -> tuple[int, str]:
         try:
             process = await asyncio.create_subprocess_exec(
-                "gh", *args, cwd=str(root),
+                "gh",
+                *args,
+                cwd=str(root),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,
@@ -1694,9 +1886,7 @@ async def _archive_scan() -> None:
         for session in sessions:
             cursor = await runtime.store.archive_cursor(session.id)
             messages = await runtime.store.messages_after(session.id, cursor)
-            findings.extend(
-                scan_records(session.id, [m.to_archive() for m in messages])
-            )
+            findings.extend(scan_records(session.id, [m.to_archive() for m in messages]))
 
         if not findings:
             console.print(f"[green]✓[/] nothing obvious in {len(sessions)} pending session(s)")
@@ -1715,9 +1905,7 @@ def _print_findings(findings: list, runtime: Runtime) -> None:
         console.print(f"  [dim]{finding.describe()}[/]")
     if len(findings) > 20:
         console.print(f"  [dim]… and {len(findings) - 20} more[/]")
-    console.print(
-        "[dim]this is a pattern match, not a guarantee — it never blocks a commit[/]"
-    )
+    console.print("[dim]this is a pattern match, not a guarantee — it never blocks a commit[/]")
     console.print(f"[dim]full report: {runtime.paths.archive_dir / 'last_scan.json'}[/]")
 
 
@@ -1745,8 +1933,9 @@ async def _memory_list() -> None:
                 for line in content.splitlines():
                     console.print(f"  {line}")
                 console.print()
-        console.print(f"[dim]{len(runtime.memory.render())} chars, "
-                      f"budget {runtime.memory.budget}[/]")
+        console.print(
+            f"[dim]{len(runtime.memory.render())} chars, budget {runtime.memory.budget}[/]"
+        )
     finally:
         await runtime.aclose()
 
@@ -1776,7 +1965,9 @@ def memory_distill(
     ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would be kept")] = False,
     apply: Annotated[bool, typer.Option("--apply", help="Write without asking")] = False,
-    force: Annotated[bool, typer.Option("--force", help="Distil a session already distilled")] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="Distil a session already distilled")
+    ] = False,
 ) -> None:
     """Ask the mechanical model what a finished session taught, and keep it."""
     code = _run(_memory_distill(session, dry_run, apply, force))
@@ -1840,7 +2031,8 @@ async def _resolve_session(runtime: Runtime, session: str | None) -> str:
     if len(session) >= 16:
         return session
     candidates = [
-        s for s in await runtime.store.list_sessions(limit=500, profile=runtime.config.profile)
+        s
+        for s in await runtime.store.list_sessions(limit=500, profile=runtime.config.profile)
         if s.id.startswith(session)
     ]
     if len(candidates) != 1:
@@ -1906,7 +2098,9 @@ async def _skills_list(task: str | None) -> None:
         table.add_column("description")
         table.add_column("source")
         for skill in found:
-            table.add_row(skill.name, skill.description[:60], _skill_source(skill, runtime, installed))
+            table.add_row(
+                skill.name, skill.description[:60], _skill_source(skill, runtime, installed)
+            )
         console.print(table)
         if not found:
             console.print(f"[dim]no skill matching {task!r}[/]")
@@ -1952,14 +2146,25 @@ def _installer() -> tuple[Any, Any]:
 def skills_add(
     source: Annotated[
         str,
-        typer.Argument(help="owner/repo[/sub/path][#ref], a git URL, a URL to a SKILL.md, or a path"),
+        typer.Argument(
+            help="owner/repo[/sub/path][#ref], a git URL, a URL to a SKILL.md, or a path"
+        ),
     ],
-    all_: Annotated[bool, typer.Option("--all", help="Install every skill the source holds")] = False,
+    all_: Annotated[
+        bool, typer.Option("--all", help="Install every skill the source holds")
+    ] = False,
     names: Annotated[
         list[str] | None, typer.Option("--name", help="Pick these from a source with several")
     ] = None,
-    force: Annotated[bool, typer.Option("--force", help="Replace an existing skill; install past high findings with --yes")] = False,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask; stops on high findings unless --force")] = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force", help="Replace an existing skill; install past high findings with --yes"
+        ),
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Do not ask; stops on high findings unless --force")
+    ] = False,
 ) -> None:
     """Fetch a skill, scan it, show it, and install it when you say so."""
     code = _run(_skills_add(source, all_, names or [], force, yes))
@@ -1967,7 +2172,9 @@ def skills_add(
         raise typer.Exit(code)
 
 
-async def _skills_add(source_spec: str, all_: bool, names: list[str], force: bool, yes: bool) -> int:
+async def _skills_add(
+    source_spec: str, all_: bool, names: list[str], force: bool, yes: bool
+) -> int:
     from rich.markup import escape
 
     from ramp.context.skill_guard import highest, render, summarise
@@ -2009,7 +2216,9 @@ async def _skills_add(source_spec: str, all_: bool, names: list[str], force: boo
             return 2
         else:
             for number, candidate in enumerate(candidates, start=1):
-                console.print(f"  {number:>3}  {candidate.name}  [dim]{escape(candidate.skill.index_line()[:80])}[/]")
+                console.print(
+                    f"  {number:>3}  {candidate.name}  [dim]{escape(candidate.skill.index_line()[:80])}[/]"
+                )
             answer = typer.prompt("install which? (numbers, or 'all')", default="all")
             if answer.strip().lower() == "all":
                 chosen = candidates
@@ -2045,7 +2254,9 @@ async def _skills_add(source_spec: str, all_: bool, names: list[str], force: boo
                 console.print(f"  [red]✗ {escape(str(exc))}[/]")
                 return 1
             installed += 1
-            console.print(f"  [green]✓[/] installed {entry.name} → {installer.skills_dir / entry.name}")
+            console.print(
+                f"  [green]✓[/] installed {entry.name} → {installer.skills_dir / entry.name}"
+            )
         return 0 if installed else 1
     finally:
         installer.discard(fetched)
@@ -2130,10 +2341,17 @@ def skills_remove(
 
     installer, _paths = _installer()
     entry = installer.manifest.get(name)
-    present = (installer.skills_dir / name).is_dir() or (installer.skills_dir / f"{name}.md").is_file()
+    present = (installer.skills_dir / name).is_dir() or (
+        installer.skills_dir / f"{name}.md"
+    ).is_file()
     if entry is None and not present:
-        if any((d / name / "SKILL.md").is_file() or (d / f"{name}.md").is_file() for d in [*DEFAULT_SKILL_PATHS, PACKAGED_SKILLS]):
-            console.print(f"[yellow]{name} is not in the profile; packaged and corpus skills are not removed here[/]")
+        if any(
+            (d / name / "SKILL.md").is_file() or (d / f"{name}.md").is_file()
+            for d in [*DEFAULT_SKILL_PATHS, PACKAGED_SKILLS]
+        ):
+            console.print(
+                f"[yellow]{name} is not in the profile; packaged and corpus skills are not removed here[/]"
+            )
         else:
             console.print(f"[yellow]no skill {name!r} in the profile[/]")
         raise typer.Exit(1)
@@ -2151,7 +2369,9 @@ def skills_remove(
 
 @skills_app.command("update")
 def skills_update(
-    name: Annotated[str | None, typer.Argument(help="One installed skill; all when omitted")] = None,
+    name: Annotated[
+        str | None, typer.Argument(help="One installed skill; all when omitted")
+    ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
     """Re-fetch installed skills from where they came and replace the changed ones."""
@@ -2185,12 +2405,15 @@ async def _skills_update(name: str | None, yes: bool) -> int:
             continue
         try:
             if content_hash(candidate.root) == entry.content_hash or (
-                candidate.root.is_file() and content_hash(installer.skills_dir / entry.name) == entry.content_hash
+                candidate.root.is_file()
+                and content_hash(installer.skills_dir / entry.name) == entry.content_hash
             ):
                 console.print(f"[dim]{entry.name} is up to date ({entry.commit[:7] or 'local'})[/]")
                 continue
             findings = installer.scan(candidate)
-            console.print(f"\n[bold]── {entry.name} ──[/]  {entry.commit[:7] or '?'} → {fetched.commit[:7] or '?'}")
+            console.print(
+                f"\n[bold]── {entry.name} ──[/]  {entry.commit[:7] or '?'} → {fetched.commit[:7] or '?'}"
+            )
             console.print(f"  findings: {summarise(findings)}")
             for line in render(findings):
                 console.print(f"    {escape(line)}", highlight=False)
@@ -2239,9 +2462,7 @@ async def _watch(
         runtime.set_ask_handler(make_ask_handler(console))
 
     try:
-        state = WatchState(
-            root=runtime.workdir, patterns=patterns, ignore=runtime.ignore
-        )
+        state = WatchState(root=runtime.workdir, patterns=patterns, ignore=runtime.ignore)
         watched = len(state.scan())
         console.print(
             f"[dim]watching {watched} file(s) matching {', '.join(patterns)} "
@@ -2257,9 +2478,7 @@ async def _watch(
             await actor.stop()
             console.print()
 
-        await watch_loop(
-            state, react, poll_seconds=interval, prompt_template=prompt or ""
-        )
+        await watch_loop(state, react, poll_seconds=interval, prompt_template=prompt or "")
     finally:
         await runtime.aclose()
 
@@ -2539,8 +2758,9 @@ def mcp_add(
     env: Annotated[
         list[str] | None,
         typer.Option(
-            "--env", help="KEY=VALUE the server gets; repeatable. Servers see only the "
-            "base environment allowlist plus these, never ramp's whole environment."
+            "--env",
+            help="KEY=VALUE the server gets; repeatable. Servers see only the "
+            "base environment allowlist plus these, never ramp's whole environment.",
         ),
     ] = None,
     url: Annotated[
@@ -2549,8 +2769,9 @@ def mcp_add(
     header: Annotated[
         list[str] | None,
         typer.Option(
-            "--header", help="NAME=VALUE sent on every request to an HTTP server; the value "
-            "may be $ENV:NAME. Repeatable."
+            "--header",
+            help="NAME=VALUE sent on every request to an HTTP server; the value "
+            "may be $ENV:NAME. Repeatable.",
         ),
     ] = None,
     oauth: Annotated[
@@ -2559,8 +2780,9 @@ def mcp_add(
     trust: Annotated[
         str | None,
         typer.Option(
-            "--trust", help="full | untrusted. Default: full for a command, untrusted for a "
-            "URL -- an untrusted server's descriptions are capped and its results framed."
+            "--trust",
+            help="full | untrusted. Default: full for a command, untrusted for a "
+            "URL -- an untrusted server's descriptions are capped and its results framed.",
         ),
     ] = None,
 ) -> None:
@@ -2628,8 +2850,11 @@ async def _mcp_login(name: str, *, open_browser: bool) -> None:
         raise typer.Exit(1)
     try:
         grant = await login(
-            name, config.url, GrantStore(default_home() / STORE_NAME),
-            open_browser=open_browser, say=console.print,
+            name,
+            config.url,
+            GrantStore(default_home() / STORE_NAME),
+            open_browser=open_browser,
+            say=console.print,
         )
     except ToolError as exc:
         console.print(f"[red]✗ {exc.detail}[/]")
@@ -2678,7 +2903,9 @@ async def _mcp_list() -> None:
         tier = "" if config.trusted else " [yellow]untrusted[/]"
         try:
             tools = await client.connect()
-            console.print(f"[green]✓ {config.name}[/] — {len(tools)} tool(s)  [dim]{where}[/]{tier}")
+            console.print(
+                f"[green]✓ {config.name}[/] — {len(tools)} tool(s)  [dim]{where}[/]{tier}"
+            )
             for spec in tools:
                 console.print(f"    {config.name}__{spec.name}  [dim]{spec.description[:60]}[/]")
         except Exception as exc:
