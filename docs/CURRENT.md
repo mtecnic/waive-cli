@@ -174,6 +174,18 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    Harness-owned spawns (git, ripgrep, diagnostics) keep the full environment on
    purpose. `ramp mcp add --env` is how a server gets a token. Modelled on
    hermes-agent `tools/env_passthrough.py`. `tests/test_child_env.py`.
+3. **Protected paths** (`ramp/permission/protected.py`, defaults beside
+   `DEFAULT_PLAN_NOTES`). A `secret` tier (`.env*` minus templates, ssh and gpg keys,
+   cloud and registry credential files) refused for reading and writing, and a
+   `guarded` tier (`.git/config` and hooks, ramp's own config and session database,
+   shell rc files) refused for writing, in every mode. Symlinks are resolved first.
+   `tool/external.py` became `tool/access.py` with one resolver per direction --
+   `resolve_readable` for every reader, `resolve_writable` for `write_file`, `patch`
+   and the rename loop -- so the check has one home; `search_files` passes negated
+   ripgrep globs so secret contents never surface. Rules cannot lift it;
+   `permission.protect` widens, `permission.unprotect` narrows. Modelled on
+   hermes-agent `agent/file_safety.py` and Grok Build `permission/shell_access.rs`.
+   `tests/test_protected_paths.py`.
 
 ## Delegation-first (2026-09-01)
 

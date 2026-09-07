@@ -30,8 +30,8 @@ from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file import code_intel
 from ramp.file.code_intel import MAX_REFERENCES, CodeIntelError
 from ramp.file.write import write_text
+from ramp.tool.access import protection_for, resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
 from ramp.util.fs import TextForm, relative_to_root
 
@@ -181,7 +181,12 @@ class CodeIntelTool(ToolBase[CodeIntelInput]):
 
         summaries: list[str] = []
         warnings: list[str] = []
+        protection = protection_for(context)
         for target, new_text in sorted(proposal.new_contents.items()):
+            refusal = protection.refusal(target, "write", workdir=workdir)
+            if refusal is not None:
+                warnings.append(f"SKIPPED {relative_to_root(target, workdir)}: {refusal}")
+                continue
             form = TextForm.detect(target.read_bytes()) if target.exists() else None
             outcome = write_text(target, new_text, form=form)
             if context.file_state is not None:

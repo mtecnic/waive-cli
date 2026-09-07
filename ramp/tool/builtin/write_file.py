@@ -6,10 +6,10 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.write import write_text
+from ramp.tool.access import resolve_writable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.plan_gate import refuse_unless_plan_note
 from ramp.tool.registry import register
-from ramp.util.fs import PathEscapeError, TextForm, resolve_in_workspace
+from ramp.util.fs import TextForm
 
 
 class WriteFileInput(BaseModel):
@@ -34,18 +34,7 @@ class WriteFileTool(ToolBase[WriteFileInput]):
         return args.path
 
     async def run(self, args: WriteFileInput, context: ToolContext) -> ToolResult:
-        try:
-            path = resolve_in_workspace(
-                args.path,
-                context.workdir,
-                allow_outside=context.allow_outside_workspace,
-                extra_roots=context.write_roots,
-            )
-        except PathEscapeError as exc:
-            raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
-
-        if context.read_only:
-            refuse_unless_plan_note(path, args.path, context)
+        path = resolve_writable(args.path, context)
 
         if path.is_dir():
             raise ToolError(ToolErrorKind.INVALID_ARGS, f"{args.path} is a directory")

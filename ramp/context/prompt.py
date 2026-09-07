@@ -78,6 +78,9 @@ only use it to create new files or when a full rewrite is genuinely intended.
 and include enough surrounding lines to identify the location uniquely. If it reports \
 an ambiguous match, add more context rather than setting `replace_all`.
 - `search_files` to find things. Prefer a targeted regex over reading many files.
+- Secrets files -- `.env`, keys under `~/.ssh`, credential stores -- cannot be read \
+or written by any tool, and not through the shell either; a `.env.example` shows the \
+shape. Ask the user for a value you need.
 - `terminal` for running builds, tests and git. Long-running things like dev servers \
 need `background=true`.
 - `diagnostics` after editing, to catch type errors and unresolved imports that a \

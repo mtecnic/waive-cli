@@ -5,8 +5,8 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from ramp.file.diagnostics import run_diagnostics
+from ramp.tool.access import resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
 
 

@@ -221,9 +221,39 @@ DEFAULT_PLAN_NOTES: tuple[str, ...] = (
 )
 
 
+#: Paths no tool may read or write, in any mode. `!pattern` entries are exemptions.
+#: `~/` is the user's home, `{ramp_home}` is ramp's state directory; `**/` matches at
+#: any depth. A secret the model has read is a secret in the transcript, the archive
+#: and every later request, which is why reads are refused as well as writes.
+DEFAULT_PROTECTED_SECRETS: tuple[str, ...] = (
+    "**/.env", "**/.env.*", "**/.envrc",
+    "!**/.env.example", "!**/.env.sample", "!**/.env.template", "!**/.env.dist",
+    "**/id_rsa", "**/id_ed25519", "**/id_ecdsa", "**/id_dsa",
+    "~/.ssh/**", "~/.gnupg/**",
+    "~/.aws/credentials", "~/.aws/config", "~/.netrc", "~/.docker/config.json",
+    "~/.kube/config", "~/.config/gh/hosts.yml", "~/.git-credentials",
+    "~/.npmrc", "~/.pypirc", "~/.pgpass",
+)
+
+#: Paths tools may read but never write: git internals (a hook is code that runs on
+#: the next commit), ramp's own configuration and session database, shell startup
+#: files (login-time code). Reading `.git/config` for `git remote -v` is legitimate.
+DEFAULT_PROTECTED_GUARDED: tuple[str, ...] = (
+    "**/.git/config", "**/.git/hooks/**", "**/.git/modules/**/hooks/**",
+    "{ramp_home}/config.yaml", "{ramp_home}/profiles/*/config.yaml",
+    "{ramp_home}/profiles/*/sessions.db*", "{ramp_home}/profiles/*/mcp_servers.yaml",
+    "~/.gitconfig", "~/.bashrc", "~/.bash_profile", "~/.profile",
+    "~/.zshrc", "~/.zshenv", "~/.zprofile",
+)
+
+
 class PermissionConfig(BaseModel):
     mode: PermissionMode = "dev"
     rules: list[PermissionRuleConfig] = Field(default_factory=list)
+    # Extra protected paths (secret tier: refused for reading and writing by every
+    # tool and in shell commands, in every mode), and exemptions from the built-in set.
+    protect: list[str] = Field(default_factory=list)
+    unprotect: list[str] = Field(default_factory=list)
     # Files `write_file` and `patch` may still touch while plan mode is active. The
     # registry withholds every other mutating tool; these two stay for exactly this list.
     plan_notes: list[str] = Field(default_factory=lambda: list(DEFAULT_PLAN_NOTES))

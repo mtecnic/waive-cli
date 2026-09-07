@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -73,9 +74,14 @@ async def search_content(
     case_insensitive: bool = False,
     fixed_string: bool = False,
     include_hidden: bool = False,
+    extra_globs: Sequence[str] = (),
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SearchOutcome:
-    """Run ripgrep and parse its JSON output."""
+    """Run ripgrep and parse its JSON output.
+
+    ``extra_globs`` are appended *after* the caller's glob: later globs win in
+    ripgrep, and these carry the protected-path exclusions that must.
+    """
     if not ripgrep_available():
         raise ToolError(
             ToolErrorKind.SERVICE_UNAVAILABLE,
@@ -91,6 +97,8 @@ async def search_content(
         args.append("--hidden")
     if glob:
         args.extend(["--glob", glob])
+    for extra in extra_globs:
+        args.extend(["--glob", extra])
     if context and mode is OutputMode.CONTENT:
         args.extend(["--context", str(context)])
     # One extra so we can tell "exactly at the limit" from "more than the limit".
@@ -130,6 +138,7 @@ async def search_files(
     *,
     limit: int = 200,
     include_hidden: bool = False,
+    extra_globs: Sequence[str] = (),
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SearchOutcome:
     """List files whose *name* matches a glob, using ``rg --files``."""
@@ -142,7 +151,10 @@ async def search_files(
     args = [RG, "--files", "--no-messages"]
     if include_hidden:
         args.append("--hidden")
-    args.extend(["--glob", name_glob, "--", str(root)])
+    args.extend(["--glob", name_glob])
+    for extra in extra_globs:
+        args.extend(["--glob", extra])
+    args.extend(["--", str(root)])
 
     stdout = await _run(args, timeout)
     paths = [line for line in stdout.splitlines() if line]

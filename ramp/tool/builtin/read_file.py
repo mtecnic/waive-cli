@@ -10,8 +10,8 @@ from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.documents import MissingDependency, extract, is_document
 from ramp.file.notebook import looks_like_notebook, render_notebook
 from ramp.file.skeleton import number_line, render_skeleton
+from ramp.tool.access import resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
 from ramp.util.fs import TextForm
 

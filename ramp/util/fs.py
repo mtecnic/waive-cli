@@ -45,7 +45,7 @@ def resolve_in_workspace(
     if not candidate.is_absolute():
         candidate = root / candidate
 
-    resolved = _resolve_lenient(candidate)
+    resolved = resolve_lenient(candidate)
 
     if allow_outside:
         return resolved
@@ -55,7 +55,7 @@ def resolve_in_workspace(
     raise PathEscapeError(f"{resolved} is outside the workspace root {root}")
 
 
-def _resolve_lenient(path: Path) -> Path:
+def resolve_lenient(path: Path) -> Path:
     """``Path.resolve`` that works for not-yet-existing files.
 
     ``strict=False`` already handles this, but it does not resolve symlinked *parents*

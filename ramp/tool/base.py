@@ -132,6 +132,9 @@ class ToolContext:
     # screenshots, and the scratch directory. Widens every *reading* tool; writing and
     # patching stay inside the workspace, plus the scratch directory below.
     read_roots: tuple[Path, ...] = ()
+    # The ProtectedPaths registry (permission/protected.py). None means the defaults --
+    # a context nobody configured is still protected, never unprotected.
+    protected: Any = None
     # The session's scratch directory: the one place to write that is outside the
     # workspace. Notes, probe scripts and intermediate output go here instead of into
     # the user's tree, so they can never reach a commit or a delegation diff -- the

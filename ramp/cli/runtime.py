@@ -45,8 +45,10 @@ from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
 from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
 from ramp.mcp.registry import MCPManager, load_server_configs
+from ramp.permission import protected
 from ramp.permission.manager import ConfirmHandler, PermissionManager
 from ramp.permission.notes import note_patterns
+from ramp.permission.protected import ProtectedPaths
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
@@ -159,6 +161,7 @@ class Runtime:
     mcp: MCPManager
     hooks: HookRunner
     ignore: IgnoreRules
+    protected: ProtectedPaths
     output_store: OutputStore
     plan_mode: bool = False
     #: The permission preset to land on when a plan is approved (or plan mode is
@@ -262,6 +265,7 @@ class Runtime:
             env_passthrough=config.terminal.env_passthrough,
         )
         ignore = ignore_rules.load(workdir)
+        protected_paths = protected.build(config, home=Path.home(), ramp_home=home)
         output_store = OutputStore(paths.cache_dir / "output")
         output_store.prune()
         # Screenshots are named uniquely per capture now, so nothing overwrites anything
@@ -307,6 +311,7 @@ class Runtime:
             mcp=mcp,
             hooks=hooks,
             ignore=ignore,
+            protected=protected_paths,
             output_store=output_store,
             non_interactive=non_interactive,
         )
@@ -813,6 +818,7 @@ class Runtime:
             web=self.config.web,
             browser=self.browser(),
             ignore=self.ignore,
+            protected=self.protected,
             hooks=self.hooks,
             read_only=self.plan_mode if read_only is None else read_only,
             delegator=(

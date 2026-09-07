@@ -7,10 +7,10 @@ from pydantic import BaseModel, Field
 from ramp.error.types import StaleContentError, ToolError, ToolErrorKind
 from ramp.file.patch import PatchError, apply_patch
 from ramp.file.write import write_text
+from ramp.tool.access import resolve_writable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.plan_gate import refuse_unless_plan_note
 from ramp.tool.registry import register
-from ramp.util.fs import PathEscapeError, TextForm, resolve_in_workspace
+from ramp.util.fs import TextForm
 
 MAX_DIFF_CHARS = 4000
 
@@ -64,18 +64,7 @@ class PatchTool(ToolBase[PatchInput]):
         return args.path
 
     async def run(self, args: PatchInput, context: ToolContext) -> ToolResult:
-        try:
-            path = resolve_in_workspace(
-                args.path,
-                context.workdir,
-                allow_outside=context.allow_outside_workspace,
-                extra_roots=context.write_roots,
-            )
-        except PathEscapeError as exc:
-            raise ToolError(ToolErrorKind.PERMISSION_DENIED, str(exc)) from exc
-
-        if context.read_only:
-            refuse_unless_plan_note(path, args.path, context)
+        path = resolve_writable(args.path, context)
 
         if not path.exists():
             raise ToolError(

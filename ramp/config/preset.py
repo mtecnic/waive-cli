@@ -5,7 +5,7 @@ coarse verbs tools declare via ``permission_action``; ``None`` means the tool is
 unconditionally allowed and never consults this table.
 
 ``external_directory`` governs *reads* outside the workspace only, consulted by
-`ramp.tool.external.resolve_readable`. Writes outside the workspace are hard-refused
+`ramp.tool.access.resolve_readable`. Writes outside the workspace are hard-refused
 in every mode: `auto` marking this key would otherwise let an unattended session
 write anywhere on disk, which is a bigger grant than a preset entry should carry.
 """

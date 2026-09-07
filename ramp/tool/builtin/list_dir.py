@@ -7,8 +7,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.tool.access import resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
 
 # Directories that are almost never what the agent wants to see listed.

@@ -53,6 +53,15 @@ DESCRIPTIONS: dict[str, str] = {
     "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied).",
     "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
+    "permission.protect": (
+        "Extra protected paths as globs or ~-anchored paths. Matches are refused for "
+        "reading and writing by every tool and in shell commands, in every mode."
+    ),
+    "permission.unprotect": (
+        "Paths to exempt from the built-in protected set (.env files, ~/.ssh, ~/.gnupg, "
+        "credential stores, .git/config and hooks, ramp's own config and session "
+        "database, shell startup files). Globs on the resolved path."
+    ),
     # agent
     "agent.max_iterations": "Tool-call rounds before the agent stops and asks.",
     "agent.max_extensions": "Extra rounds the agent may earn by asking, in blocks.",

@@ -6,8 +6,8 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.search import OutputMode, render, search_content, search_files
+from ramp.tool.access import protection_for, resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
-from ramp.tool.external import resolve_readable
 from ramp.tool.registry import register
 
 
@@ -54,8 +54,11 @@ class SearchFilesTool(ToolBase[SearchInput]):
         if not root.exists():
             raise ToolError(ToolErrorKind.NOT_FOUND, f"no such path: {args.path}")
 
+        excludes = protection_for(context).rg_excludes(root)
         if args.target == "files":
-            outcome = await search_files(args.pattern, root, limit=args.limit)
+            outcome = await search_files(
+                args.pattern, root, limit=args.limit, extra_globs=excludes
+            )
             return ToolResult(
                 content=render(outcome, OutputMode.FILES),
                 metadata={"total_found": outcome.total_found, "pattern": args.pattern},
@@ -77,6 +80,7 @@ class SearchFilesTool(ToolBase[SearchInput]):
             limit=args.limit,
             context=args.context,
             case_insensitive=args.case_insensitive,
+            extra_globs=excludes,
         )
         return ToolResult(
             content=render(outcome, mode),
