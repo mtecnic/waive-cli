@@ -22,6 +22,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from ramp.util.secrets import RedactingFormatter
+
 _CONFIGURED = False
 
 DEFAULT_LOG_PATH = Path.home() / ".ramp" / "ramp.log"
@@ -44,8 +46,10 @@ def configure_logging(
     handler = logging.handlers.RotatingFileHandler(
         target, maxBytes=max_bytes, backupCount=backups, encoding="utf-8"
     )
+    # Credential-shaped values and ramp's own configured keys are masked on the way
+    # into the file, tracebacks included. See ramp/util/secrets.py.
     handler.setFormatter(
-        logging.Formatter(
+        RedactingFormatter(
             "%(asctime)s %(levelname)-7s %(name)-28s %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )

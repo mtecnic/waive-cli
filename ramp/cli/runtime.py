@@ -54,11 +54,13 @@ from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
 from ramp.terminal import TerminalSession
+from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.log import configure_logging, get_logger
+from ramp.util.secrets import add_known
 
 # Skills that ship inside the wheel. Lowest precedence, so a user copy of the same name
 # always wins.
@@ -228,6 +230,8 @@ class Runtime:
         providers = ProviderRegistry(
             config, paths.cache_dir, scan_cache_root=home / "cache"
         )
+        # Ramp's own keys are masked in the log whatever their shape.
+        add_known(p.api_key for p in config.providers)
 
         permission = PermissionManager(config.permission, non_interactive=non_interactive)
 
@@ -272,7 +276,14 @@ class Runtime:
         # schemas are re-read every iteration, so late-connecting servers simply
         # appear when ready.
         async def connect_mcp() -> None:
-            connected = await mcp.connect_all(load_server_configs(paths.mcp_file))
+            server_configs = load_server_configs(paths.mcp_file)
+            add_known(
+                value
+                for server in server_configs
+                for name, value in server.env.items()
+                if is_secret(name)
+            )
+            connected = await mcp.connect_all(server_configs)
             if connected:
                 log.info(
                     "MCP servers: %s",

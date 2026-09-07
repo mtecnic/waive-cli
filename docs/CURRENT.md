@@ -153,6 +153,19 @@ they structurally cannot see.
    task list completes — compaction-immune by construction. DEVLOG remains a
    convention for everything that is not a plan.
 
+## Production tranche (2026-09-07)
+
+Ten steps, planned against five reference agents (deepseek-harness, Grok Build,
+hermes-agent, opencode, pi) and recorded here one entry per landed step.
+
+1. **Secret rules live in `ramp/util/secrets.py`**, one home for the archive scanner
+   and the log formatter. `RedactingFormatter` masks credential-shaped values and
+   ramp's own configured keys (provider `api_key`s, secret-named MCP env values,
+   registered at the composition root) in every log line, tracebacks included, behind
+   a literal pre-check so the regexes run only on candidate text. Modelled on
+   hermes-agent `agent/redact.py`; a static test forbids provider/MCP log calls that
+   name headers or payloads. `tests/test_secrets.py`, `tests/test_log_redaction.py`.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;
