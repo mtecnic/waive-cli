@@ -208,9 +208,11 @@ def _run(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     if meta.get("process_id"):
         return f"{command} · running in the background"
     code = meta.get("exit_code")
-    if code:
-        return f"{command} · exit {code}"
-    return command
+    text = f"{command} · exit {code}" if code else command
+    listeners = meta.get("listeners") or []
+    if listeners:
+        text += f" · left listening: {'; '.join(str(item) for item in listeners)}"
+    return text
 
 
 def _check(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:

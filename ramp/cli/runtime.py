@@ -17,7 +17,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ramp import telemetry
 from ramp.agent import worktree
@@ -77,6 +77,7 @@ from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
 from ramp.tool.registry import ToolRegistry, default_registry
+from ramp.util.listeners import Listener
 from ramp.util.log import configure_logging, get_logger, set_log_format
 from ramp.util.secrets import add_known, redact
 
@@ -148,8 +149,10 @@ DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
 
 log = get_logger(__name__)
 
+Step = TypeVar("Step")
 
-async def _shutting_down(what: str, step: Awaitable[object], timeout: float) -> None:
+
+async def _shutting_down(what: str, step: Awaitable[Step], timeout: float) -> Step | None:
     """Run one shutdown step, and say so plainly if it does not finish.
 
     A hang is not an exception, so the `except Exception` these steps used to sit behind
@@ -157,11 +160,12 @@ async def _shutting_down(what: str, step: Awaitable[object], timeout: float) -> 
     when a process had to be killed by hand.
     """
     try:
-        await asyncio.wait_for(step, timeout=timeout)
+        return await asyncio.wait_for(step, timeout=timeout)
     except TimeoutError:
         log.warning("shutdown: %s did not finish within %.0fs; carrying on", what, timeout)
     except Exception as exc:
         log.warning("shutdown: %s failed: %s", what, exc)
+    return None
 
 
 
@@ -218,6 +222,9 @@ class Runtime:
     non_interactive: bool = False
 
     _terminals: dict[str, TerminalSession] = field(default_factory=dict, init=False)
+    #: Servers commands left listening that were still up at shutdown; the CLI
+    #: prints them after `aclose`, since a log line is not where a person looks.
+    listeners_left: list[Listener] = field(default_factory=list)
     # Scratch directory a running subagent inherits from its parent, by subagent session
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
@@ -549,7 +556,13 @@ class Runtime:
             await asyncio.gather(self._mcp_task, return_exceptions=True)
         await _shutting_down("MCP servers", self.mcp.disconnect_all(), 20.0)
         for terminal in self._terminals.values():
-            await _shutting_down("terminal", terminal.shutdown(), 10.0)
+            still = await _shutting_down("terminal", terminal.shutdown(), 10.0)
+            for listener in still or []:
+                self.listeners_left.append(listener)
+                log.warning(
+                    "still listening after this session: %s -- stop it with `kill %d`",
+                    listener.describe(), listener.pid,
+                )
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
         telemetry.current().close()

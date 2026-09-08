@@ -17,18 +17,21 @@ import contextlib
 import os
 import signal
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ramp.terminal.env import ShellState, build_script
 from ramp.terminal.timing import command_kind
 from ramp.util import install
 from ramp.util.env import TERMINAL_EXTRA, child_env
+from ramp.util.listeners import Listener, left_listening, processes_in
 from ramp.util.log import get_logger
 from ramp.util.proc import release
 
 log = get_logger(__name__)
 
+#: How long to keep looking for a socket after the shell exits with a child alive.
+LISTENER_GRACE = 1.0
 DEFAULT_TIMEOUT = 120.0
 MAX_OUTPUT_BYTES = 1024 * 1024
 
@@ -68,6 +71,11 @@ class CommandResult:
     # The shell exited but something it backgrounded still holds the output pipe. Not a
     # timeout: the exit code is real and the output is complete up to the shell's exit.
     background_child: bool = False
+    # Processes this command left listening on the network, by session id. The note
+    # for a background child is about the output pipe; this is about the socket.
+    listeners: list[Listener] = field(default_factory=list)
+    # The shell's pid, which is the session id of everything the command spawned.
+    session_id: int = 0
 
     @property
     def found_nothing(self) -> bool:
@@ -98,6 +106,21 @@ class CommandResult:
         if self.found_nothing:
             return "no matches"
 
+        if self.listeners:
+            wide = [item for item in self.listeners if item.wide]
+            parts.append(
+                "This command left a process listening on the network: "
+                + "; ".join(item.describe() for item in self.listeners)
+                + ". "
+                + (
+                    "Bound to every interface, it is reachable from other machines and "
+                    "serves whatever directory it was started in. "
+                    if wide
+                    else ""
+                )
+                + "Stop it with `kill <pid>` when it is no longer needed, or run servers "
+                "with background=true so ramp tracks and stops them."
+            )
         if self.background_child:
             parts.append(
                 f"The shell exited (exit code {self.exit_code}) but a process it "
@@ -227,6 +250,19 @@ async def run_command(
 
     stdout = stdout_raw.decode("utf-8", "replace")
     stderr = stderr_raw.decode("utf-8", "replace")
+    # The shell's pid is the session id of everything it spawned (start_new_session).
+    # A server started with `&` may not have bound yet when the shell exits, so while
+    # anything the command spawned is still alive the check is repeated briefly. A
+    # command that left nothing behind costs one pass; the session's shutdown sweeps
+    # every command's session id again for the ones that bound later still.
+    listeners: list[Listener] = []
+    if not timed_out:
+        deadline = loop.time() + LISTENER_GRACE
+        while True:
+            listeners = left_listening({process.pid})
+            if listeners or loop.time() >= deadline or not processes_in({process.pid}):
+                break
+            await asyncio.sleep(0.05)
 
     return CommandResult(
         command=command,
@@ -239,6 +275,8 @@ async def run_command(
         cwd=state.cwd,
         derived_timeout=derived_timeout,
         background_child=background_child,
+        listeners=listeners,
+        session_id=process.pid,
     )
 
 

@@ -230,6 +230,15 @@ def run(
     )
 
 
+def _report_listeners(runtime: Runtime) -> None:
+    """After `aclose`: what a command left listening that is still up."""
+    for listener in runtime.listeners_left:
+        console.print(
+            f"[yellow]still listening after this session:[/] {listener.describe()} "
+            f"— stop it with `kill {listener.pid}`"
+        )
+
+
 async def _run_agent(
     prompt: str,
     model: str | None,
@@ -387,6 +396,7 @@ async def _run_agent(
             raise typer.Exit(1)
     finally:
         await runtime.aclose()
+        _report_listeners(runtime)
 
 
 async def _run_plan_phase(
@@ -558,6 +568,7 @@ async def _tui(
     runtime.plan_mode = plan
     # launch() owns the runtime from here; RampApp.on_unmount closes it.
     await launch(runtime, model)
+    _report_listeners(runtime)
 
 
 @app.command()

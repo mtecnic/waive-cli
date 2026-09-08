@@ -10,6 +10,7 @@ from ramp.terminal.env import ShellState, build_script, is_secret
 from ramp.terminal.foreground import CommandResult, run_command
 from ramp.terminal.timing import TimingCache, command_kind, derive_timeout
 from ramp.util.env import TERMINAL_EXTRA, Passthrough, child_env
+from ramp.util.listeners import Listener, left_listening
 
 
 @dataclass(slots=True)
@@ -50,8 +51,23 @@ class TerminalSession:
         self.shell = ShellState()
         return self.shell
 
-    async def shutdown(self) -> None:
+    #: Listeners foreground commands left behind, by pid, so the end of the session
+    #: can say which are still up. Background processes are the manager's and are
+    #: killed; these were never handed to ramp, so they are reported, not killed.
+    left_listening: dict[int, Listener] = field(default_factory=dict)
+    #: Every foreground command's session id, for the sweep at shutdown.
+    command_sessions: set[int] = field(default_factory=set)
+
+    def note(self, result: CommandResult) -> None:
+        if result.session_id:
+            self.command_sessions.add(result.session_id)
+        for listener in result.listeners:
+            self.left_listening[listener.pid] = listener
+
+    async def shutdown(self) -> list[Listener]:
+        """Stop what ramp owns; return the listeners it does not, if still up."""
         await self.manager.kill_all()
+        return left_listening(self.command_sessions)
 
 
 __all__ = [

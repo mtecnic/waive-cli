@@ -8,6 +8,10 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- A terminal command that leaves a process listening on the network is reported: in
+  the tool result the model reads, on the TUI's activity line, and again at the end
+  of the session for anything still up. Attribution is by process session id, so it
+  is exact. Reported, never killed: the process was never handed to ramp.
 - `ramp providers add NAME [--url] [--api] [--key-env VAR | --key] [--role R --model ID]`
   and `ramp providers list`. Presets for openrouter, openai, anthropic, gemini,
   deepseek, groq, mistral and together; the key is referenced from the environment,

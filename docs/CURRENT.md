@@ -663,6 +663,28 @@ so the files were never the gap. What follows closes the harness gaps the list e
     no notion of "this address is a third party", so nothing yet says so in the
     status bar when a turn leaves the LAN. Both are on the list.
 
+11. **A listener left behind is said out loud** (`ramp/util/listeners.py`). The same
+    session started `python3 -m http.server 8080` in the home directory to work
+    around a `file://` problem, bound to every interface, and the session ended with
+    it still serving that directory to the LAN; the shell had exited 0 and the
+    background-child note is about the output pipe, not the socket. Every foreground
+    command runs with `start_new_session=True`, so the shell's pid is the session id
+    of everything it spawned, however deep, and a listening socket is attributed to
+    a command by reading `/proc/net/tcp{,6}` and each process's session id -- exact,
+    never a guess about ports or program names. The result the model reads names
+    the process, the address, whether every interface can reach it, and the way out
+    (`kill <pid>`, or `background=true` so ramp owns it); the TUI's activity line
+    carries it; and `TerminalSession.shutdown` sweeps every command's session id
+    once more and the runtime logs what is still up, because a server that bound
+    late is the one the per-command check misses. A command whose children are
+    still alive is re-checked for up to a second; one that left nothing costs a
+    single pass. Reported, never killed: the process was never handed to ramp, and
+    the user who wanted a dev server running does not want it shot at exit. The
+    user chose this over a LAN-leaving warning in the status bar: the model is the
+    user's choice, the socket is not. Not done: a static shell-risk label for
+    commands that bind (`http.server`, `nc -l`, `--host 0.0.0.0`) so the ask dialog
+    could say so before the fact -- a new `FindingKind` and its preset wiring.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

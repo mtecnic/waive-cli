@@ -171,6 +171,7 @@ class TerminalTool(ToolBase[TerminalInput]):
         session.timings.observe(
             args.command, result.duration_ms, completed=not result.timed_out
         )
+        session.note(result)
         return ToolResult(
             content=result.render(context.max_result_chars),
             is_error=not result.ok,
@@ -183,6 +184,7 @@ class TerminalTool(ToolBase[TerminalInput]):
                 # so the TUI can show what a command actually cost.
                 "duration_ms": round(result.duration_ms),
                 "timeout": timeout,
+                "listeners": [item.describe() for item in result.listeners],
             },
         )
 
