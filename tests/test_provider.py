@@ -340,6 +340,54 @@ class TestFallbackChain:
             FallbackChain([])
 
 
+class TestAnUnresolvableKey:
+    """`$ENV:X` with X unset failed the registry's constructor, so `ramp sessions`
+    could not run while one provider's key was missing -- and the raise left the
+    store's worker thread alive, so the process printed the traceback and hung."""
+
+    async def test_disables_that_provider_and_names_the_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("NOPE_KEY", raising=False)
+        config = Config(
+            providers=[
+                ProviderConfig(name="lan", url="http://192.0.2.24:8000"),
+                ProviderConfig(name="hosted", url="https://api.example.com", api_key="$ENV:NOPE_KEY"),
+            ]
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        try:
+            assert registry.names == ["lan"]
+            assert "NOPE_KEY" in registry.unavailable["hosted"]
+            with pytest.raises(LLMError, match=r"not usable.*NOPE_KEY"):
+                await registry.resolve("hosted/gpt-x")
+            registry._discovered["lan"] = DiscoveryResult(
+                address="http://192.0.2.24:8000",
+                healthy=True,
+                models=[ModelInfo(id="/app/models/qwen", context_window=32768)],
+            )
+            assert (await registry.resolve("lan/qwen")).model_id == "/app/models/qwen"
+        finally:
+            await registry.aclose()
+
+    async def test_the_runtime_still_starts(
+        self, workspace: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        monkeypatch.delenv("NOPE_KEY", raising=False)
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "  - name: hosted\n    url: https://api.example.com\n    api_key: $ENV:NOPE_KEY\n",
+            encoding="utf-8",
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            assert runtime.providers.names == ["test"]
+        finally:
+            await runtime.aclose()
+
+
 class TestProviderRegistry:
     def _config(self, **kwargs: object) -> Config:
         return Config(

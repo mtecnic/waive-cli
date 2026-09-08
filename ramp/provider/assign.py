@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from ramp.provider.cache import DiscoveryResult
+from ramp.provider.hosts import is_local_address
 
 #: Below this a model cannot hold ramp's system prompt plus one real turn, so it is not a
 #: candidate for anything unless it is all there is.
@@ -221,11 +222,16 @@ def _same_address(left: str, right: str) -> bool:
 def candidates(
     results: Sequence[DiscoveryResult], configured: dict[str, str] | None = None
 ) -> list[Candidate]:
-    """Flatten a scan into rankable candidates, healthy endpoints only."""
+    """Flatten a scan into rankable candidates: healthy endpoints on this network.
+
+    Hosted endpoints are left out here, at the one place the pool is built, so no
+    ranking above can place one. Routing to a hosted model is an explicit act:
+    `ramp providers add NAME --role R --model ID`, or `/model`.
+    """
     names = names_for([r.address for r in results if r.healthy], configured)
     found: list[Candidate] = []
     for result in results:
-        if not result.healthy:
+        if not result.healthy or not is_local_address(result.address):
             continue
         provider = names[result.address]
         shorts = [m.short_name for m in result.models]

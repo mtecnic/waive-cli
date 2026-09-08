@@ -363,3 +363,28 @@ async def _one_model():
 
     return parse_models_payload(models_payload())
 
+
+
+class TestLocalAddresses:
+    @pytest.mark.parametrize(
+        ("url", "local"),
+        [
+            ("http://192.0.2.24:8000", True),
+            ("http://10.0.0.5:8080", True),
+            ("http://127.0.0.1:8000", True),
+            ("http://[::1]:8000", True),
+            ("http://[fe80::1]:8000", True),
+            ("http://gpu-box:8000", True),
+            ("http://gpu-box.local:8000", True),
+            ("http://gpu-box.lan", True),
+            ("https://openrouter.ai/api", False),
+            ("https://api.openai.com", False),
+            ("http://8.8.8.8:8000", False),
+            ("192.168.1.2:8000", True),
+            ("", False),
+        ],
+    )
+    def test_table(self, url: str, local: bool) -> None:
+        from ramp.provider.hosts import is_local_address
+
+        assert is_local_address(url) is local

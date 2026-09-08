@@ -17,7 +17,7 @@ from pathlib import Path
 from ramp.config.schema import Config, ProviderConfig
 from ramp.config.secrets import resolve_api_key
 from ramp.error.retry import RetryPolicy
-from ramp.error.types import LLMError, LLMErrorKind
+from ramp.error.types import ConfigError, LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryCache, DiscoveryResult
 from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
@@ -65,6 +65,8 @@ class ProviderRegistry:
         self._endpoints: dict[str, Endpoint] = {}
         self._discovery = AutoDiscovery(cache_root, config.discovery)
         self._discovered: dict[str, DiscoveryResult] = {}
+        #: Configured providers that cannot be used, by name, with the reason.
+        self.unavailable: dict[str, str] = {}
         # `ramp scan` caches under the global home while a runtime's discovery caches
         # per profile -- two stores describing one network. Bench figures (prefill
         # speed above all) land only in the scan's store, so `discovery_snapshot`
@@ -78,8 +80,18 @@ class ProviderRegistry:
 
     # --- endpoint management -------------------------------------------------------
 
-    def add(self, provider: ProviderConfig) -> Endpoint:
-        api_key, _source = resolve_api_key(provider.api_key)
+    def add(self, provider: ProviderConfig) -> Endpoint | None:
+        """Register a provider. One whose key cannot be resolved is recorded as
+        unavailable with the reason, and only a request that reaches it fails:
+        `ramp sessions` has no business needing OpenRouter's key."""
+        try:
+            api_key, _source = resolve_api_key(provider.api_key)
+        except ConfigError as exc:
+            log.warning("provider %s is not usable: %s", provider.name, exc)
+            self.unavailable[provider.name] = str(exc)
+            self._endpoints.pop(provider.name, None)
+            return None
+        self.unavailable.pop(provider.name, None)
         auth = Auth(api_key=api_key, region=provider.region)
         if provider.auth == "gcloud":
             auth.refresher = ADCRefresher().refresh
@@ -116,6 +128,7 @@ class ProviderRegistry:
         machine's permanent default.
         """
         endpoint = self.add(ProviderConfig(name=name, url=url))
+        assert endpoint is not None  # no key to resolve
         # Anything cached under this name describes a different endpoint.
         self._discovered.pop(name, None)
         return endpoint
@@ -258,6 +271,11 @@ class ProviderRegistry:
         provider_name, model_name = self.config.resolve_model_ref(ref)
         endpoint = self._endpoints.get(provider_name)
         if endpoint is None:
+            if provider_name in self.unavailable:
+                raise LLMError(
+                    LLMErrorKind.PROVIDER_ERROR,
+                    f"provider {provider_name!r} is not usable: {self.unavailable[provider_name]}",
+                )
             known = ", ".join(self.names) or "none configured"
             raise LLMError(
                 LLMErrorKind.PROVIDER_ERROR,

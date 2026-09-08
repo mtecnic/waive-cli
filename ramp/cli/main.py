@@ -43,6 +43,7 @@ from ramp.provider.assign import (
 )
 from ramp.provider.discovery import AutoDiscovery, ScanReport, normalise_address
 from ramp.provider.endpoint import ModelInfo
+from ramp.provider.hosts import is_local_address
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
 from ramp.util.log import configure_logging, install_crash_logging
@@ -689,6 +690,14 @@ async def _scan(
         raise typer.Exit(1)
 
     configured = {p.name: p.url for p in config.providers}
+    hosted = [r for r in live if not is_local_address(r.address)]
+    if hosted:
+        live = [r for r in live if is_local_address(r.address)]
+        for result in hosted:
+            console.print(
+                f"[dim]{result.address}: hosted, left out of role assignment; route to it "
+                f"with `ramp providers add NAME --role main --model ID` or /model[/]"
+            )
     console.print(
         f"\n[green]{len(live)}[/] endpoint(s) across "
         f"{report.hosts_probed} host(s) x {report.ports_probed} port(s)\n"
@@ -2104,6 +2113,8 @@ async def _probe_provider(provider: ProviderConfig) -> tuple[bool, list[ModelInf
     except ConfigError as exc:
         return False, [], str(exc)
     try:
+        if provider.name in registry.unavailable:
+            return False, [], registry.unavailable[provider.name]
         models = await registry.models_for(provider.name)
         snapshot = registry.discovery_snapshot(provider.name)
     finally:

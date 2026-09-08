@@ -47,6 +47,41 @@ def the_network() -> list[DiscoveryResult]:
     ]
 
 
+class TestHostedIsNeverAssigned:
+    """A configured hosted provider's listing is hundreds of models and the largest
+    window on the internet is always one of them. A scan made a free OpenRouter model
+    `main` on a machine with four local boxes, and every role's backup chain carried
+    428 hosted refs. The pool is local by construction now."""
+
+    def test_the_largest_window_on_the_internet_does_not_take_main(self) -> None:
+        results = [
+            *the_network(),
+            DiscoveryResult(
+                address="https://openrouter.ai/api",
+                healthy=True,
+                server="openai",
+                models=[
+                    ModelInfo(id="meta/muse-spark-1.3", context_window=1_048_576),
+                    ModelInfo(id="ling-3.0-flash-sante:free", context_window=2_000_000),
+                ],
+            ),
+        ]
+        tree = suggest(results, {"openrouter": "https://openrouter.ai/api"})
+        every_ref = [ref for chain in tree.values() for ref in chain.refs]
+        assert every_ref, "the local boxes are still assigned"
+        assert not any(ref.startswith("openrouter/") for ref in every_ref)
+        assert not tree["main"].refs[0].startswith("openrouter/")
+
+    def test_candidates_are_local_only(self) -> None:
+        hosted = DiscoveryResult(
+            address="https://api.openai.com", healthy=True,
+            models=[ModelInfo(id="gpt-x", context_window=400_000)],
+        )
+        pool = candidates([*the_network(), hosted])
+        assert all(c.address != "https://api.openai.com" for c in pool)
+        assert len(pool) == 3
+
+
 class TestNaming:
     def test_a_configured_name_always_wins(self) -> None:
         """Renaming an endpoint invalidates every ref pointing at it."""

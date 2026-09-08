@@ -639,6 +639,30 @@ so the files were never the gap. What follows closes the harness gaps the list e
    through itself, like the native wires, and a LAN box without a key keeps the
    cached probe.
 
+10. **A hosted provider is never assigned by a scan** (2026-09-08, after an incident).
+    Minutes after `ramp providers add openrouter` existed, a `ramp scan --auto` on
+    this machine ranked OpenRouter's 428-model listing -- cached by a session's
+    discovery -- into every role's chain and made `ling-3.0-flash-sante:free` the
+    primary for `main`, ahead of four local boxes, because "main takes the largest
+    window" and the largest window on the internet is always hosted. The next TUI
+    session ran 610k prompt tokens through two free OpenRouter models without a word,
+    from a home directory with no git and so no checkpoints, and left a `python -m
+    http.server` serving that home directory on every interface. Three fixes, each
+    with a test: `assign.candidates` drops any address that is not local
+    (`hosts.is_local_address`: private, loopback or link-local IP, or a dotless or
+    LAN-suffixed name), so no ranking above it can place a hosted model and the scan
+    prints what it left out; a provider whose `$ENV:` key is unset is recorded as
+    unavailable with the reason instead of failing the registry's constructor, so
+    `ramp sessions` runs without OpenRouter's key; and `Runtime.create` closes the
+    store when anything after opening it raises, because the aiosqlite worker
+    thread was what kept a failed `ramp sessions` alive after its traceback. Routing
+    to a hosted model is an explicit act -- `ramp providers add NAME --role R --model
+    ID`, or `/model` for a session -- and stays one. Not fixed: a session's `model`
+    column records the configured default rather than what served it, and the
+    served model appears only per message and in `ramp usage`; and the harness has
+    no notion of "this address is a third party", so nothing yet says so in the
+    status bar when a turn leaves the LAN. Both are on the list.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

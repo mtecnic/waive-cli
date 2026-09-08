@@ -53,6 +53,7 @@ from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.proposals import ProposalStore
 from ramp.context.skills import SkillManager
+from ramp.error.types import ConfigError
 from ramp.file import ignore as ignore_rules
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
@@ -161,6 +162,16 @@ async def _shutting_down(what: str, step: Awaitable[object], timeout: float) -> 
         log.warning("shutdown: %s did not finish within %.0fs; carrying on", what, timeout)
     except Exception as exc:
         log.warning("shutdown: %s failed: %s", what, exc)
+
+
+
+def _key_value(ref: str | None) -> str | None:
+    """The key a reference names, for masking; None when it cannot be resolved. The
+    registry reports that case itself, once, where the provider is used."""
+    try:
+        return resolve_api_key(ref)[0]
+    except ConfigError:
+        return None
 
 
 @dataclass
@@ -273,103 +284,109 @@ class Runtime:
 
         store = SessionStore(paths.sessions_db)
         await store.open()
+        try:
 
-        registry = default_registry()
-        registry.config = config.tool
-        registry._cache_path = paths.cache_dir / "tool_discovery.json"
-        registry.discover()
+            registry = default_registry()
+            registry.config = config.tool
+            registry._cache_path = paths.cache_dir / "tool_discovery.json"
+            registry.discover()
 
-        # The scan cache root: `ramp scan` benches into the global home while this
-        # registry's own discovery caches per profile; rotation needs the bench data.
-        providers = ProviderRegistry(
-            config, paths.cache_dir, scan_cache_root=home / "cache"
-        )
-        # Ramp's own keys -- the resolved values, not the references -- are masked in
-        # the log and in tool results whatever their shape.
-        add_known(resolve_api_key(p.api_key)[0] for p in config.providers)
-
-        permission = PermissionManager(config.permission, non_interactive=non_interactive)
-
-        # First match wins, so a project skill beats a user one and both beat the
-        # packaged set. `skills.paths` is where a corpus already on disk gets pointed at
-        # -- ~/.claude/skills, ~/.openclaw/skills, or anything else.
-        skills = SkillManager(
-            _skill_paths(config, workdir, paths, project=report is None or report.trusted)
-        )
-
-        log.info(
-            "runtime ready: profile=%s workdir=%s tools=%d providers=%s",
-            config.profile,
-            workdir,
-            len(registry),
-            ",".join(providers.names) or "none",
-        )
-
-        hooks = HookRunner(
-            load_hooks([h.model_dump() for h in config.hooks]),
-            workdir,
-            env_passthrough=config.terminal.env_passthrough,
-        )
-        ignore = ignore_rules.load(workdir)
-        protected_paths = protected.build(config, home=Path.home(), ramp_home=home)
-        output_store = OutputStore(paths.cache_dir / "output")
-        output_store.prune()
-        # Screenshots are named uniquely per capture now, so nothing overwrites anything
-        # and the directory would grow without bound. Same age policy as spilled output.
-        prune_directory(paths.cache_dir / "screenshots", "*.png")
-        prune_scratch(paths.cache_dir / "scratch")
-
-        mcp = MCPManager(
-            registry,
-            env_passthrough=config.terminal.env_passthrough,
-            grant_store=GrantStore(home / STORE_NAME),
-        )
-
-        # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
-        # optional extension, not a startup dependency", and awaiting it here made it
-        # one anyway: a dead server held the whole TUI black for its full initialize
-        # timeout on every launch (measured: 30.2 of a 30.4-second startup). Tool
-        # schemas are re-read every iteration, so late-connecting servers simply
-        # appear when ready.
-        async def connect_mcp() -> None:
-            server_configs = load_server_configs(paths.mcp_file)
-            add_known(
-                value
-                for server in server_configs
-                for name, value in server.env.items()
-                if is_secret(name)
+            # The scan cache root: `ramp scan` benches into the global home while this
+            # registry's own discovery caches per profile; rotation needs the bench data.
+            providers = ProviderRegistry(
+                config, paths.cache_dir, scan_cache_root=home / "cache"
             )
-            connected = await mcp.connect_all(server_configs)
-            if connected:
-                log.info(
-                    "MCP servers: %s",
-                    ", ".join(f"{k}({v})" for k, v in connected.items()),
+            # Ramp's own keys -- the resolved values, not the references -- are masked in
+            # the log and in tool results whatever their shape.
+            add_known(_key_value(p.api_key) for p in config.providers)
+
+            permission = PermissionManager(config.permission, non_interactive=non_interactive)
+
+            # First match wins, so a project skill beats a user one and both beat the
+            # packaged set. `skills.paths` is where a corpus already on disk gets pointed at
+            # -- ~/.claude/skills, ~/.openclaw/skills, or anything else.
+            skills = SkillManager(
+                _skill_paths(config, workdir, paths, project=report is None or report.trusted)
+            )
+
+            log.info(
+                "runtime ready: profile=%s workdir=%s tools=%d providers=%s",
+                config.profile,
+                workdir,
+                len(registry),
+                ",".join(providers.names) or "none",
+            )
+
+            hooks = HookRunner(
+                load_hooks([h.model_dump() for h in config.hooks]),
+                workdir,
+                env_passthrough=config.terminal.env_passthrough,
+            )
+            ignore = ignore_rules.load(workdir)
+            protected_paths = protected.build(config, home=Path.home(), ramp_home=home)
+            output_store = OutputStore(paths.cache_dir / "output")
+            output_store.prune()
+            # Screenshots are named uniquely per capture now, so nothing overwrites anything
+            # and the directory would grow without bound. Same age policy as spilled output.
+            prune_directory(paths.cache_dir / "screenshots", "*.png")
+            prune_scratch(paths.cache_dir / "scratch")
+
+            mcp = MCPManager(
+                registry,
+                env_passthrough=config.terminal.env_passthrough,
+                grant_store=GrantStore(home / STORE_NAME),
+            )
+
+            # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
+            # optional extension, not a startup dependency", and awaiting it here made it
+            # one anyway: a dead server held the whole TUI black for its full initialize
+            # timeout on every launch (measured: 30.2 of a 30.4-second startup). Tool
+            # schemas are re-read every iteration, so late-connecting servers simply
+            # appear when ready.
+            async def connect_mcp() -> None:
+                server_configs = load_server_configs(paths.mcp_file)
+                add_known(
+                    value
+                    for server in server_configs
+                    for name, value in server.env.items()
+                    if is_secret(name)
                 )
+                connected = await mcp.connect_all(server_configs)
+                if connected:
+                    log.info(
+                        "MCP servers: %s",
+                        ", ".join(f"{k}({v})" for k, v in connected.items()),
+                    )
 
-        mcp_task = asyncio.create_task(connect_mcp(), name="mcp-connect")
+            mcp_task = asyncio.create_task(connect_mcp(), name="mcp-connect")
 
-        runtime = cls(
-            config=config,
-            paths=paths,
-            store=store,
-            registry=registry,
-            providers=providers,
-            permission=permission,
-            memory=MemoryStore(directory=paths.memory_dir, budget=config.memory.budget),
-            skills=skills,
-            workdir=workdir,
-            mcp=mcp,
-            hooks=hooks,
-            ignore=ignore,
-            protected=protected_paths,
-            output_store=output_store,
-            non_interactive=non_interactive,
-        )
-        runtime._mcp_task = mcp_task
-        runtime.project_trust = report
-        runtime.home = home
-        # Every permission decision is recorded under the session that caused it.
-        runtime.permission.set_sink(runtime._record_permission)
+            runtime = cls(
+                config=config,
+                paths=paths,
+                store=store,
+                registry=registry,
+                providers=providers,
+                permission=permission,
+                memory=MemoryStore(directory=paths.memory_dir, budget=config.memory.budget),
+                skills=skills,
+                workdir=workdir,
+                mcp=mcp,
+                hooks=hooks,
+                ignore=ignore,
+                protected=protected_paths,
+                output_store=output_store,
+                non_interactive=non_interactive,
+            )
+            runtime._mcp_task = mcp_task
+            runtime.project_trust = report
+            runtime.home = home
+            # Every permission decision is recorded under the session that caused it.
+            runtime.permission.set_sink(runtime._record_permission)
+        except BaseException:
+            # A failure past this point must not strand the store's worker thread,
+            # which otherwise keeps the process alive after the traceback is printed.
+            await store.close()
+            raise
         return runtime
 
     def _role_model(self, role: str) -> str | None:

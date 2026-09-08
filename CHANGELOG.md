@@ -97,6 +97,14 @@ behind each entry and the reference it was modelled on.
 - The version has one source, `ramp/__init__.py`.
 
 ### Fixed
+- `ramp scan --auto` no longer assigns roles to a hosted provider. A configured
+  OpenRouter entry put 428 hosted models into every role's chain and a free
+  OpenRouter model became `main` ahead of four local boxes; the assignment pool is
+  now local addresses by construction, and the scan says what it left out.
+- A provider whose `$ENV:` key is unset no longer fails every ramp command. It is
+  recorded as unavailable with the reason and only a request that reaches it fails.
+- A failure during startup closed nothing, so the session store's worker thread kept
+  the process alive after the traceback: it now hung instead of exiting.
 - An OpenAI-compatible provider *with* a key now lists its models with the key.
   The shared unauthenticated probe reported "auth required" for OpenAI's own
   endpoint and every model on it fell to the default window.

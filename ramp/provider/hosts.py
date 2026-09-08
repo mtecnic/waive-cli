@@ -199,6 +199,31 @@ def sweep_range(interface: Interface, *, limit: int = MAX_SWEEP_HOSTS) -> list[s
     return [str(host) for host in interface.network.hosts()]
 
 
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
+
+
+def is_local_address(url: str) -> bool:
+    """Whether ``url`` points at something on this machine or this network.
+
+    A private, loopback or link-local IP, or a name with no dots or a LAN suffix. The
+    question matters because `ramp scan` assigns roles to what it finds, and a hosted
+    provider that is merely *configured* must never be found that way: its listing is
+    hundreds of models, the largest window on the internet is always one of them, and
+    a scan once made a free OpenRouter model `main` on a machine with four local boxes.
+    """
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url if "://" in url else f"http://{url}").hostname or ""
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        lowered = host.lower()
+        return "." not in lowered or lowered.endswith(LOCAL_SUFFIXES)
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
 def seeds(*, deep: bool = False, force: bool = False) -> tuple[list[str], list[str]]:
     """Addresses worth probing, as ``(hosts, warnings)``.
 
