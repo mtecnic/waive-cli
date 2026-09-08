@@ -167,7 +167,7 @@ archive:
   detail: advanced     # simple = the conversation | advanced = + reasoning, tool calls
 ```
 
-Skills are markdown procedures the model reads on demand; 44 ship in the box (ported
+Skills are markdown procedures the model reads on demand; 45 ship in the box (ported
 from hermes-agent, addyosmani/agent-skills, mattpocock/skills, humanizer, loopy and
 others, with provenance in each file), and `ramp skills add owner/repo[/path]` fetches
 more: scanned for injection patterns and secrets, shown, installed only when you say

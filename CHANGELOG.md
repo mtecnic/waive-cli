@@ -8,6 +8,9 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `harness-principles` skill (45 in the box): spec-first build discipline with a stage
+  map, a design artifact whose commit hash is the approval, and a ready `pre_tool`
+  hook that refuses writes under `acceptance/`, `tests/` and `design/`.
 - `memory.budget`: the character budget memory gets in every prompt was a constant
   nobody could set, and past it the newest entries were cut without a word. `ramp
   memory list` now reports what the model never sees.

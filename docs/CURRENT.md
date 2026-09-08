@@ -608,6 +608,21 @@ so the files were never the gap. What follows closes the harness gaps the list e
    second ctrl-c skips the settle, and the baseline row is the recovery; `git
    restore --source` needs git 2.23.
 
+8. **`harness-principles`, a skill rather than a prompt** (`ramp/skills/
+   harness-principles/`, 45 in the box). A spec-first principles document -- design
+   artifact, approval as a commit hash, checks the writer cannot edit, staged
+   autonomy, ratchet-not-loosen -- arrived as a candidate for standing instructions.
+   Most of it ramp already does in measured form (deterministic loops with hard
+   stops, `--until`/`--metric`/hook gates, the modes dial, the invariants list), and
+   the parts it does not -- a spec hash, protected check paths -- are structural
+   items that earn their place after a real failure, per the document's own rule.
+   So it ships as a skill for users who want the discipline on their projects,
+   mapped onto ramp's mechanisms (plan mode for intake and design, `ramp goal
+   --until` as the orchestrator, a bundled `pre_tool` hook script that exits 2 on a
+   checker path), not as prompt weight in every session. The hook matches paths as
+   text in the call's arguments, so a redirect into `tests/` is caught and a program
+   writing there from inside is not; the skill says so.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;
