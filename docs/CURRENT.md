@@ -623,6 +623,22 @@ so the files were never the gap. What follows closes the harness gaps the list e
    text in the call's arguments, so a redirect into `tests/` is caught and a program
    writing there from inside is not; the skill says so.
 
+9. **`ramp providers add`** (`ramp/provider/hosted.py`). Powering ramp with an API
+   key was four manual steps -- export, edit YAML, check `ramp config`, route a
+   role -- for a thing every hosted-model tool does in one. Now a preset names the
+   URL, the wire and the vendor's own variable, and `ramp providers add openrouter`
+   writes the entry, probes it and says how to route to it. The key never goes on
+   the command line: it is `$ENV:` referenced when the variable is set; when it is
+   not, an interactive run asks once and stores the value with the config file
+   chmod 0600, and a non-interactive one writes the reference and says to export it.
+   `--role main --model ID` puts the ref first in that role's chain through
+   `set_block`, the other roles untouched. Found on the way: the registry listed an
+   OpenAI-wire provider through the shared *unauthenticated* discovery probe
+   regardless of its key, so OpenAI's own `/v1/models` came back 401 and every
+   model on it fell to the default window. A keyed OpenAI-wire endpoint now lists
+   through itself, like the native wires, and a LAN box without a key keeps the
+   cached probe.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

@@ -108,6 +108,7 @@ ramp continue           # resume the last session
 
 ramp scan [--deep] [--auto]  # find servers, rank them, assign roles
 ramp discover HOST:PORT      # probe one endpoint
+ramp providers add openrouter    # or openai, anthropic, gemini, deepseek, groq, mistral, together, --url
 ramp models | tools | skills | sessions | config | profiles
 
 ramp undo               # revert the last turn   ramp checkpoints
@@ -140,6 +141,9 @@ model:
 providers:
   - name: lan
     url: http://192.0.2.10:8000
+  - name: openrouter         # `ramp providers add openrouter` writes this, key from the env
+    url: https://openrouter.ai/api
+    api_key: $ENV:OPENROUTER_API_KEY
   - name: anthropic          # hosted providers speak their own dialect; `api` selects it
     url: https://api.anthropic.com
     api: anthropic

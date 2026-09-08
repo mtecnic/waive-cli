@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import signal
 import sys
@@ -30,7 +31,7 @@ from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS, Runtime
 from ramp.cli.wizard import Wizard
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
-from ramp.config.schema import Config
+from ramp.config.schema import Config, ProviderConfig
 from ramp.config.write import ConfigWriteError, merge_list, set_block
 from ramp.provider.assign import (
     MIN_USABLE_CONTEXT,
@@ -41,6 +42,8 @@ from ramp.provider.assign import (
     suggest,
 )
 from ramp.provider.discovery import AutoDiscovery, ScanReport, normalise_address
+from ramp.provider.endpoint import ModelInfo
+from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
 from ramp.util.log import configure_logging, install_crash_logging
 
@@ -1907,6 +1910,208 @@ def _print_findings(findings: list, runtime: Runtime) -> None:
         console.print(f"  [dim]… and {len(findings) - 20} more[/]")
     console.print("[dim]this is a pattern match, not a guarantee — it never blocks a commit[/]")
     console.print(f"[dim]full report: {runtime.paths.archive_dir / 'last_scan.json'}[/]")
+
+
+providers_app = typer.Typer(help="Model providers: add a hosted one by name, list them.")
+app.add_typer(providers_app, name="providers")
+
+
+@providers_app.command("list")
+def providers_list() -> None:
+    """Every configured provider, with where its key comes from and never the key."""
+    from ramp.config.secrets import describe_key
+
+    config = load_config()
+    if not config.providers:
+        console.print("[dim]no providers configured; `ramp scan` or `ramp providers add`[/]")
+        return
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column("name")
+    table.add_column("url")
+    table.add_column("api")
+    table.add_column("key")
+    for provider in config.providers:
+        table.add_row(provider.name, provider.url, provider.api, describe_key(provider.api_key))
+    console.print(table)
+
+
+@providers_app.command("add")
+def providers_add(
+    name: Annotated[str, typer.Argument(help="A preset (openrouter, openai, anthropic, gemini, deepseek, groq, mistral, together) or a name of your own")],
+    url: Annotated[str | None, typer.Option("--url", help="Base URL; implied by a preset")] = None,
+    api: Annotated[
+        str | None, typer.Option("--api", help="openai | anthropic | gemini | bedrock; implied by a preset")
+    ] = None,
+    key_env: Annotated[
+        str | None, typer.Option("--key-env", help="Environment variable holding the key")
+    ] = None,
+    key: Annotated[
+        bool, typer.Option("--key", help="Read the key from a hidden prompt (or stdin) and store it in the config")
+    ] = False,
+    region: Annotated[str | None, typer.Option("--region", help="Bedrock region")] = None,
+    auth: Annotated[str | None, typer.Option("--auth", help="gcloud | aws instead of a key")] = None,
+    model: Annotated[str | None, typer.Option("--model", help="Model id to route a role to")] = None,
+    role: Annotated[
+        str | None, typer.Option("--role", help="main | subagent | mechanical: make --model this role's primary")
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Never prompt")] = False,
+) -> None:
+    """Add a provider and probe it. `ramp providers add openrouter` is the whole command
+    when OPENROUTER_API_KEY is exported; otherwise it asks for the key once.
+
+    The key never goes on the command line. It is referenced from the environment,
+    or read from a hidden prompt (or stdin) and stored in the config file, which is
+    then made private to you.
+    """
+    _run(_providers_add(name, url, api, key_env, key, region, auth, model, role, yes))
+
+
+
+
+def _read_key(prompt: str) -> str:
+    if sys.stdin.isatty():
+        return str(typer.prompt(prompt, hide_input=True)).strip()
+    return sys.stdin.readline().strip()
+
+
+async def _providers_add(
+    name: str,
+    url: str | None,
+    api: str | None,
+    key_env: str | None,
+    key: bool,
+    region: str | None,
+    auth: str | None,
+    model: str | None,
+    role: str | None,
+    assume_yes: bool,
+) -> None:
+    from ramp.config.secrets import ENV_REF_PREFIX, describe_key
+    from ramp.provider.hosted import PRESETS
+
+    preset = PRESETS.get(name)
+    if url is None and preset is None:
+        console.print(
+            f"[red]{name} is not a preset[/]; give its base URL with --url "
+            f"(presets: {', '.join(PRESETS)})"
+        )
+        raise typer.Exit(2)
+    url = (url or (preset.url if preset else "")).rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        console.print("[red]--url must start with http:// or https://[/]")
+        raise typer.Exit(2)
+    api = api or (preset.api if preset else "openai")
+    if role is not None and role not in ROLES:
+        console.print(f"[red]--role must be one of {', '.join(ROLES)}[/]")
+        raise typer.Exit(2)
+    if role is not None and model is None:
+        console.print("[red]--role needs --model: the id this role should run[/]")
+        raise typer.Exit(2)
+
+    # The key: a reference to the environment when the variable is set, a stored value
+    # when the person pastes one, and an unset reference with a warning otherwise.
+    env_name = key_env or (preset.key_env if preset else None)
+    ref: str | None = None
+    stored_plain = False
+    if key:
+        value = _read_key("key")
+        if not value:
+            console.print("[red]no key given[/]")
+            raise typer.Exit(2)
+        ref, stored_plain = value, True
+    elif env_name:
+        if os.environ.get(env_name):
+            ref = f"{ENV_REF_PREFIX}{env_name}"
+        elif sys.stdin.isatty() and not assume_yes:
+            value = _read_key(f"{env_name} is not set; paste the key to store it (empty to reference the variable)")
+            if value:
+                ref, stored_plain = value, True
+            else:
+                ref = f"{ENV_REF_PREFIX}{env_name}"
+        else:
+            ref = f"{ENV_REF_PREFIX}{env_name}"
+    elif auth is None and api != "openai":
+        console.print(f"[yellow]{api} needs a key: pass --key-env NAME or --key[/]")
+
+    entry: dict[str, Any] = {"name": name, "url": url}
+    if api != "openai":
+        entry["api"] = api
+    if ref is not None:
+        entry["api_key"] = ref
+    if region:
+        entry["region"] = region
+    if auth:
+        entry["auth"] = auth
+
+    path = global_config_path()
+    existing = load_config().providers
+    same = next((p for p in existing if p.url.rstrip("/") == url or p.name == name), None)
+    if same is not None and same.url.rstrip("/") == url:
+        # `merge_list` would skip it silently, and "added" would then be a lie.
+        console.print(f"[dim]{url} is already configured as {same.name}; nothing written[/]")
+        name, entry = same.name, {"name": same.name, "url": same.url, "api_key": same.api_key, "api": same.api}
+        ref = same.api_key
+    else:
+        try:
+            merge_list(path, "providers", [entry])
+        except ConfigWriteError as exc:
+            console.print(f"[red]could not write config:[/] {exc}")
+            raise typer.Exit(1) from exc
+        if stored_plain:
+            os.chmod(path, 0o600)
+        console.print(f"[green]✓[/] added {name} ({url}, {api}) to {path}")
+    console.print(f"  key: {describe_key(ref)}" + (" · stored in the config, file mode 0600" if stored_plain else ""))
+    if ref is not None and ref.startswith(ENV_REF_PREFIX) and not os.environ.get(env_name or ""):
+        console.print(f"  [yellow]export {env_name}=… before running ramp; the reference is written, the value is not[/]")
+
+    if role is not None and model is not None:
+        config = load_config()
+        chains = {r: list(config.model.role_chain(r)) for r in ROLES}
+        target = f"{name}/{model}"
+        chains[role] = [target] + [r for r in chains[role] if r != target]
+        # A role with no chain of its own falls back to main's; writing it empty
+        # would pin it to nothing.
+        chains = {r: refs for r, refs in chains.items() if refs}
+        try:
+            set_block(path, "model", "roles", chains)
+        except ConfigWriteError as exc:
+            console.print(f"[red]could not write roles:[/] {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"[green]✓[/] {role} now runs {target} first")
+
+    probe = ProviderConfig(**entry)
+    healthy, models, error = await _probe_provider(probe)
+    if healthy:
+        console.print(f"[green]✓[/] {url} serves {len(models)} model{'s' if len(models) != 1 else ''}")
+        for info in models[:8]:
+            window = f"{info.context_window:,}" if info.context_window else "?"
+            console.print(f"    {info.id}  [dim]{window}[/]")
+        if len(models) > 8:
+            console.print(f"    [dim]… `ramp models` lists all {len(models)}[/]")
+        if role is None:
+            console.print(f"[dim]route a role: ramp providers add {name} --role main --model <id>, or /model {name}/<id> in the TUI[/]")
+    else:
+        console.print(f"[yellow]not reachable yet:[/] {error}")
+
+
+async def _probe_provider(provider: ProviderConfig) -> tuple[bool, list[ModelInfo], str]:
+    """What the new provider serves, through the registry so the key and the wire are
+    the ones a session would use. Never raises: an unset key is a report, not a crash."""
+    from ramp.error.types import ConfigError
+
+    try:
+        registry = ProviderRegistry(Config(providers=[provider]), default_home() / "cache")
+    except ConfigError as exc:
+        return False, [], str(exc)
+    try:
+        models = await registry.models_for(provider.name)
+        snapshot = registry.discovery_snapshot(provider.name)
+    finally:
+        await registry.aclose()
+    if models:
+        return True, models, ""
+    error = snapshot.error if snapshot is not None and snapshot.error else "no models listed"
+    return False, [], error
 
 
 memory_app = typer.Typer(help="Inspect what ramp remembers between sessions.")

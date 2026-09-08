@@ -64,6 +64,14 @@ class TestSetBlock:
         assert loaded["model"]["roles"] == TREE
         assert loaded["model"]["default"] == "lan/unsloth--Qwen3.8-27B-NVFP4"
 
+    def test_an_empty_chain_is_a_list_not_null(self, config_file: Path) -> None:
+        """A bare `subagent:` is YAML null and `roles.subagent` must be a list, so the
+        file `ramp providers add --role` wrote on a fresh home did not load at all."""
+        set_block(config_file, "model", "roles", {"main": ["lan/qwen"], "subagent": []})
+        loaded = yaml.safe_load(config_file.read_text())
+
+        assert loaded["model"]["roles"] == {"main": ["lan/qwen"], "subagent": []}
+
     def test_every_comment_survives(self, config_file: Path) -> None:
         """The reason this module is 200 lines of line-walking instead of two of yaml."""
         before = comments(config_file.read_text())

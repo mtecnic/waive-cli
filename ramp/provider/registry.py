@@ -195,8 +195,11 @@ class ProviderRegistry:
         provider came back "unhealthy, auth required" and every model on it fell to
         the 8,192-token default window.
         """
-        if endpoint.wire.name == "openai":
+        if endpoint.wire.name == "openai" and endpoint.api_key is None:
             return await self._discovery.discover(endpoint.url)
+        # A key means a hosted service: OpenAI's own listing is 401 without it, so the
+        # unauthenticated probe reported "auth required" for a provider that was fully
+        # configured. Listing through the endpoint sends the key; nothing is cached.
         try:
             models = await endpoint.list_models()
         except LLMError as exc:

@@ -8,6 +8,11 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp providers add NAME [--url] [--api] [--key-env VAR | --key] [--role R --model ID]`
+  and `ramp providers list`. Presets for openrouter, openai, anthropic, gemini,
+  deepseek, groq, mistral and together; the key is referenced from the environment,
+  or pasted once and stored in a config file made private. The provider is probed
+  through the wire and key a session would use.
 - `harness-principles` skill (45 in the box): spec-first build discipline with a stage
   map, a design artifact whose commit hash is the approval, and a ready `pre_tool`
   hook that refuses writes under `acceptance/`, `tests/` and `design/`.
@@ -92,6 +97,9 @@ behind each entry and the reference it was modelled on.
 - The version has one source, `ramp/__init__.py`.
 
 ### Fixed
+- An OpenAI-compatible provider *with* a key now lists its models with the key.
+  The shared unauthenticated probe reported "auth required" for OpenAI's own
+  endpoint and every model on it fell to the default window.
 - Skills: a `SKILL.md` under a skill's `references/` no longer loads as a second
   skill; a corpus README is no longer a skill; a BOM before frontmatter parses;
   `skills.index_budget` is applied. Index descriptions are summarised to 160 chars

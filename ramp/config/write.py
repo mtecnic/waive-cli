@@ -188,6 +188,12 @@ def set_block(path: Path, section: str, key: str, block: dict[str, list[str]]) -
 def _render_block(key: str, block: dict[str, list[str]], indent: str) -> str:
     out = [f"{indent}{key}:"]
     for name, values in block.items():
+        if not values:
+            # A bare `name:` is YAML null, and `roles.name` must be a list: a config
+            # written this way failed to load at all. Found by `ramp providers add
+            # --role` on a fresh home, where the other two roles had no chain yet.
+            out.append(f"{indent}{indent}{name}: []")
+            continue
         out.append(f"{indent}{indent}{name}:")
         out.extend(f"{indent}{indent}{indent}- {_render(v)}" for v in values)
     return "\n".join(out) + "\n"
