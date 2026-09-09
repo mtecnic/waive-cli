@@ -13,8 +13,9 @@ systems work.
 
 ramp runs an agent against models you host. Every local server speaks the
 OpenAI-compatible API, so adding one is a URL; Anthropic, Gemini (and Vertex) and
-Bedrock are spoken in their own dialects behind the same seam, and the tests feed each
-wire the bytes the real API sent. It was built against a LAN of vLLM boxes — the
+Bedrock are spoken in their own dialects behind the same seam — one transport, one
+swappable dialect (a *wire*) per vendor — and the tests feed each wire the bytes the
+real API sent. It was built against a LAN of vLLM boxes — the
 largest a Qwen3.8-27B with a 262,144-token window — and a llama.cpp host, and most of
 what is in it is there because a specific run went wrong: the budget module exists
 because one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is
@@ -88,7 +89,9 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 
 ## What it does
 
-- **Edits code with 20 built-in tools.** `read_file`, `write_file`, `patch`,
+- **Edits code with 20 built-in tools** (`ramp tools` lists the 17 a default run
+  offers; `delegate`, `exit_plan` and `ask_user` are withheld until something wires
+  them up). `read_file`, `write_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
   `web_fetch`, `browser`, `code_intel`, `ask_user`. MCP servers add theirs on top,
@@ -107,7 +110,8 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
   stale on a re-render. ([browser](examples/browser/))
 - **Delegates into git worktrees.** A writing subagent gets a real worktree seeded
   from your *working* tree, untracked files included, and its diff is applied back.
-  Two subagents told to edit one file get a refusal, never a merge.
+  Two subagents told to edit one file are not merged: both run, the first
+  patch lands, and the second comes back as a named skip the parent has to answer for.
   ([delegation](examples/delegation/))
 - **Remembers across sessions.** Full-text search over every message, durable facts
   through `memory`, `ramp memory distill` to ask what a finished session taught, and an
@@ -168,8 +172,10 @@ flowchart LR
 ```
 
 Scanning is staged because probing every port over HTTP asks a question the TCP
-handshake already answered. Measured over one /24 with 26 neighbours and 13 ports: 260
-connect probes in 0.37 s, then 12 HTTP probes in 0.20 s. `--auto` adds one 16-token
+handshake already answered. Measured over one /24 with 26 neighbours across ten ports: 260
+connect probes in 0.37 s, then 12 HTTP probes in 0.20 s. The default port list is 13
+long today, so the same sweep is a third larger. A short completion per model is timed
+unless you pass `--no-bench`; `--auto` adds one 16-token
 completion per model to rank them. Roles are assigned lexicographically and the reasons
 are printed: `main` takes the largest window, `subagent` prefers a box `main` is not on,
 `mechanical` must still hold what `main` produces because its input is main's
@@ -228,7 +234,9 @@ Worked example: [goal-loops](examples/goal-loops/).
 
 ## Safety
 
-- **Four modes.** `safe` asks before anything that writes or runs, `dev` allows edits
+- **Four modes**, named `plan`, `manual`, `normal` and `auto` on `--mode` and in the
+  TUI badge; `safe` and `dev` are accepted as aliases for `manual` and `normal`.
+  `safe` asks before anything that writes or runs, `dev` allows edits
   inside the workspace and asks for the rest, `auto` asks for almost nothing, and
   `plan` withholds every mutating tool so investigating stays possible.
 - **Rules are `action` + `path_pattern` + `policy`,** matched in order, and a rule can
@@ -384,7 +392,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
-(`RAMP_MODEL__REASONING=low`). `ramp config --explain` describes all 77 keys — they
+(`RAMP_MODEL__REASONING=low`). `ramp config --explain` describes all 78 keys — they
 fall into 18 groups — and `ramp config --path` says which files were read.
 
 ```yaml
@@ -421,7 +429,8 @@ reads what was recorded. Records carry numbers and names — tokens, durations, 
 refs, tool names — never message text.
 
 **Web access** goes through a Sorted instance at `web.url`. For a different engine, set
-`web.enabled: false` and register a search MCP server instead.
+`web.enabled: false` and register a search MCP server instead. A public
+instance is configured out of the box, so `web_search` works without an account.
 
 **Plan mode** (`ramp run --plan`, `ramp tui --plan`, `/plan`) withholds every mutating
 tool. The model investigates, writes a plan, and calls `exit_plan`; `--execute` then
@@ -459,7 +468,10 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 `context/skills.py`.
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
-window; where a number had to be estimated the UI marks it with `~` rather than
+advertised window — but `model.context_window_cap` is what the budget actually spends
+against, and it defaults to 65,536. On a 262,144-token box that is deliberate and it is
+also surprising: raise it, or set a per-provider `context_window`, to use the whole
+window. Where a number had to be estimated the UI marks it with `~` rather than
 presenting an estimate as a measurement. *Evidence:* `provider/endpoint.py`.
 
 **One place answers "does this fit?".** Every site that builds a request costs it in
@@ -473,7 +485,8 @@ were counted in none of them, so an 85 % threshold on a 65k endpoint was really 
 at about 90 %. Estimating overshot the real payload by 42 %, and that slack came out of
 the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 
-**`max_tokens` is derived from the window.** A quarter of it, floored at 16,384 and
+**`max_tokens` is derived from the window** — from the budget's window, so the
+`context_window_cap` above feeds it. A quarter of that, floored at 16,384 and
 capped at 65,536, and the same number the budget reserves — an accounting that reserves
 one figure while the request asks for another is fiction. *Evidence:* across 5,949
 recorded tool calls the largest `write_file` carried 38,762 characters of arguments and
@@ -572,22 +585,22 @@ the tests execute, so a flag that changes fails the suite rather than rotting in
 |---|---|---|
 | [first-run](examples/first-run/) | Scanning a network and accepting the roles it proposes | getting-started, providers |
 | [providers](examples/providers/) | Local and hosted providers, role chains, key references | providers |
-| [headless-and-json](examples/headless-and-json/) | `ramp run --json`, exit codes, images in a prompt | headless |
+| [headless-and-json](examples/headless-and-json/) | `ramp run --json`, exit codes, images in a prompt | headless, automation, loops |
 | [tui-basics](examples/tui-basics/) | The interactive UI and every slash command | tui |
-| [permissions](examples/permissions/) | Modes, rules, approvals, checkpoints and undo | security |
+| [permissions](examples/permissions/) | Modes, rules, approvals, checkpoints and undo | security, headless |
 | [project-config](examples/project-config/) | `.ramp.yaml`, gated keys and `ramp trust` | project, security |
-| [hooks](examples/hooks/) | Five hooks: formatting, gating, context, notification | extensibility, security |
-| [skills](examples/skills/) | Writing a skill, installing one, reviewing proposals | extensibility |
-| [memory-and-distill](examples/memory-and-distill/) | Durable facts and what a finished session taught | observability |
+| [hooks](examples/hooks/) | Five hooks: formatting, gating, context, notification | extensibility, automation |
+| [skills](examples/skills/) | Writing a skill, installing one, reviewing proposals | extensibility, project |
+| [memory-and-distill](examples/memory-and-distill/) | Durable facts and what a finished session taught | project, extensibility |
 | [mcp](examples/mcp/) | A stdio server, an HTTP server, OAuth and trust | extensibility |
 | [delegation](examples/delegation/) | Subagents in worktrees, and what comes back | multi-agent |
-| [goal-loops](examples/goal-loops/) | `--until`, `--metric`, targets and plateaus | loops, automation |
-| [plan-mode](examples/plan-mode/) | Investigate, plan, then execute | headless, security |
-| [browser](examples/browser/) | Driving a page by role and name | extensibility |
-| [cron](examples/cron/) | Scheduled jobs and self-contained prompts | automation |
-| [archive](examples/archive/) | Mirroring conversations into a git repo | observability |
+| [goal-loops](examples/goal-loops/) | `--until`, `--metric`, targets and plateaus | loops, headless, automation |
+| [plan-mode](examples/plan-mode/) | Investigate, plan, then execute | security, headless |
+| [browser](examples/browser/) | Driving a page by role and name | automation |
+| [cron](examples/cron/) | Scheduled jobs and self-contained prompts | automation, headless |
+| [archive](examples/archive/) | Mirroring conversations into a git repo | automation, security |
 | [telemetry-and-usage](examples/telemetry-and-usage/) | Sinks, and reading the numbers back | observability |
-| [harness-principles](examples/harness-principles/) | Spec-first work with a guard hook | project |
+| [harness-principles](examples/harness-principles/) | Spec-first work with a guard hook | extensibility, security |
 
 ## Sources and credits
 
@@ -619,7 +632,7 @@ Design was studied in these projects and rebuilt here. None of their source is i
 
 ### Recorded traffic and test vectors
 
-- **opencode recordings** — the 14 files under `tests/fixtures/native/` are byte-for-byte response bodies from [`packages/llm/test/fixtures/recordings/`](https://github.com/anomalyco/opencode/tree/dev/packages/llm/test/fixtures/recordings) in opencode (MIT, Copyright (c) 2025 opencode), recorded 2026-04-28 by that project against the real Anthropic, Gemini and Bedrock APIs. `tests/fixtures/native/SOURCE.txt` names every file and the cassette and interaction it came from.
+- **opencode recordings** — the 14 recorded response bodies under `tests/fixtures/native/` (the other files there are the matching requests and `SOURCE.txt`) are byte-for-byte from [`packages/llm/test/fixtures/recordings/`](https://github.com/anomalyco/opencode/tree/dev/packages/llm/test/fixtures/recordings) in opencode (MIT, Copyright (c) 2025 opencode), recorded 2026-04-28 by that project against the real Anthropic, Gemini and Bedrock APIs. `tests/fixtures/native/SOURCE.txt` names every file and the cassette and interaction it came from.
 - **AWS SigV4 test vectors** — the credentials, timestamp and expected signatures in `tests/test_wire_bedrock.py` are from AWS's own signing suite, [`tests/aws-signing-test-suite/v4`](https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4) in awslabs/aws-c-auth (Apache-2.0).
 - **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Licence unverified: the Sorted page states none and links no repository.
 
@@ -676,7 +689,7 @@ The other 8 — `background-services`, `checkpoints-and-undo`, `delegating-work`
 - The [Model Context Protocol](https://modelcontextprotocol.io) specification (Anthropic) is what `ramp mcp` speaks to external servers.
 - [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
 - The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
-- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, jedi, playwright.
+- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi, playwright.
 
 `COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by feature, and `ARCH.md` credits each design principle to its source.
 

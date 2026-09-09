@@ -16,7 +16,9 @@ that, `ramp run` has somewhere to send a request.
 Scanning is staged, which is why it is quick: the kernel's neighbour table names the
 hosts worth probing, a TCP connect eliminates the dead ports, and only the survivors
 are asked for `/v1/models`. The run below looked at 6 hosts across 13 ports and asked
-one endpoint for its model list.
+one endpoint for its model list — that host count came from the author's network, and
+yours will differ, because the list is whatever your kernel's neighbour table holds
+plus anything in `discovery.scan_hosts`.
 
 The address in this example is `192.0.2.10`, a documentation address from RFC 5737.
 Nothing answers on it; substitute the address of your own server.

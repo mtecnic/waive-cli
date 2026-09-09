@@ -120,6 +120,15 @@ behind each entry and the reference it was modelled on.
 - The version has one source, `ramp/__init__.py`.
 
 ### Fixed
+- A session created from a `model.roles` config recorded no model. `start_session`
+  consulted only `model.default`, the key `roles:` superseded, so every session written
+  by `ramp scan --auto` or `ramp providers add --role` left the column empty and
+  `ramp run --json` opened its stream with `"model": ""` while the turns ran on the
+  chain's head.
+- `model.roles` now has a `ramp config --explain` description. It was the key the README
+  teaches first and the only one `--explain` would not describe; the guard that should
+  have caught it cannot fire, because the key defaults to an empty mapping and the
+  flattener drops those.
 - `ramp scan --auto` no longer assigns roles to a hosted provider. A configured
   OpenRouter entry put 428 hosted models into every role's chain and a free
   OpenRouter model became `main` ahead of four local boxes; the assignment pool is

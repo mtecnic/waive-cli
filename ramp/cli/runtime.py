@@ -1195,10 +1195,16 @@ class Runtime:
             if session is None:
                 raise ValueError(f"no session {session_id!r}")
         else:
+            # `model.default` is the pre-`roles` key. A config written by `ramp scan
+            # --auto` or `ramp providers add --role` sets only `model.roles`, so
+            # consulting `default` alone recorded no model at all: `ramp sessions`
+            # showed an empty column and `ramp run --json` opened its stream with
+            # `"model": ""` while every turn ran on the head of the chain.
+            chain = self.config.model.role_chain("main")
             session = await self.store.create_session(
                 workdir=str(self.workdir),
                 profile=self.config.profile,
-                model=model_ref or self.config.model.default,
+                model=model_ref or self.config.model.default or (chain[0] if chain else None),
             )
 
         loop = self.build_loop(session.id, model_ref)

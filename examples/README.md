@@ -27,7 +27,8 @@ Roles: `run`, `doc`, `file=`, `config`, `project`, `mcp`, `output`, `tui`.
 The model is scripted in the tests -- recorded SSE bytes served through
 `httpx.MockTransport`, below ramp's own parser -- so the suite is hermetic. Four of
 the README lines are re-run against a live endpoint by `tests/examples/test_live.py`
-when `RAMP_TEST_ENDPOINT` points at one.
+when `RAMP_TEST_ENDPOINT` points at one: a plain `ramp run`, the `--json` line from
+`headless-and-json`, `until` from `goal-loops`, and `plan` from `plan-mode`.
 
 ## Conventions
 

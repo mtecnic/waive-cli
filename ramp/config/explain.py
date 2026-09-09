@@ -18,6 +18,11 @@ from ramp.config.schema import Config
 
 DESCRIPTIONS: dict[str, str] = {
     # model
+    "model.roles": (
+        "Which models run each role, most preferred first: `main` holds the conversation, "
+        "`subagent` runs delegated work, `mechanical` summarises. Every role's list is its "
+        "own fallback chain. Set here, this supersedes `model.default` and `model.subagent`."
+    ),
     "model.default": "Model to use, as provider/name. `ramp models` lists them.",
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
     "model.retry_attempts": "Times the provider chain is retried before giving up.",

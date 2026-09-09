@@ -446,3 +446,28 @@ def test_credits_table_matches_skill_frontmatter() -> None:
 
     known = {d["name"] for d in skill_frontmatter()}
     assert not set(rows) - known, f"the table credits skills that are not packaged: {set(rows) - known}"
+
+
+def test_the_examples_table_tags_match_each_example() -> None:
+    """The Examples table's tags are the example's own, not a summary of them.
+
+    Eleven of the eighteen rows disagreed with the front matter in the file each row
+    links to -- `archive` was tagged `observability` where the example says
+    `automation, security` -- and nothing noticed, because the index inside
+    `examples/README.md` is generated from the front matter while this table was
+    written by hand.
+    """
+    import yaml
+
+    from tests.examples.corpus import FRONT, INDEXED
+
+    want = {}
+    for directory in INDEXED:
+        match = FRONT.match((directory / "README.md").read_text(encoding="utf-8"))
+        assert match, f"{directory.name} has no front matter"
+        want[directory.name] = ", ".join(yaml.safe_load(match.group(1))["tags"])
+
+    rows = re.findall(r"\| \[([\w-]+)\]\(examples/[\w-]+/\) \|[^|]*\|([^|]*)\|", README)
+    assert rows, "the README has no Examples table"
+    listed = {name: tags.strip() for name, tags in rows}
+    assert listed == want, "the Examples table disagrees with the examples' front matter"

@@ -426,3 +426,44 @@ class TestHealthOutlivesTheChain:
         one.health_for("lan").record_failure(LLMError(LLMErrorKind.PROVIDER_ERROR, "x"))
 
         assert not two.health_for("lan").in_cooldown()
+
+
+class TestASessionRecordsWhatWillRunIt:
+    """`model.default` is the key `roles:` superseded. Consulting it alone meant a
+    config written by `ramp scan --auto` -- roles, no default -- created sessions with
+    no model recorded: `ramp sessions` printed an empty column and `ramp run --json`
+    opened its stream with `"model": ""`, while every turn ran on the chain's head."""
+
+    async def test_the_role_chain_head_is_recorded_when_there_is_no_default(
+        self, workspace, isolated_home
+    ) -> None:
+        from ramp.cli.runtime import Runtime
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "model:\n  roles:\n    main:\n      - test/big\n      - test/small\n",
+            encoding="utf-8",
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            session, actor, _ = await runtime.start_session()
+            await actor.stop()
+            assert session.model == "test/big"
+        finally:
+            await runtime.aclose()
+
+    async def test_an_explicit_ref_still_wins(self, workspace, isolated_home) -> None:
+        from ramp.cli.runtime import Runtime
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "model:\n  default: test/configured\n  roles:\n    main:\n      - test/big\n",
+            encoding="utf-8",
+        )
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            session, actor, _ = await runtime.start_session(model_ref="test/asked-for")
+            await actor.stop()
+            assert session.model == "test/asked-for"
+        finally:
+            await runtime.aclose()
