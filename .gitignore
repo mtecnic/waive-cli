@@ -21,6 +21,8 @@ PLAN.md
 DEVLOG.md
 CLAUDE.local.md
 .claude/settings.local.json
+# Agent worktrees: six full copies of this repo live here during a fleet run.
+.claude/worktrees/
 # Verbatim system prompts of other products, kept for reference and never published.
 docs/system-prompts.md
 # Examples ship project config under its real name; re-admit it there only.
