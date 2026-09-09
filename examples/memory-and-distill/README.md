@@ -132,18 +132,31 @@ memory:
 
 ## Variations
 
-Show what would be kept without writing anything — the same completion, no side
-effects:
+Show what would be kept without writing anything. It is the same completion — the
+`+` lines below are the ones `--apply` prints — and the difference is the `✓` line,
+which is where the writing happens:
 
-```bash doc reason=illustrative
+```bash run id=dry-run
 ramp memory distill --dry-run
 ```
 
-Drop everything one session contributed, by its provenance suffix:
+```text output id=dry-run
++  Deploys only work from the staging box
++ create deploy-runbook (worked out over two sessions)
+```
 
-```bash doc reason=illustrative
-ramp memory forget "from session abc12345"
+Drop everything one session contributed, by the provenance suffix its lines carry.
+`<SESSION>` is the eight characters `ramp memory list` shows in the suffix:
+
+```bash run id=forget-session
+ramp memory forget "from session <SESSION>"
+```
+
+```text output id=forget-session
+✓ removed from project
 ```
 
 Verified by `test_add_list_and_forget_round_trip`,
-`test_distill_writes_provenance_and_stages_a_proposal`.
+`test_distill_writes_provenance_and_stages_a_proposal`,
+`test_dry_run_prints_the_same_facts_and_writes_nothing` and
+`test_forget_drops_a_whole_session_by_its_provenance`.

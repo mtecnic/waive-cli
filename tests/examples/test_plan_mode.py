@@ -26,7 +26,7 @@ RETRIED = '''"""The fetch helper, with three attempts and a timeout."""\n'''
 
 
 @pytest.fixture
-def plan_workspace(  # type: ignore[no-untyped-def]
+def plan_mode_workspace(  # type: ignore[no-untyped-def]
     scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
 ):
     """The example materialised, with the model's turns queued, cwd in the workspace."""
@@ -40,8 +40,8 @@ def plan_workspace(  # type: ignore[no-untyped-def]
     return make
 
 
-def test_plan_only_writes_the_plan_file(plan_workspace) -> None:  # type: ignore[no-untyped-def]
-    ws = plan_workspace(*scripts.plan_reply())
+def test_plan_only_writes_the_plan_file(plan_mode_workspace) -> None:  # type: ignore[no-untyped-def]
+    ws = plan_mode_workspace(*scripts.plan_reply())
     before = (ws / "fetch.py").read_bytes()
 
     result = CliRunner().invoke(app, argv(block("plan-mode", "plan")))
@@ -54,8 +54,8 @@ def test_plan_only_writes_the_plan_file(plan_workspace) -> None:  # type: ignore
     assert sorted(p.name for p in ws.iterdir() if p.is_file()) == ["PLAN.md", "fetch.py"]
 
 
-def test_a_project_write_is_refused_while_planning(plan_workspace) -> None:  # type: ignore[no-untyped-def]
-    ws = plan_workspace(*scripts.write_then_done("fetch.py", RETRIED))
+def test_a_project_write_is_refused_while_planning(plan_mode_workspace) -> None:  # type: ignore[no-untyped-def]
+    ws = plan_mode_workspace(*scripts.write_then_done("fetch.py", RETRIED))
     before = (ws / "fetch.py").read_bytes()
 
     result = CliRunner().invoke(app, argv(block("plan-mode", "refuse")))
@@ -65,9 +65,9 @@ def test_a_project_write_is_refused_while_planning(plan_workspace) -> None:  # t
     assert (ws / "fetch.py").read_bytes() == before, "a refused write leaves the file alone"
 
 
-def test_execute_lands_the_plan_and_does_the_work(plan_workspace) -> None:  # type: ignore[no-untyped-def]
+def test_execute_lands_the_plan_and_does_the_work(plan_mode_workspace) -> None:  # type: ignore[no-untyped-def]
     submit = scripts.exit_plan_call()[0]
-    ws = plan_workspace(submit, *scripts.write_then_done("fetch.py", RETRIED))
+    ws = plan_mode_workspace(submit, *scripts.write_then_done("fetch.py", RETRIED))
 
     result = CliRunner().invoke(app, argv(block("plan-mode", "execute")))
 
