@@ -11,9 +11,9 @@ them a season later.*
 | Measure | Value |
 |---|---|
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
-| Source | 38,700 LOC, 166 files, 18 packages (excl. vendored `ramp/skills/`; re-measured 2026-09-07 after the native wires) |
-| Tests | ~2,750 across 95 files, hermetic + random order, both 3.11 and 3.12 in CI; 3 opt-in live tests per hosted wire |
-| Built-in tools | 19 (2026-09-01: + `ask_user`, `code_intel`) · slash commands 25 · CLI subcommands 34 · config keys 63 |
+| Source | 43,216 LOC, 175 files (excl. vendored `ramp/skills/`; re-measured 2026-09-09) |
+| Tests | 3,772 across 126 files, hermetic + random order, both 3.11 and 3.12 in CI; 18 opt-in live tests |
+| Built-in tools | 20 · slash commands 25 · CLI commands 19 top-level + 29 in six groups · config keys 77 · packaged skills 45 · examples 18 |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
 
 ## Deliberate deviations from ARCH.md
@@ -684,6 +684,67 @@ so the files were never the gap. What follows closes the harness gaps the list e
     user's choice, the socket is not. Not done: a static shell-risk label for
     commands that bind (`http.server`, `nc -l`, `--host 0.0.0.0`) so the ask dialog
     could say so before the fact -- a new `FindingKind` and its preset wiring.
+
+## Examples the suite executes, and a README that cannot drift (2026-09-09)
+
+Three documents quoted three different counts of the same things. The README said 18
+built-in tools against 20 in `ramp/tool/builtin/`, "30 packaged skills" nine lines above
+"45 ship in the box", and ~2,100 tests against 3,052 collected; its command block was
+missing `ramp trust`, `ramp audit`, `ramp providers list` and most of `mcp`, `cron` and
+`skills`; `docs/CURRENT.md`'s own scorecard disagreed with both. Nothing checked any of
+it, which is how the drift accumulated unnoticed.
+
+1. **`examples/`, eighteen topics, executed rather than illustrated.** Each directory is
+   a README plus `home/` (what belongs under `~/.ramp`) and `workspace/` (what belongs in
+   the project, `.ramp.yaml` under its real name, re-admitted by a `.gitignore`
+   negation). Every fenced block declares a role in its info string and the suite acts on
+   it: `run` blocks are executed through `CliRunner` -- the README's own line, so prose
+   and behaviour cannot drift apart -- `doc reason=...` blocks are checked against the
+   Typer command tree but not run, `file=` blocks must equal the shipped file byte for
+   byte, `config`/`project`/`mcp` blocks validate against the pydantic schema with
+   `extra="forbid"`, `output` blocks are asserted against what the command printed, and
+   `tui` blocks must name real slash commands. A block with no role, two roles, or an
+   unknown attribute fails naming `file:line`. That rule is the whole design: the only
+   way to document something without testing it is to mark it `doc` with a reason, and
+   a README may not hold more `doc` blocks than `run` blocks.
+
+2. **99 test functions across 21 modules**, all hermetic. Scripted provider bytes stay
+   below the SSE parser; the network seams that are not the provider are patched by name
+   (`AutoDiscovery` for the scan, `_probe_provider` for `providers add`); the goal-metric
+   example runs against a real git repository with scripted edits, because the loop,
+   the revert and the guard are harness logic and only the edits are the model's. Four
+   of the same README lines re-run against a real endpoint under `-m live`.
+
+3. **`tests/test_readme.py` recomputes what the README claims.** Tool names from the
+   registry, skills and their frontmatter from the packaged directory, every
+   `ramp <group> <sub>` from the Typer tree, slash rows from the TUI registry, config
+   keys from `explain.DESCRIPTIONS`, the test count from a real collection, the Python
+   badge from `requires-python`, every relative link and heading anchor, and every
+   bash-fence line through the same command checker the examples use. The credits table
+   is checked row by row against each skill's frontmatter, so a skill added without a
+   `source:` line has to be one of ramp's own eight or the suite fails. One deliberate
+   exemption: inside the credits section a path is only resolved when it starts with one
+   of this repository's own directories, because that section names other projects'
+   files -- Hermes's `agent/file_safety.py` is not ours and never will be.
+
+4. **Credits, stated exactly.** The framing is no longer "no code was copied": four
+   things are carried over and each is labelled where it sits -- the 14 recorded provider
+   responses under `tests/fixtures/native/` are byte-for-byte from opencode (MIT), the
+   SigV4 vectors are AWS's own suite, `ramp/file/documents.py` is adapted from Sorted's
+   document converter (licence unverified, and marked so), and 37 of the 45 packaged
+   skills are other people's work. One prompt, the distillation review, borrows Hermes's
+   wording nearly verbatim and says so. pi and deepseek-harness are cited by name with no
+   URL because the repository records none; inventing one would be worse than the gap.
+
+Built by a fleet: a foundation agent, five example units, a README agent and a credits
+agent in isolated worktrees, each with an adversarial verifier and one fix round, then
+integration here. Two things that cost real time and are worth recording. The verifiers
+were told to pass only when every check was clean while also being told to assume the
+work was wrong, so all eleven verdicts came back failing; the mechanical gates, not the
+verdicts, are what established the work was sound, and the verdict text was useful as a
+defect list rather than as a gate. And the first fan-out died entirely when the model
+quota ran out mid-run, having written nothing to disk in seven worktrees, which is an
+argument for telling agents to commit early rather than to polish.
 
 ## Delegation-first (2026-09-01)
 

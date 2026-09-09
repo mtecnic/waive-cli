@@ -66,6 +66,24 @@ when `RAMP_TEST_ENDPOINT` points at one.
 <!-- index:begin -->
 | Example | Tags | What it shows |
 |---|---|---|
+| [archive](archive/) | automation, security | Mirror conversations into a git repo you own, local until you push |
+| [browser](browser/) | automation | Drive a real chromium: the accessibility tree is the address book |
+| [cron](cron/) | automation, headless | Schedule a self-contained prompt, run what is due, deliver the answer |
+| [delegation](delegation/) | multi-agent | Two subagents, two git worktrees, both diffs applied to your tree |
+| [first-run](first-run/) | getting-started, providers | From an empty ~/.ramp to an answered prompt: scan, assign the three roles, run |
+| [goal-loops](goal-loops/) | loops, headless, automation | Keep taking turns until a command passes or a measured number improves |
+| [harness-principles](harness-principles/) | extensibility, security | Spec-first discipline with a hook that keeps the writer out of the checks |
+| [headless-and-json](headless-and-json/) | headless, automation, loops | NDJSON on stdout, --until retrying against a real command, and an attached image |
+| [hooks](hooks/) | extensibility, automation | Five scripts on five lifecycle events, one of which refuses a tool call |
+| [mcp](mcp/) | extensibility | Register a stdio or HTTP MCP server and call its tools from a turn |
+| [memory-and-distill](memory-and-distill/) | project, extensibility | What ramp carries between sessions, and what a finished session leaves behind |
+| [permissions](permissions/) | security, headless | Modes, rules, protected paths, the audit trail, and undo after a scripted edit |
+| [plan-mode](plan-mode/) | security, headless | Investigate without writing, then approve the plan with one flag |
+| [project-config](project-config/) | project, security | What .ramp.yaml may do before ramp trust, and what it may never do |
+| [providers](providers/) | providers | Local endpoints, hosted wires, role chains, and keys referenced but never written |
+| [skills](skills/) | extensibility, project | Install a skill from a path, and review the edit a session proposed |
+| [telemetry-and-usage](telemetry-and-usage/) | observability | Spans and events to a JSONL file, and token totals per model |
+| [tui-basics](tui-basics/) | tui | What the interactive interface adds: 25 slash commands over the same event stream |
 <!-- index:end -->
 
 `_template/` is the shape a new example starts from; it is exercised by the tests and

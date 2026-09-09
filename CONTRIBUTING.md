@@ -19,7 +19,7 @@ your PATH (`search_files` is `rg --json`). Python 3.11 through 3.13; CI runs 3.1
 Every change must leave all of these clean; CI runs them on both interpreters.
 
 ```bash
-uv run ruff check ramp/ tests/ scripts/ evals/
+uv run ruff check ramp/ tests/ scripts/ evals/ examples/
 uv run mypy ramp/
 uv run python scripts/deadcode.py      # unreferenced symbols
 uv run python scripts/duplication.py   # the same logic in two files

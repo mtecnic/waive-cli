@@ -8,6 +8,18 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `examples/`: eighteen topic directories -- first run, providers, TUI, headless JSON,
+  permissions, project config, hooks, skills, memory and distillation, MCP, delegation,
+  goal loops, plan mode, browser, cron, archive, telemetry, harness principles -- each a
+  README plus the files it shows. `tests/examples/` executes them: 99 test functions
+  across 21 modules run the READMEs' own command lines through the CLI, start every
+  bundled MCP server, fire every hook script with a synthetic payload, and validate every
+  config block against the schema. A fenced block without a recognised role fails the
+  suite, so an untested example cannot ship.
+- `tests/test_readme.py`: the README's counts, links, commands and credit rows are
+  recomputed from the tree on every run. It exists because the README said 18 built-in
+  tools when there were 20, "30 packaged skills" nine lines above "45 ship in the box",
+  ~2,100 tests when the suite collected 3,052, and omitted six commands entirely.
 - A terminal command that leaves a process listening on the network is reported: in
   the tool result the model reads, on the TUI's activity line, and again at the end
   of the session for anything still up. Attribution is by process session id, so it
@@ -96,6 +108,13 @@ behind each entry and the reference it was modelled on.
   `SECURITY.md`, this changelog.
 
 ### Changed
+- README rewritten against the tree: badges, four Mermaid flows, the complete command
+  reference (19 top-level, 29 in six groups, 25 slash commands), eighteen design-choice
+  entries with the measurement behind each, a status section separating what is measured
+  from what is unverified, and a Sources and credits section crediting every borrowed
+  design, the recorded provider traffic, the AWS signing vectors and all 37 packaged
+  skills that are other people's work, with author, licence and source taken from each
+  file's frontmatter and checked against it by the suite.
 - `ramp skills <task>` is now `ramp skills list <task>`; `ramp skills` alone still lists.
 - `--dev` installs download chromium, because the suite drives a real browser.
 - The version has one source, `ramp/__init__.py`.

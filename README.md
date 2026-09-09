@@ -605,13 +605,88 @@ distillation review — borrows its wording nearly verbatim from Hermes Agent's
 every packaged skill without a `source:` line is one of ramp's own.
 
 <!-- credits:begin -->
+
+### Reference designs
+
+Design was studied in these projects and rebuilt here. None of their source is in this tree.
+
+- [Hermes Agent](https://hermes-agent.nousresearch.com) (Nous Research, MIT, [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)) — the narrow-waist tool set, skills, memory, cron, delegation and the prompt-cache discipline. Six modules name the file they follow: the protected-path deny set in `ramp/permission/protected.py` after `agent/file_safety.py`; the child-process environment allowlist in `ramp/util/env.py` after `tools/env_passthrough.py`; the memory distillation wording in `ramp/agent/distill.py` after `agent/background_review.py`; the skill-guard pattern families in `ramp/context/skill_guard.py` after `tools/skills_guard.py`; the shell-risk classifier in `ramp/tool/shell_risk.py` after `tools/approval.py`; the archive redaction rules in `ramp/archive/redact.py`; and the skills-hub install sequence in `ramp/context/skill_install.py`.
+- [OpenCode](https://opencode.ai) (anomalyco, MIT, [github.com/anomalyco/opencode](https://github.com/anomalyco/opencode)) — route decomposition, durable sessions, doom-loop detection, the event-driven UI, wildcard permission rules, the output store (`ramp/file/output_store.py`), the Route/Protocol/Auth wire split (`ramp/provider/wire/`), the Gemini schema subset, the Bedrock cache-point placement (`ramp/provider/wire/bedrock.py`), the context-overflow pattern list (`ramp/error/classifier.py`) and the MCP registration body.
+- Grok Build (xAI) — actor-isolated sessions, MCP-native tooling, two-pass compaction, optimistic file concurrency, persistent shell state, structured error kinds, and the `shell_access` / `exec_risk` / `security_findings` / `PermissionEvent` / trust designs (`ramp/tool/shell_risk.py`, `ramp/permission/findings.py`, `ramp/config/trust.py`).
+- pi — a reference implementation studied during design; no public URL recorded. `--mode json` (`ramp/cli/jsonl.py`), Gemini signature handling, the thinking-model list, the retry max-delay rule, one-shot overflow recovery (`ramp/agent/loop.py`) and the hook contract.
+- deepseek-harness — a reference implementation studied during design; no public URL recorded. The `$ENV:` / `$KEYRING:` credential references (`ramp/config/secrets.py`).
+- Claude Code (Anthropic) — the hook contract in `ramp/tool/hooks.py` converged on its shape.
+
+### Recorded traffic and test vectors
+
+- **opencode recordings** — the 14 files under `tests/fixtures/native/` are byte-for-byte response bodies from [`packages/llm/test/fixtures/recordings/`](https://github.com/anomalyco/opencode/tree/dev/packages/llm/test/fixtures/recordings) in opencode (MIT, Copyright (c) 2025 opencode), recorded 2026-04-28 by that project against the real Anthropic, Gemini and Bedrock APIs. `tests/fixtures/native/SOURCE.txt` names every file and the cassette and interaction it came from.
+- **AWS SigV4 test vectors** — the credentials, timestamp and expected signatures in `tests/test_wire_bedrock.py` are from AWS's own signing suite, [`tests/aws-signing-test-suite/v4`](https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4) in awslabs/aws-c-auth (Apache-2.0).
+- **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Licence unverified: the Sorted page states none and links no repository.
+
+### Skills in the box
+
+37 of the 45 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
+
+| Skill | Author | Source | Licence |
+|---|---|---|---|
+| `ast-grep` | Yeongyu Kim (code-yeongyu), adapted by Hermes Agent | [hermes-agent/optional-skills/software-development/ast-grep](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/ast-grep) | MIT |
+| `code-simplification` | Addy Osmani | [addyosmani/agent-skills/skills/code-simplification](https://github.com/addyosmani/agent-skills/tree/main/skills/code-simplification) | MIT |
+| `code-wiki` | Teknium (teknium1), Hermes Agent | [hermes-agent/optional-skills/software-development/code-wiki](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/code-wiki) | MIT |
+| `debugging-and-error-recovery` | Addy Osmani | [addyosmani/agent-skills/skills/debugging-and-error-recovery](https://github.com/addyosmani/agent-skills/tree/main/skills/debugging-and-error-recovery) | MIT |
+| `decision-brief` | Willard Moore | [hermes-agent/optional-skills/communication/one-three-one-rule](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/communication/one-three-one-rule) | MIT |
+| `deploy-a-worker` | Hermes Agent | [hermes-agent/optional-skills/web-development/cloudflare-temporary-deploy](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/web-development/cloudflare-temporary-deploy) | MIT |
+| `deprecation-and-migration` | Addy Osmani | [addyosmani/agent-skills/skills/deprecation-and-migration](https://github.com/addyosmani/agent-skills/tree/main/skills/deprecation-and-migration) | MIT |
+| `diagnosing-bugs` | Matt Pocock | [mattpocock/skills/skills/engineering/diagnosing-bugs](https://github.com/mattpocock/skills/tree/main/skills/engineering/diagnosing-bugs) | MIT |
+| `docker-management` | sprmn24 | [hermes-agent/optional-skills/devops/docker-management](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/devops/docker-management) | MIT |
+| `domain-modeling` | Matt Pocock | [mattpocock/skills/skills/engineering/domain-modeling](https://github.com/mattpocock/skills/tree/main/skills/engineering/domain-modeling) | MIT |
+| `github-auth` | Hermes Agent | [hermes-agent/skills/github/github-auth](https://github.com/NousResearch/hermes-agent/blob/4fcbe2d59c6b6daca8d64d67a7f71bb10dd89fa9/skills/github/github-auth/SKILL.md) | MIT |
+| `github-code-review` | Hermes Agent | [hermes-agent/skills/github/github-code-review](https://github.com/NousResearch/hermes-agent/blob/4fcbe2d59c6b6daca8d64d67a7f71bb10dd89fa9/skills/github/github-code-review/SKILL.md) | MIT |
+| `github-issue-to-pr` | Ben Barclay (benbarclay), Hermes Agent | [hermes-agent/skills/github/github-issue-to-pr](https://github.com/NousResearch/hermes-agent/blob/4fcbe2d59c6b6daca8d64d67a7f71bb10dd89fa9/skills/github/github-issue-to-pr/SKILL.md) | MIT |
+| `github-issues` | Hermes Agent | [hermes-agent/skills/github/github-issues](https://github.com/NousResearch/hermes-agent/blob/4fcbe2d59c6b6daca8d64d67a7f71bb10dd89fa9/skills/github/github-issues/SKILL.md) | MIT |
+| `github-pr-workflow` | Hermes Agent | [hermes-agent/skills/github/github-pr-workflow](https://github.com/NousResearch/hermes-agent/blob/4fcbe2d59c6b6daca8d64d67a7f71bb10dd89fa9/skills/github/github-pr-workflow/SKILL.md) | MIT |
+| `grounded-citations` | Hermes Agent + Teknium | [hermes-agent/skills/research/grounded-citations](https://github.com/NousResearch/hermes-agent/tree/main/skills/research/grounded-citations) | MIT |
+| `http-api-debugging` | eren-karakus0 | [hermes-agent/optional-skills/software-development/rest-graphql-debug](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/rest-graphql-debug) | MIT |
+| `humanizer` | blader | [blader/humanizer/SKILL.md](https://github.com/blader/humanizer/blob/main/SKILL.md) | MIT |
+| `i-have-adhd` | ayghri | [ayghri/i-have-adhd/skills/i-have-adhd](https://github.com/ayghri/i-have-adhd/tree/main/skills/i-have-adhd) | MIT |
+| `local-semantic-search` | Hermes Agent + Teknium | [hermes-agent/optional-skills/research/qmd](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/qmd) | MIT |
+| `loopy` | Forward Future | [Forward-Future/loopy/skills/loopy](https://github.com/Forward-Future/loopy/tree/main/skills/loopy) | MIT |
+| `make-interfaces-feel-better` | Jakub Krehel | [jakubkrehel/make-interfaces-feel-better/skills/make-interfaces-feel-better](https://github.com/jakubkrehel/make-interfaces-feel-better/tree/main/skills/make-interfaces-feel-better) | MIT |
+| `mcp-from-the-shell` | community | [hermes-agent/optional-skills/mcp/mcporter](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/mcp/mcporter) | MIT |
+| `node-debugging` | Hermes Agent | [hermes-agent/skills/software-development/node-inspect-debugger](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/node-inspect-debugger) | MIT |
+| `performance-optimization` | Addy Osmani | [addyosmani/agent-skills/skills/performance-optimization](https://github.com/addyosmani/agent-skills/tree/main/skills/performance-optimization) | MIT |
+| `python-debugpy` | Hermes Agent | [hermes-agent/skills/software-development/python-debugpy](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/python-debugpy) | MIT |
+| `requesting-code-review` | Hermes Agent (adapted from obra/superpowers + MorAlekss) | [hermes-agent/skills/software-development/requesting-code-review](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/requesting-code-review) | MIT |
+| `resolving-merge-conflicts` | Matt Pocock | [mattpocock/skills/skills/engineering/resolving-merge-conflicts](https://github.com/mattpocock/skills/tree/main/skills/engineering/resolving-merge-conflicts) | MIT |
+| `secrets-with-1password` | arceus77-7, enhanced by Hermes Agent | [hermes-agent/optional-skills/security/1password](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/security/1password) | MIT |
+| `security-and-hardening` | Addy Osmani | [addyosmani/agent-skills/skills/security-and-hardening](https://github.com/addyosmani/agent-skills/tree/main/skills/security-and-hardening) | MIT |
+| `simplify-code` | Hermes Agent (inspired by Claude Code /simplify) | [hermes-agent/skills/software-development/simplify-code](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/simplify-code) | MIT |
+| `spike` | Hermes Agent (adapted from gsd-build/get-shit-done) | [hermes-agent/skills/software-development/spike](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/spike) | MIT |
+| `systematic-debugging` | Hermes Agent (adapted from obra/superpowers) | [hermes-agent/skills/software-development/systematic-debugging](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/systematic-debugging) | MIT |
+| `test-driven-development` | Hermes Agent (adapted from obra/superpowers) | [hermes-agent/skills/software-development/test-driven-development](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/test-driven-development) | MIT |
+| `to-tickets` | Matt Pocock | [mattpocock/skills/skills/engineering/to-tickets](https://github.com/mattpocock/skills/tree/main/skills/engineering/to-tickets) | MIT |
+| `web-fetch` | FEUAZUR | [hermes-agent/optional-skills/research/scrapling](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/scrapling) | MIT |
+| `web-search` | gamedevCloudy | [hermes-agent/optional-skills/research/duckduckgo-search](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/duckduckgo-search) | MIT |
+
+The other 8 — `background-services`, `checkpoints-and-undo`, `delegating-work`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are ramp's own.
+
+### Dependencies and standards
+
+- [Playwright](https://playwright.dev) runs the `browser` tool on its Chromium; the page is addressed through its aria snapshot.
+- [ripgrep](https://github.com/BurntSushi/ripgrep) is the one non-Python requirement; `search_files` runs it.
+- The [Model Context Protocol](https://modelcontextprotocol.io) specification (Anthropic) is what `ramp mcp` speaks to external servers.
+- [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
+- The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
+- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, jedi, playwright.
+
+`COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by feature, and `ARCH.md` credits each design principle to its source.
+
 <!-- credits:end -->
 
 ## Development
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~3,200 tests, hermetic, random order
+uv run pytest tests/                  # ~3,800 tests, hermetic, random order
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
 uv run mypy ramp/

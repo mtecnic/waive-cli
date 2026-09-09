@@ -162,6 +162,19 @@ def _strip_inline_comments(body: str) -> str:
     return "\n".join(out)
 
 
+#: This repository's own top-level directories. Inside the credits section, only a
+#: path under one of these is ours to resolve; the rest belong to other projects.
+OURS = ("ramp/", "tests/", "docs/", "scripts/", "evals/", "examples/", ".github/")
+
+
+def credits_section() -> str:
+    """The text between the credits markers, or "" before the integrator splices it."""
+    begin, end = "<!-- credits:begin -->", "<!-- credits:end -->"
+    if begin not in README or end not in README:
+        return ""
+    return README[README.index(begin) + len(begin) : README.index(end)]
+
+
 def cited_path_exists(token: str) -> bool:
     """A path the prose or a diagram cites, resolved the way a reader would: from the
     repository root, from `ramp/`, or by its tail (`wire/openai.py` is
@@ -349,9 +362,20 @@ def test_every_relative_link_resolves() -> None:
 
 
 def test_every_cited_source_path_exists() -> None:
+    """Every repository path the README cites resolves.
+
+    The credits section is the one place that names *other* projects' files --
+    Hermes's `agent/file_safety.py` is not ours and never will be -- so there a
+    path is only checked when it starts with one of this repository's own
+    top-level directories. Everywhere else a bare `session/budget.py` still
+    resolves through `ramp/`, which is how the design-choice entries cite it.
+    """
     text = COMMENT.sub("", README)
     integrated = bool(examples_present())
+    credits = credits_section()
     for token in re.findall(r"`([\w./*-]*/[\w./*-]*)`", text):
+        if credits and token in credits and not token.startswith(OURS):
+            continue  # an upstream project's file, cited as the source of a design
         if token.startswith((".", "~", "/")):
             continue  # `~/.ramp/...`, `.ramp/skills/`: not repository paths
         if token.startswith("examples/") and not integrated:
