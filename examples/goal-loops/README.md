@@ -39,16 +39,35 @@ The loop stops when the command exits 0, not when the model says so. Turn 1 here
 changes nothing, `check.py` exits 1 and its message goes back to the model as the
 reason; turn 2 writes the file and the loop ends.
 
+The `output` blocks below are the run's real lines, checked in order. A line that is
+just `…` stands for output the block does not check, and a line that stops early stops
+where the value moves -- a duration, a generated id, today's date.
+
 ```bash run id=until
 ramp goal "write hello into greeting.txt" -C <DIR> --until "python3 until/check.py"
 ```
 
 ```text output id=until
 goal: write hello into greeting.txt
+up to 25 turns · until `python3 until/check.py` passes
+
+Nothing written yet.
+…
 — turn 1 not yet —
+▸ write_file
+  checkpoint 0563d48c9b85 (3 files)
+▸ write_file
+  ✓ created greeting.txt (1 lines, 6 bytes)
+done
+changed: greeting.txt
+…
 — turn 2 verified —
-goal met after 2 turns
+
+goal met after 2 turns · changed 1: greeting.txt
 ```
+
+The `…` lines are the per-turn counters (`2 steps · 0.0s · context 1%`) and the `(7ms)`
+each tool call carries.
 
 With `--metric` the goal is a number. `--minimize` says lower is better -- one of
 `--minimize` or `--maximize` is required, because a default direction would silently
@@ -64,11 +83,34 @@ ramp goal "lower the number in metric/data.txt" -C <DIR> \
 
 ```text output id=metric
 goal: lower the number in metric/data.txt
+up to 25 turns · minimize `python3 metric/bench.py` · baseline 10 · target ≤ 3 ·
+stop after 3 turns without improvement
+
+▸ write_file
+  checkpoint 0563d48c9b85 (3 files)
+▸ write_file
+  ✓ overwrote metric/data.txt (1 lines, 2 bytes)
+set 5
+changed: metric/data.txt
+…
 — turn 1 · 5 · kept (best 5 at turn 1) —
+…
+  ✓ overwrote metric/data.txt (1 lines, 2 bytes)
+  ✓ created extra.txt (1 lines, 5 bytes)
+set 9
+changed: metric/data.txt, extra.txt
+…
 — turn 2 · 9 · reverted (best 5 at turn 1) —
+…
 — turn 3 · 3 · kept (best 3 at turn 3) —
-goal met after 3 turns
+
+goal met after 3 turns · changed 2: metric/data.txt, extra.txt · best 3 at turn
+3 (baseline 10, -70.0%) · 2 kept, 1 reverted · target reached
+back to where the loop started: ramp undo 1
 ```
+
+The summary wraps at 80 columns, which is where `best 3 at turn` and `3 (baseline 10,
+-70.0%)` come apart. `ramp undo 1` is the baseline snapshot taken before turn 1.
 
 ## What to expect
 

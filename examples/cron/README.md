@@ -63,8 +63,13 @@ ramp cron add nightly "Update the dependency lockfile and report what changed." 
 
 ```text output id=add
 ✓ nightly
-— next run
+…
 ```
+
+The whole line is `✓ nightly (5c923a5b) — next run 2026-09-09 09:00`. The `output`
+blocks here are the command's real lines, checked in order; a line of `…` stands for
+output the block does not check, and a line stops early where the value moves -- an id
+generated when the job is added, a next run computed from today.
 
 The job is added with the current directory as its working directory; `-C` sets a
 different one.
@@ -74,12 +79,14 @@ ramp cron list
 ```
 
 ```text output id=list
-7f3c1a02
-deps-check
-0 9 * * 1
-nightly
-0 9 * * *
+ id        name        schedule   next run     runs  last
+ 7f3c1a02  deps-check  0 9 * * 1
+ nightly     0 9 * * *
 ```
+
+Each row carries `next run`, `runs` and `last` after the columns shown: the shipped job
+reads `09-14 09:00     4  ok` and the new one `09-09 09:00     0  —`. The `nightly` row
+starts with its generated id, which is why the block picks that row up at the name.
 
 Naming a job runs it now, whatever its schedule says -- the way to find out what the
 prompt actually does before leaving it unattended. The job's own working directory is
@@ -91,7 +98,11 @@ ramp cron run nightly
 
 ```text output id=now
 The lockfile was already current.
+The lockfile was already current.
 ```
+
+The answer really is printed twice: the headless renderer prints it as the turn
+streams, and `ramp cron run` prints the delivered text again once the job finishes.
 
 ## What to expect
 

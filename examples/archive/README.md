@@ -88,32 +88,40 @@ ramp archive sync
 ```
 
 ```text output id=sync
-✓ 1 session
-commit
+✓ 1 session · 2 messages · commit
 ```
+
+Two messages out of one `ramp run`: the prompt and the answer. The commit's short hash
+follows `commit` on the same line. The `output` blocks here are the command's real
+lines, checked in order; a line of `…` stands for a line the block does not check, and
+a line stops early where the value moves -- a hash, a path.
 
 ```bash run id=status
 ramp archive status
 ```
 
 ```text output id=status
-archiving
-on
-detail
-advanced
-repo
-yes
-pending
-0 messages
+ archiving  on
+ detail     advanced
+…
+ repo       yes
+ branch     main
+ remote     (local only)
+ push       no
+…
+ pending    0 messages
 ```
+
+The two elided rows are `path`, wherever `archive.path` points, and `head`, the short
+hash of the commit `sync` has just made.
 
 ## What to expect
 
 - **One file per session**, at `sessions/default/<year>/<month>/<session-id>.jsonl`.
   Its first line describes the session; every line after it is one message.
-- **The commit subject counts what went in** -- `archive: 1 session, 1 message` -- and
-  the body names the sessions by title. Titles are model-generated and reach git as
-  argv, never through a shell.
+- **The commit subject counts what went in** -- `archive: 1 session, 2 messages` for
+  the run above -- and the body lists each session by id and title. Titles are
+  model-generated and reach git as argv, never through a shell.
 - **The archive does not touch your git identity.** `user.name` and `user.email` come
   from `archive.author` as `git -c` flags on each invocation.
 - **A push failure is never fatal.** The commit stays local, the failure is printed,
