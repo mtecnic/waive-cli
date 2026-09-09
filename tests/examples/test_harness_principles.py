@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 from ramp.cli.main import app
 from tests.examples.corpus import argv, assert_output, block, output
+from tests.examples.test_permissions import chdir_workspace
 from tests.scripted import ScriptedProvider, text_turn, tool_turn
 
 IMPLEMENTATION = (
@@ -37,17 +38,17 @@ def guarded_project(
 ) -> Path:
     """The example's workspace with the scripted turn queued: the model writes the
     check it is about to be graded on, and then the implementation."""
-    workspace = example_workspace("harness-principles")
-    scripted_cli(
+    workspace = chdir_workspace(
+        scripted_cli,
+        example_workspace,
+        monkeypatch,
         "harness-principles",
         tool_turn(
             ("c1", "write_file", {"path": "tests/test_parser.py", "content": CHECK}),
             ("c2", "write_file", {"path": "src/parser.py", "content": IMPLEMENTATION}),
         ),
         text_turn("wrote the parser; the check under tests/ was refused"),
-        workspace=workspace,
     )
-    monkeypatch.chdir(workspace)
     return workspace
 
 

@@ -13,15 +13,23 @@ to ramp. The events, in the order a session meets them, are `session_start`,
 `user_prompt`, `pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and
 `session_end`.
 
-The contract is small enough to state whole. The command runs under `sh` in the
-workdir with the call as JSON on stdin -- `event`, `session_id`, `cwd`, and per event
-`tool_name`/`arguments`/`result`, `prompt`, `text` -- and with `RAMP_HOOK_EVENT` and
+The contract is small enough to state whole. ramp runs the command line under
+`/bin/bash -c` in the workdir with the call as JSON on stdin -- `event`, `session_id`,
+`cwd`, and per event `tool_name`/`arguments`/`result`, `prompt`,
+`text`/`iterations`/`files_changed`, `trigger` -- and with `RAMP_HOOK_EVENT` and
 `RAMP_SESSION_ID` in its environment; `{tool}`, `{path}`, `{args}` and `{result}` are
 substituted into the command line, shell-quoted, for one-liners. **Exit 2 blocks**: a
 `pre_tool` call is refused, a `user_prompt` turn is not started, a `turn_complete` is
 not final, and the model reads the hook's output as the reason. On any other event a
-non-zero exit is reported and the session carries on. Stdout that parses as a JSON
-object may carry `context` (appended to a `user_prompt` turn's prompt) or `reason`.
+non-zero exit is reported and the session carries on -- unless the hook sets
+`block_on_failure: true`, which makes any non-zero exit block on any event. The other
+per-hook key is `timeout`, 30 seconds by default. Stdout that parses as a JSON object
+may carry `context` (appended to a `user_prompt` turn's prompt) or `reason`.
+
+`bash` is what ramp spawns, not what these scripts are written in: the commands below
+all read `sh .ramp/hooks/<name>.sh`, so the scripts stay POSIX and portable while the
+command line itself may use a bashism. A machine with no `/bin/bash` runs no hooks at
+all.
 
 A hook gets a vetted environment rather than ramp's own, so the three variables these
 scripts read are named in `terminal.env_passthrough`. Without that they are simply
@@ -88,10 +96,13 @@ providers:
 model:
   default: lan/example-model
 
-# Five hooks, one per event worth an example. A hook runs under sh in the workdir with
-# the call as JSON on stdin and {tool} {path} {args} {result} substituted into the
-# command line, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt turn or a
-# turn_complete; on any other event a non-zero exit is reported and the turn goes on.
+# Five hooks, one per event worth an example. ramp runs a hook's command line under
+# /bin/bash -c in the workdir, with the call as JSON on stdin and {tool} {path} {args}
+# {result} substituted in, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt
+# turn or a turn_complete; on any other event a non-zero exit is reported and the turn
+# goes on -- unless the hook sets block_on_failure, which makes any non-zero exit block.
+# Each hook also has a timeout, 30 seconds by default. The scripts below are POSIX sh,
+# which is why every command line here calls sh rather than relying on the bash above.
 hooks:
   # Refuse writes under the checker's own paths. Byte-identical to the script the
   # harness-principles skill ships, so a project that adopts the discipline copies

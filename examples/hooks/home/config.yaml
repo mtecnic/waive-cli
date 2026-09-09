@@ -7,10 +7,13 @@ providers:
 model:
   default: lan/example-model
 
-# Five hooks, one per event worth an example. A hook runs under sh in the workdir with
-# the call as JSON on stdin and {tool} {path} {args} {result} substituted into the
-# command line, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt turn or a
-# turn_complete; on any other event a non-zero exit is reported and the turn goes on.
+# Five hooks, one per event worth an example. ramp runs a hook's command line under
+# /bin/bash -c in the workdir, with the call as JSON on stdin and {tool} {path} {args}
+# {result} substituted in, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt
+# turn or a turn_complete; on any other event a non-zero exit is reported and the turn
+# goes on -- unless the hook sets block_on_failure, which makes any non-zero exit block.
+# Each hook also has a timeout, 30 seconds by default. The scripts below are POSIX sh,
+# which is why every command line here calls sh rather than relying on the bash above.
 hooks:
   # Refuse writes under the checker's own paths. Byte-identical to the script the
   # harness-principles skill ships, so a project that adopts the discipline copies

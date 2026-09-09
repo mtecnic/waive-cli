@@ -26,6 +26,7 @@ from ramp.cli.main import app
 from ramp.session import events as ev
 from ramp.tool.hooks import HookEvent, HookOutcome, HookRunner, load_hooks
 from tests.examples.corpus import EXAMPLES, argv, assert_output, block, materialise, output
+from tests.examples.test_permissions import chdir_workspace
 from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
 
 HOOK_SCRIPTS: list[Path] = sorted(EXAMPLES.glob("*/workspace/.ramp/hooks/*.sh"))
@@ -219,9 +220,7 @@ def hooks_project(
     turn_complete hook would otherwise run `pytest -q` inside this test."""
 
     def make(*bodies: bytes) -> Path:
-        workspace = example_workspace("hooks")
-        scripted_cli("hooks", *bodies, workspace=workspace)
-        monkeypatch.chdir(workspace)
+        workspace = chdir_workspace(scripted_cli, example_workspace, monkeypatch, "hooks", *bodies)
         monkeypatch.setenv("TEST_CMD", "true")
         monkeypatch.setenv("NOTIFY_LOG", "sessions.log")
         return workspace

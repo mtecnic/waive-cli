@@ -158,9 +158,12 @@ permission:
 
 ## Variations
 
-Without `--yes`, an unattended run refuses every `ask`: the prompt reads an empty line
-from a pipe and treats it as "no". `--yes` pre-approves the prompts; it is a different
-statement from "nobody is here", and the two are decided separately.
+Without `--yes`, an unattended run refuses every `ask` -- and it refuses without
+reading anything. The headless prompt checks `stdin.isatty()` first and, on a pipe,
+returns an empty answer without printing the question; an empty answer is not "yes", so
+the call is denied. Feeding `y` in on stdin changes nothing. `--yes` pre-approves the
+prompts; it is a different statement from "nobody is here", and the two are decided
+separately.
 
 ```bash doc reason=interactive
 ramp run "run the migration script"

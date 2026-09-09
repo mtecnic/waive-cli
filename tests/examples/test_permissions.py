@@ -32,6 +32,28 @@ def _turn() -> tuple[bytes, bytes]:
     )
 
 
+def chdir_workspace(
+    scripted_cli: Callable[..., ScriptedProvider],
+    example_workspace: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    example: str,
+    *bodies: bytes,
+) -> Path:
+    """Build an example's workspace, queue its turns, and run from inside it.
+
+    This unit's one copy, imported by its other three modules rather than repeated in
+    each. The `chdir` is not incidental: `ramp audit`, `ramp checkpoints`, `ramp undo`,
+    `ramp trust` and `ramp config` have no `--dir`, so a test that stays in pytest's
+    working directory reads a different project than the README does. Filed as
+    `helper_requests[chdir_workspace]` for promotion into `tests/examples/conftest.py`
+    if another unit wants it.
+    """
+    workspace = example_workspace(example)
+    scripted_cli(example, *bodies, workspace=workspace)
+    monkeypatch.chdir(workspace)
+    return workspace
+
+
 @pytest.fixture
 def permissions_project(
     scripted_cli: Callable[..., ScriptedProvider],
@@ -39,13 +61,8 @@ def permissions_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Path:
     """The example's workspace as a git repository, with the CLI pointed at it and the
-    scripted turn queued. The README's commands are run from inside the project, so
-    the test is too -- `ramp audit`, `ramp checkpoints` and `ramp undo` have no
-    `--dir`."""
-    workspace = example_workspace("permissions")
-    scripted_cli("permissions", *_turn(), workspace=workspace)
-    monkeypatch.chdir(workspace)
-    return workspace
+    scripted turn queued."""
+    return chdir_workspace(scripted_cli, example_workspace, monkeypatch, "permissions", *_turn())
 
 
 def _rules(workspace: Path) -> str:

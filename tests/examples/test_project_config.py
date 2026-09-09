@@ -15,8 +15,10 @@ import pytest
 from typer.testing import CliRunner
 
 from ramp.cli.main import app
+from ramp.context.skills import SkillManager
 from tests.examples import scripts
 from tests.examples.corpus import argv, assert_output, block, output
+from tests.examples.test_permissions import chdir_workspace
 from tests.scripted import ScriptedProvider, text_turn
 
 ANSWER = "run make check, bump the version, tag it"
@@ -31,12 +33,14 @@ def project(
 ) -> Path:
     """The example's workspace, with two identical scripted answers queued: the
     README runs the same prompt before and after the grant."""
-    workspace = example_workspace("project-config")
-    scripted_cli(
-        "project-config", text_turn(ANSWER), text_turn(ANSWER), workspace=workspace
+    return chdir_workspace(
+        scripted_cli,
+        example_workspace,
+        monkeypatch,
+        "project-config",
+        text_turn(ANSWER),
+        text_turn(ANSWER),
     )
-    monkeypatch.chdir(workspace)
-    return workspace
 
 
 def _invoke(name: str) -> str:
@@ -81,14 +85,33 @@ def test_revoking_forgets_the_grant(project: Path, isolated_home: Path) -> None:
     assert "not trusted" in _invoke("show")
 
 
+def test_both_shipped_skills_parse_from_the_directories_the_grant_names(project: Path) -> None:
+    """`ramp trust --show` prints two `skills from:` lines; this is the other half of
+    that claim -- that each directory holds a file ramp actually reads as a skill.
+
+    Asserted here because nothing else does: the corpus guard globs `SKILL.md`, and
+    these two are flat files, which `parse_skill` accepts only when the frontmatter
+    declares a `name` or a `description`. Dropping either key turns the file into
+    ordinary markdown that is indexed by nothing and reported by no one.
+    """
+    manager = SkillManager([project / ".ramp" / "skills", project / "team-skills"])
+
+    skills = {skill.name: skill for skill in manager.load()}
+
+    assert set(skills) == {"deploy", "release-notes"}
+    for name, skill in skills.items():
+        assert skill.description.strip(), f"{name} would be indexed with no description"
+        assert skill.content.strip(), f"{name} has no body for `skill(action=view)` to return"
+
+
 def test_init_writes_the_last_fenced_block(
     scripted_cli: Callable[..., ScriptedProvider],
     example_workspace: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    workspace = example_workspace("project-config")
-    scripted_cli("project-config", *scripts.init_reply(), workspace=workspace)
-    monkeypatch.chdir(workspace)
+    workspace = chdir_workspace(
+        scripted_cli, example_workspace, monkeypatch, "project-config", *scripts.init_reply()
+    )
 
     printed = _invoke("init")
 
