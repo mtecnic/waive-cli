@@ -63,9 +63,11 @@ from ramp.provider.stream import (
     ToolCallStarted,
 )
 from ramp.session import budget as budgeting
+from ramp.session import demote
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.session.budget import Budget, schema_digest
+from ramp.session.context import ESTIMATE_CHARS_PER_TOKEN
 from ramp.session.images import attach as attach_images
 from ramp.session.message import Message, Role, ToolCallRecord, to_openai_messages
 from ramp.session.store import TRIMMED_FLAG, SessionStore, UsageRecord
@@ -174,11 +176,19 @@ class AgentLoop:
     #: endpoint's window, which is the only way one setting can serve a 65k box and a
     #: 262k one.
     max_response_tokens: int = 0
+    #: Share of the budget past which old tool output is sent as a stub. Below the
+    #: compaction threshold, so a session sheds bulk before it has to summarise.
+    demote_threshold: float = 0.6
+    demote_min_chars: int = 2_000
+    demote_min_reclaim_tokens: int = 2_000
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: The tool-set digest of the previous request, to notice when the cached
     #: prompt prefix ends. Per loop, so it resets with the session.
     _last_tools_digest: str | None = field(default=None, init=False)
+    #: Budget use at the last stubbing pass. The transcript must grow past this
+    #: before another pass may break the cached prefix again.
+    _demote_rearm: int = field(default=0, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
     #: Resolved paths tools vouched for via `ToolResult.images` -- see `_vouched_images`.
@@ -409,6 +419,13 @@ class AgentLoop:
                 plan=self.active_plan,
             )
             usage = await self._measure(history, system, resolved, note=note)
+
+            # Shed bulk before summarising. A stub keeps what the call was and names
+            # the way back to the full text; compaction is the heavier instrument and
+            # runs above it.
+            if await self._maybe_demote(session_id, history, usage):
+                history = await self.store.get_messages(session_id)
+                usage = await self._measure(history, system, resolved, note=note)
 
             if await self._maybe_compact(actor, session_id, history, usage):
                 history = await self.store.get_messages(session_id)
@@ -773,6 +790,47 @@ class AgentLoop:
         if self.max_response_tokens > 0:
             return self.max_response_tokens
         return budgeting.response_ceiling(resolved.context_window)
+
+    async def _maybe_demote(
+        self, session_id: str, history: list[Message], usage: Budget
+    ) -> bool:
+        """Send old tool output as a stub, when that buys enough to be worth it.
+
+        The hysteresis is the whole design. Every rewrite of history ends the
+        provider's cached prompt prefix -- the cache holds a byte prefix, and a
+        changed message in the middle invalidates everything after it -- so a pass
+        that reclaims a little costs more than it returns. Two guards: a pass must
+        clear `demote_min_reclaim_tokens`, and after one runs the transcript must grow
+        past the trigger again before another may. Between passes the render is
+        deterministic, so the prefix is stable and the cache refills.
+        """
+        threshold = self.demote_threshold
+        if threshold <= 0 or not usage.over(threshold):
+            return False
+        if usage.used <= self._demote_rearm:
+            return False
+        already = await self.store.stubbed_ids(session_id)
+        proposal = demote.plan(
+            history, min_chars=self.demote_min_chars, already=already
+        )
+        reclaimed = int(proposal.reclaimed_chars / ESTIMATE_CHARS_PER_TOKEN)
+        if not proposal or reclaimed < self.demote_min_reclaim_tokens:
+            # Re-arm anyway: nothing here is worth a cache break, and re-planning the
+            # same history every iteration is the waste invariant 15 exists to stop.
+            self._demote_rearm = usage.used + self.demote_min_reclaim_tokens
+            return False
+        await self.store.record_stubs(session_id, proposal.stubs)
+        self._demote_rearm = usage.used
+        log.info(
+            "sent %d older message(s) as stubs, reclaiming ~%s tokens; the cached "
+            "prompt prefix ends here and refills from this request",
+            len(proposal.stubs), f"{reclaimed:,}",
+        )
+        telemetry.event(
+            "demote", session=session_id,
+            messages=len(proposal.stubs), reclaimed_tokens=reclaimed,
+        )
+        return True
 
     async def _measure(
         self,

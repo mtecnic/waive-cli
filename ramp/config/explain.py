@@ -87,6 +87,19 @@ DESCRIPTIONS: dict[str, str] = {
     "agent.doom_thresholds": "Repeat counts that earn an advisory reminder.",
     "agent.doom_threshold": "Superseded by agent.doom_thresholds; still honoured.",
     "agent.doom_window": "How many recent calls are examined for repetition.",
+    "agent.demote_threshold": (
+        "Share of the budget past which old tool output is sent as a one-line stub "
+        "naming what ran and how to recover it. Below the compaction threshold, so a "
+        "long session sheds bulk before it has to summarise. 0 turns it off."
+    ),
+    "agent.demote_min_chars": (
+        "Smallest tool result or call argument worth stubbing. Below this the stub "
+        "costs about as much as the text it replaces."
+    ),
+    "agent.demote_min_reclaim_tokens": (
+        "How much a stubbing pass must reclaim to run at all. Rewriting history ends "
+        "the provider's cached prompt prefix, so a small saving is a net loss."
+    ),
     "agent.compaction_threshold": "Context fraction at which history is summarised (0.85 = 85%).",
     "agent.compaction_reserve_tokens": "Headroom kept so a summary itself cannot overflow.",
     "agent.max_parallel_tools": "Independent tool calls run at once in a single turn.",

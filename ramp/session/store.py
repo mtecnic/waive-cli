@@ -218,6 +218,24 @@ CREATE TABLE IF NOT EXISTS message_provider_state (
     PRIMARY KEY (message_id, key)
 );
 
+-- What an old message is sent as instead of its content, once it is worth less than
+-- the tokens it costs. A separate table rather than a rewrite of `messages.content`:
+-- `messages_fts` is maintained by triggers on that column, so rewriting it in place
+-- would re-index the stub and make the original unfindable -- breaking the very
+-- `session_search` recovery the stub points at. It would also destroy the original
+-- before `ramp archive` had synced it, and `to_archive()` is meant to be lossless.
+-- Keeping both means a stub is reversible: delete the row and the message is whole.
+CREATE TABLE IF NOT EXISTS message_stubs (
+    message_id      INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    session_id      TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('result', 'args', 'duplicate')),
+    stub            TEXT NOT NULL,
+    original_chars  INTEGER NOT NULL,
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_stubs_session ON message_stubs(session_id);
+
 -- One row per compaction attempt, opened before the work and closed after it.
 --
 -- The order is the point: the row is written first and `finished_at` set last, so a
@@ -682,24 +700,59 @@ class SessionStore:
         return await self._with_state([_row_to_message(row) for row in rows])
 
     async def _with_state(self, messages: list[Message]) -> list[Message]:
-        """Attach `message_provider_state` rows. One query for the batch: this runs
-        on every iteration's history load."""
+        """Attach `message_provider_state` and `message_stubs` rows. Two queries for
+        the batch: this runs on every iteration's history load."""
         ids = [m.id for m in messages if m.id is not None]
         if not ids:
             return messages
         marks = ",".join("?" * len(ids))
+        by_id = {m.id: m for m in messages}
         async with self.db.execute(
             f"SELECT message_id, key, value FROM message_provider_state"
             f" WHERE message_id IN ({marks})",
             ids,
         ) as cursor:
-            rows = await cursor.fetchall()
-        if not rows:
-            return messages
-        by_id = {m.id: m for m in messages}
-        for row in rows:
-            by_id[row["message_id"]].provider_state[row["key"]] = row["value"]
+            for row in await cursor.fetchall():
+                by_id[row["message_id"]].provider_state[row["key"]] = row["value"]
+        async with self.db.execute(
+            f"SELECT message_id, stub FROM message_stubs WHERE message_id IN ({marks})",
+            ids,
+        ) as cursor:
+            for row in await cursor.fetchall():
+                by_id[row["message_id"]].stub = row["stub"]
         return messages
+
+    async def record_stubs(self, session_id: str, stubs: list[tuple[int, str, str, int]]) -> None:
+        """Send these messages as a stub from now on. `(message_id, kind, stub, chars)`.
+
+        The content is left alone, so the archive, the transcript and the full-text
+        index keep the original and `clear_stubs` puts it back.
+        """
+        if not stubs:
+            return
+        now = datetime.now(UTC).isoformat()
+        await self.db.executemany(
+            "INSERT OR REPLACE INTO message_stubs"
+            "(message_id, session_id, kind, stub, original_chars, created_at)"
+            " VALUES (?,?,?,?,?,?)",
+            [(mid, session_id, kind, stub, chars, now) for mid, kind, stub, chars in stubs],
+        )
+        await self.db.commit()
+
+    async def clear_stubs(self, session_id: str) -> int:
+        """Restore every stubbed message in a session. Returns how many."""
+        cursor = await self.db.execute(
+            "DELETE FROM message_stubs WHERE session_id = ?", (session_id,)
+        )
+        await self.db.commit()
+        return int(cursor.rowcount or 0)
+
+    async def stubbed_ids(self, session_id: str) -> set[int]:
+        """Which messages are already stubbed, so a pass does not re-cost them."""
+        async with self.db.execute(
+            "SELECT message_id FROM message_stubs WHERE session_id = ?", (session_id,)
+        ) as cursor:
+            return {int(row["message_id"]) for row in await cursor.fetchall()}
 
     # --- archive bookkeeping ---------------------------------------------------------
 

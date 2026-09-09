@@ -8,7 +8,7 @@ by compaction, and are dropped on the way out to the model.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -96,6 +96,17 @@ class Message:
     #: block, a thought signature -- keyed by wire (`anthropic.thinking`, ...). Rows in
     #: `message_provider_state`; only assistant messages that had some carry any.
     provider_state: dict[str, str] = field(default_factory=dict)
+    #: What to send instead of `content`, once this message is worth less than the
+    #: tokens it costs to keep re-sending it. Rows in `message_stubs`; `content` is
+    #: never touched, so the transcript, the archive and `session_search` still hold
+    #: the original and the stub can be undone. Read here and by `message_text`
+    #: (what the budget counts) and nowhere else.
+    stub: str | None = None
+
+    @property
+    def sent(self) -> str:
+        """The text a provider receives for this message."""
+        return self.stub if self.stub is not None else self.content
 
     def to_openai(self) -> dict[str, Any]:
         """Render for the chat-completions API.
@@ -108,14 +119,19 @@ class Message:
 
         if self.role is Role.TOOL:
             payload["tool_call_id"] = self.tool_call_id or ""
-            payload["content"] = self.content
+            payload["content"] = self.sent
             return payload
 
         if self.role is Role.ASSISTANT and self.tool_calls:
             # The API requires content to be present but allows it to be null when
             # the turn was purely tool calls.
             payload["content"] = self.content or None
-            payload["tool_calls"] = [c.to_openai() for c in self.tool_calls]
+            # A stub on an assistant message caps its *arguments*: the file bodies a
+            # `write_file` carries are re-sent on every later request and were 42% of
+            # the bytes measured here. The stub holds the replacement JSON.
+            payload["tool_calls"] = [
+                c.to_openai() for c in (self._stubbed_calls() or self.tool_calls)
+            ]
             if self.provider_state:
                 # For the native wires, which translate it; the OpenAI wire strips
                 # it before sending (`ChatRequest.to_payload`). Only on a message
@@ -125,6 +141,28 @@ class Message:
 
         payload["content"] = self.content
         return payload
+
+    def _stubbed_calls(self) -> list[ToolCallRecord] | None:
+        """The capped form of this message's tool calls, or None to send them whole.
+
+        The stub is a JSON object mapping call id to the replacement `arguments`
+        string. Anything unparseable means send the calls as they are: a malformed
+        stub must never cost the model the record of what it did.
+        """
+        if self.stub is None or not self.tool_calls:
+            return None
+        try:
+            capped = json.loads(self.stub)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(capped, dict):
+            return None
+        return [
+            replace(call, arguments=capped[call.id])
+            if isinstance(capped.get(call.id), str)
+            else call
+            for call in self.tool_calls
+        ]
 
     @property
     def preview(self) -> str:

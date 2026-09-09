@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -282,9 +283,26 @@ class TestContextAccounting:
         with_args = Message(
             role=Role.ASSISTANT,
             content="hi",
-            tool_calls=[ToolCallRecord(id="a", name="write", arguments="x" * 400)],
+            tool_calls=[
+                ToolCallRecord(
+                    id="a", name="write", arguments=json.dumps({"content": "x" * 400})
+                )
+            ],
         )
         assert estimate_messages([with_args]) > estimate_messages([plain]) + 50
+
+    def test_a_malformed_argument_counts_as_what_is_actually_sent(self) -> None:
+        """`ToolCallRecord.to_openai` repairs an unparseable argument to `{}` before
+        it goes on the wire, so the window holds two characters and not four hundred.
+        Counting the stored string would be the same fiction as reserving one number
+        and requesting another."""
+        plain = Message(role=Role.ASSISTANT, content="hi")
+        malformed = Message(
+            role=Role.ASSISTANT,
+            content="hi",
+            tool_calls=[ToolCallRecord(id="a", name="write", arguments="x" * 400)],
+        )
+        assert estimate_messages([malformed]) < estimate_messages([plain]) + 20
 
     def test_hidden_messages_do_not_count(self) -> None:
         visible = [Message(role=Role.USER, content="x" * 100)]

@@ -7,6 +7,18 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- Old tool output is sent as a one-line stub once a session passes
+  `agent.demote_threshold`, naming what ran and how to get the full text back. A
+  message had two states, whole or hidden, so a result rode in every later request
+  byte-identical until compaction hid it -- and the cost compounds, since a result
+  arriving at turn 50 of 298 is charged on all 248 requests after it. Replayed over the
+  ten largest sessions recorded here it cuts 38.3% of the re-sent bytes, ~614,000
+  tokens. Oversized `write_file` and `patch` arguments are capped the same way, keeping
+  the path, and a repeated result points at the newest copy. Stubs live in their own
+  table: the content, the archive and the full-text index keep the original, so
+  `session_search` still finds it and a stub can be undone.
+
 ### Fixed
 - `ramp usage` reported `cache_read_tokens` as zero on every completion. The OpenAI
   dialect reports prompt-cache reuse in `prompt_tokens_details.cached_tokens` and the

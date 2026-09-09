@@ -64,12 +64,16 @@ def message_text(message: Message) -> str:
     """Everything in a message that will occupy context.
 
     Tool-call arguments count: a call carrying a large JSON payload consumes just as
-    much window as prose, and omitting it is how context accounting drifts.
+    much window as prose, and omitting it is how context accounting drifts. A stubbed
+    message counts as what is sent, not as what is stored -- the whole point of a stub
+    is that the original stays on disk and out of the window.
     """
-    parts = [message.content]
-    for call in message.tool_calls:
-        parts.append(call.name)
-        parts.append(call.arguments)
+    rendered = message.to_openai()
+    parts = [rendered.get("content") or ""]
+    for call in rendered.get("tool_calls") or []:
+        function = call.get("function") or {}
+        parts.append(str(function.get("name") or ""))
+        parts.append(str(function.get("arguments") or ""))
     return "\n".join(p for p in parts if p)
 
 

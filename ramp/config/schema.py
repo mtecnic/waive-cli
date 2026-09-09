@@ -324,6 +324,18 @@ class AgentConfig(BaseModel):
     # detection less sensitive than it has been all along.
     doom_window: int = 8
     compaction_threshold: float = 0.85
+    # Old tool output is sent as a one-line stub past this share of the budget, which
+    # sits below `compaction_threshold` so a session sheds bulk before it has to
+    # summarise. 0 disables it. Every stub names `session_search`, and the original
+    # content is never touched.
+    demote_threshold: float = 0.6
+    # Only results and call arguments at least this large. Measured on a real store:
+    # 37% of tool results are over 2,000 chars and they hold 84% of the bytes.
+    demote_min_chars: int = 2_000
+    # A pass must reclaim at least this many tokens to be worth running. Rewriting
+    # history ends the provider's cached prefix, so a small saving costs more than it
+    # returns; after a pass the transcript must grow past the trigger again.
+    demote_min_reclaim_tokens: int = 2_000
 
     @property
     def doom_chain(self) -> tuple[int, ...]:
