@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Support request</title>
+</head>
+<body>
+  <!-- Every control here has an accessible name, because the name is the address:
+       what the snapshot prints as `button "Send"` is what the model clicks with
+       role="button", name="Send". A bare <input> with no label has no name, and
+       nothing can address it. -->
+  <h1>Support request</h1>
+  <form id="request" onsubmit="return false">
+    <label for="message">Message</label>
+    <input id="message" name="message" type="text" aria-label="Message">
+    <button type="button" onclick="send()">Send</button>
+  </form>
+  <script>
+    function send() {
+      const text = document.getElementById('message').value;
+      document.title = 'Thanks';
+      document.body.innerHTML =
+        '<h1>Thanks</h1><p id="echo">We received: ' + text + '</p>';
+    }
+  </script>
+</body>
+</html>

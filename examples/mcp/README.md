@@ -1,0 +1,119 @@
+---
+title: MCP servers
+tags: [extensibility]
+needs: [none]
+tested-by: tests/examples/test_mcp.py
+---
+# MCP servers
+
+## What
+
+An MCP server is a process (or an HTTP endpoint) that lists tools and runs them.
+ramp registers one with `ramp mcp add`, connects to every registered server as a
+session starts, and puts each tool in the registry under `<server>__<tool>` -- so
+`calc`'s `add` reaches the model as `calc__add`, alongside the built-ins and gated
+by the same permission check as a shell command. Connection happens in the
+background: a server that is slow or dead delays its own tools, not the session.
+
+This example registers the stdio server in `workspace/`, lists what it offers, and
+registers a second server reached over HTTP with an OAuth login.
+
+## Files
+
+- [workspace/calc_server.py](workspace/calc_server.py) -- a stdio JSON-RPC server
+  with two tools, `add` and `multiply`; standard library only
+- [home/profiles/default/mcp_servers.yaml](home/profiles/default/mcp_servers.yaml) --
+  the registry `ramp mcp add` writes, under `~/.ramp/profiles/<profile>/`
+
+## Run
+
+Register the server. `add` takes the name, the executable and its arguments; nothing
+is spawned yet, and the entry is written to the profile's `mcp_servers.yaml`.
+
+```bash run id=add
+ramp mcp add calc python3 calc_server.py
+```
+
+```text output id=add
+registered calc
+```
+
+`ramp mcp list` is the one command that actually starts each server: it connects,
+prints how many tools came back and names them, then disconnects.
+
+```bash run id=list
+ramp mcp list
+```
+
+```text output id=list
+✓ calc — 2 tool(s)
+calc__add  Add two numbers
+calc__multiply  Multiply two numbers
+```
+
+An HTTP server takes `--url` instead of a command. With `--oauth`, ramp registers
+the client itself and stores the grant; the endpoint is not contacted until you log
+in.
+
+```bash run id=http
+ramp mcp add docs --url https://mcp.invalid/mcp --oauth
+```
+
+```text output id=http
+registered docs
+ramp mcp login docs
+```
+
+## What to expect
+
+The registry after the first command -- the shape `ramp mcp add` writes:
+
+```yaml file=home/profiles/default/mcp_servers.yaml
+servers:
+- name: calc
+  command: python3
+  args:
+  - calc_server.py
+  env: {}
+  enabled: true
+```
+
+The HTTP entry, with the trust tier written out. `trust` defaults to `full` for a
+process you started and `untrusted` for an endpoint on the network; an untrusted
+server's tool descriptions are capped in length and its results are framed as
+untrusted content before the model sees them.
+
+```yaml mcp
+servers:
+  - name: docs
+    url: https://mcp.invalid/mcp
+    auth: oauth
+    trust: untrusted
+    enabled: true
+```
+
+A server sees only the base environment allowlist plus what `--env` gives it, never
+ramp's whole environment. `ramp mcp remove <name>` unregisters one, and
+`enabled: false` keeps the entry while skipping the connection.
+
+## Variations
+
+`ramp mcp login` opens a browser at the server's authorization URL and waits for the
+redirect, so it needs a person; `--no-browser` prints the URL instead.
+
+```bash doc reason=interactive
+ramp mcp login docs
+```
+
+Any published server works the same way, whatever it is written in. This one is
+fetched from PyPI on first run, so the command is `uvx` and the argument is the
+package:
+
+```bash doc reason=network
+ramp mcp add fetch uvx mcp-server-fetch
+```
+
+Verified by `test_mcp_add_writes_the_shipped_registry`,
+`test_mcp_list_starts_the_server_and_names_its_tools`,
+`test_an_http_server_is_saved_with_its_oauth_flag`,
+`test_a_scripted_turn_calls_a_tool_the_server_provides`.

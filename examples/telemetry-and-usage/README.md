@@ -1,0 +1,104 @@
+---
+title: Telemetry and usage
+tags: [observability]
+needs: [none]
+tested-by: tests/examples/test_telemetry_and_usage.py
+---
+# Telemetry and usage
+
+## What
+
+Three things in the agent carry a number worth keeping: a provider request (which
+endpoint, how long, how many tokens), a tool call (which tool, how long, did it
+error), and a turn (how many iterations, how much context). Each site says so once,
+through `ramp/telemetry.py`, and every configured sink sees the same flat record.
+
+There are two readers. `telemetry.sinks: [jsonl]` appends those records to
+`~/.ramp/telemetry.jsonl` for anything that tails a file; `ramp usage` reports the
+totals ramp keeps in its own database for every completion, whether or not a sink is
+configured. A record carries names, counts and durations -- never a prompt, a tool's
+arguments or a model's text, which is what makes the file safe to ship somewhere else.
+
+## Files
+
+- [home/config.yaml](home/config.yaml) -- the JSONL sink and JSON logging, under
+  `~/.ramp`
+
+## Run
+
+Do some work. Nothing about the command changes: the sink is configuration, and a
+ramp with no sinks pays a dictionary build per span and nothing else.
+
+```bash run id=run
+ramp run --quiet "say hello"
+```
+
+```text output id=run
+hello
+```
+
+Then read the totals back. `--by` groups by `model` (the row key is
+`provider/model`), by `day` or by `session`; `--since` takes `24h`, `7d`, `30d` or
+`all`. The columns are requests, failed, then the prompt, completion, cache-read,
+cache-write and reasoning token totals and the wall time.
+
+```bash run id=usage
+ramp usage --since all --by model
+```
+
+```text output id=usage
+requests
+failed
+total
+```
+
+## What to expect
+
+The configuration that turns the file on:
+
+```yaml file=home/config.yaml
+# What goes under ~/.ramp. The address is a documentation address (RFC 5737),
+# not a machine on any network: replace it with your endpoint.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+
+model:
+  default: lan/example-model
+
+# Spans and events to ~/.ramp/telemetry.jsonl, one record per line, flushed as each
+# one ends. `telemetry.jsonl_path` moves the file; `otlp` needs ramp[otel] and
+# telemetry.otlp_endpoint. With no sinks, ramp measures and discards.
+telemetry:
+  sinks: [jsonl]
+
+# ramp's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
+# that reads it. Still redacted.
+logging:
+  format: json
+```
+
+And what one turn writes to `~/.ramp/telemetry.jsonl`. A `span` carries a
+`duration_ms` and an `ok`; an `event` is a fact with no duration. The request span
+comes first, then the usage event for the completion it carried, then the turn:
+
+```json output id=telemetry
+{"kind": "span", "name": "provider.request", "ok": true}
+{"kind": "event", "name": "usage"}
+{"kind": "span", "name": "turn", "ok": true}
+```
+
+Every record also carries `ts` (wall clock, ISO-8601 UTC), the `session` id, and an
+`attrs` object -- `endpoint` and `model` on a request, `tool` on a tool call.
+
+## Variations
+
+`--by session` groups by run rather than model, which is how a single expensive
+session is found:
+
+```bash doc reason=illustrative
+ramp usage --since 30d --by session
+```
+
+Verified by `test_a_turn_is_written_to_the_jsonl_sink`,
+`test_usage_reports_the_completion_the_run_made`.

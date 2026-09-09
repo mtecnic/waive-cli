@@ -1,0 +1,73 @@
+"""examples/telemetry-and-usage: one scripted turn, then both readers.
+
+The sink is process-wide -- `telemetry.configure` at the composition root -- so this
+module puts it back to nothing after every test rather than leaving a file handle
+pointed at a deleted tmp directory for whatever the random order runs next.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from ramp import telemetry
+from ramp.cli.main import app
+from tests.examples.corpus import argv, assert_output, block, output
+from tests.scripted import text_turn
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_sinks() -> Iterator[None]:
+    yield
+    telemetry.configure([])
+
+
+def _run_one_turn(scripted_cli, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """The README's first command, run inside the example's own workspace."""
+    scripted_cli("telemetry-and-usage", text_turn("hello"), workspace=workspace)
+    monkeypatch.chdir(workspace)
+    result = CliRunner().invoke(app, argv(block("telemetry-and-usage", "run")))
+    assert result.exit_code == 0, result.output
+    assert_output(output("telemetry-and-usage", "run"), result.output)
+
+
+def test_a_turn_is_written_to_the_jsonl_sink(
+    scripted_cli, example_workspace, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """`telemetry.sinks: [jsonl]` and nothing else: the records land in the ramp home,
+    in the order the work happened, carrying names and numbers only."""
+    ws = example_workspace("telemetry-and-usage")
+    _run_one_turn(scripted_cli, ws, monkeypatch)
+
+    written = isolated_home / "telemetry.jsonl"
+    assert written.is_file(), "the sink writes under the ramp home by default"
+    text = written.read_text(encoding="utf-8")
+    assert_output(output("telemetry-and-usage", "telemetry"), text)
+
+    records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    request = next(r for r in records if r["name"] == "provider.request")
+    assert request["attrs"]["endpoint"] == "test"
+    assert isinstance(request["duration_ms"], float)
+    assert all("say hello" not in json.dumps(r) for r in records), (
+        "a record carries names, counts and durations -- never the conversation"
+    )
+
+
+def test_usage_reports_the_completion_the_run_made(
+    scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """`ramp usage` reads ramp's own database, so it answers whether or not a sink is
+    configured; the row is grouped `provider/model`."""
+    ws = example_workspace("telemetry-and-usage")
+    _run_one_turn(scripted_cli, ws, monkeypatch)
+
+    monkeypatch.setenv("COLUMNS", "100")  # or rich truncates the key column to fit 80
+    result = CliRunner().invoke(app, argv(block("telemetry-and-usage", "usage")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("telemetry-and-usage", "usage"), result.output)
+    assert "test/test" in result.output, "the row key is the provider and model that answered"

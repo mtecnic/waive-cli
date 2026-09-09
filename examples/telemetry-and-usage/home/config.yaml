@@ -1,0 +1,19 @@
+# What goes under ~/.ramp. The address is a documentation address (RFC 5737),
+# not a machine on any network: replace it with your endpoint.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+
+model:
+  default: lan/example-model
+
+# Spans and events to ~/.ramp/telemetry.jsonl, one record per line, flushed as each
+# one ends. `telemetry.jsonl_path` moves the file; `otlp` needs ramp[otel] and
+# telemetry.otlp_endpoint. With no sinks, ramp measures and discards.
+telemetry:
+  sinks: [jsonl]
+
+# ramp's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
+# that reads it. Still redacted.
+logging:
+  format: json
