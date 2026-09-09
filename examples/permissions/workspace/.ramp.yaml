@@ -1,0 +1,12 @@
+# A project config. `permission` is not a gated key: this file takes effect whether
+# or not the directory has been trusted, because it can only make ramp ask more
+# often, never less.
+permission:
+  # Lower than the home's `dev`. Raising it here would be logged and ignored.
+  mode: safe
+  rules:
+    # A project file may tighten and nothing else: a rule whose policy is `auto` is
+    # dropped when the file is loaded, so this list can only ever refuse.
+    - action: write
+      path_pattern: "**/*.lock"
+      policy: deny

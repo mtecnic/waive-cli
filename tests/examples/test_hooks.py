@@ -20,10 +20,12 @@ from typing import Any
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
+from ramp.cli.main import app
 from ramp.session import events as ev
 from ramp.tool.hooks import HookEvent, HookOutcome, HookRunner, load_hooks
-from tests.examples.corpus import EXAMPLES, materialise
+from tests.examples.corpus import EXAMPLES, argv, assert_output, block, materialise, output
 from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
 
 HOOK_SCRIPTS: list[Path] = sorted(EXAMPLES.glob("*/workspace/.ramp/hooks/*.sh"))
@@ -57,7 +59,62 @@ CASES: dict[str, list[HookCase]] = {
         HookCase(HookEvent.PRE_TOOL, "write_file", {"path": "src/x.py", "content": "x"}),
         HookCase(HookEvent.PRE_TOOL, "patch", {"path": "docs/secret/notes.md"}),
     ],
+    "guard-paths.sh": [
+        HookCase(HookEvent.PRE_TOOL, "write_file", {"path": "tests/x.py", "content": "x"}, blocked=True),
+        HookCase(HookEvent.PRE_TOOL, "patch", {"path": "src/x.py"}),
+        # The prefixes are configuration, not a constant: GUARD_PATHS replaces the
+        # default list outright, which is how one script guards a different layout.
+        HookCase(
+            HookEvent.PRE_TOOL,
+            "write_file",
+            {"path": "spec/parser.md", "content": "x"},
+            blocked=True,
+            env={"GUARD_PATHS": "spec/"},
+        ),
+    ],
+    "format.sh": [
+        HookCase(
+            HookEvent.POST_TOOL,
+            "write_file",
+            {"path": "a.py"},
+            setup=lambda ws: (ws / "a.py").write_text("x = 1   \ny = 2\t\n", encoding="utf-8"),
+            check=lambda ws, _: _assert_text(ws / "a.py", "x = 1\ny = 2\n"),
+        ),
+    ],
+    "tests-must-pass.sh": [
+        HookCase(
+            HookEvent.TURN_COMPLETE,
+            fields={"text": "done"},
+            blocked=True,
+            env={"TEST_CMD": "false"},
+        ),
+        HookCase(HookEvent.TURN_COMPLETE, fields={"text": "done"}, env={"TEST_CMD": "true"}),
+    ],
+    "inject-context.sh": [
+        HookCase(
+            HookEvent.USER_PROMPT,
+            fields={"prompt": "what changed?"},
+            check=lambda _, outcome: _assert_in("current branch:", outcome.context),
+        ),
+    ],
+    "notify.sh": [
+        HookCase(
+            HookEvent.SESSION_END,
+            env={"NOTIFY_LOG": "{workspace}/notify.log"},
+            check=lambda ws, _: _assert_in(
+                "session s9 ended", (ws / "notify.log").read_text(encoding="utf-8")
+            ),
+        ),
+    ],
 }
+
+
+def _assert_text(path: Path, expected: str) -> None:
+    assert path.read_text(encoding="utf-8") == expected, path.read_text(encoding="utf-8")
+
+
+def _assert_in(needle: str, haystack: str) -> None:
+    assert needle in haystack, f"{needle!r} not in {haystack!r}"
 
 
 def example_of(script: Path) -> str:
@@ -146,3 +203,58 @@ async def test_the_template_hook_refuses_a_write_through_the_loop(harness, isola
     assert "off limits" in result.result.content
     assert not (workspace / "secret" / "key.txt").exists()
     assert provider.turns == 2, "the model was sent the refusal and answered"
+
+
+TIDY = 'def render(items):\n    return ", ".join(items)   \n'
+
+
+@pytest.fixture
+def hooks_project(
+    scripted_cli: Callable[..., ScriptedProvider],
+    example_workspace: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., Path]:
+    """`make(*bodies)` -> the hooks workspace as a git repository, with the CLI
+    pointed at it. `TEST_CMD` and `NOTIFY_LOG` are the README's own line: the
+    turn_complete hook would otherwise run `pytest -q` inside this test."""
+
+    def make(*bodies: bytes) -> Path:
+        workspace = example_workspace("hooks")
+        scripted_cli("hooks", *bodies, workspace=workspace)
+        monkeypatch.chdir(workspace)
+        monkeypatch.setenv("TEST_CMD", "true")
+        monkeypatch.setenv("NOTIFY_LOG", "sessions.log")
+        return workspace
+
+    return make
+
+
+def test_the_guard_hook_refuses_a_write_through_the_cli(hooks_project) -> None:  # type: ignore[no-untyped-def]
+    workspace = hooks_project(
+        tool_turn(
+            ("c1", "write_file", {"path": "tests/test_render.py", "content": "assert True\n"})
+        ),
+        text_turn("the guard refused the write; the checker owns that path"),
+    )
+
+    result = CliRunner().invoke(app, argv(block("hooks", "guard")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("hooks", "guard"), result.output)
+    assert not (workspace / "tests" / "test_render.py").exists()
+    assert "session " in (workspace / "sessions.log").read_text(encoding="utf-8"), (
+        "the session_end hook appended a line"
+    )
+
+
+def test_the_format_hook_strips_trailing_whitespace(hooks_project) -> None:  # type: ignore[no-untyped-def]
+    workspace = hooks_project(
+        tool_turn(("c1", "write_file", {"path": "src/app.py", "content": TIDY})),
+        text_turn("rewrote the renderer"),
+    )
+
+    result = CliRunner().invoke(app, argv(block("hooks", "format")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("hooks", "format"), result.output)
+    assert (workspace / "src" / "app.py").read_text(encoding="utf-8") == TIDY.replace("   \n", "\n")

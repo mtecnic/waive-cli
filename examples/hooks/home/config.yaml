@@ -1,0 +1,49 @@
+# What goes under ~/.ramp. The address is a documentation address (RFC 5737),
+# not a machine on any network: replace it with your endpoint.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+
+model:
+  default: lan/example-model
+
+# Five hooks, one per event worth an example. A hook runs under sh in the workdir with
+# the call as JSON on stdin and {tool} {path} {args} {result} substituted into the
+# command line, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt turn or a
+# turn_complete; on any other event a non-zero exit is reported and the turn goes on.
+hooks:
+  # Refuse writes under the checker's own paths. Byte-identical to the script the
+  # harness-principles skill ships, so a project that adopts the discipline copies
+  # one file rather than reimplementing the rule.
+  - event: pre_tool
+    tools: [write_file, patch, terminal]
+    command: "sh .ramp/hooks/guard-paths.sh"
+
+  # Put the branch in front of the model before it reads the prompt. Stdout that
+  # parses as a JSON object may carry "context", which is appended to the prompt.
+  - event: user_prompt
+    command: "sh .ramp/hooks/inject-context.sh"
+
+  # Strip trailing whitespace from whatever was just written. post_tool cannot block:
+  # the write already happened, so this repairs rather than refuses.
+  - event: post_tool
+    tools: [write_file, patch]
+    command: "sh .ramp/hooks/format.sh {path}"
+
+  # The turn is not over while $TEST_CMD fails. Exit 2 sends the model back with the
+  # output as the reason; the turn's iteration limit still bounds the loop.
+  - event: turn_complete
+    command: "sh .ramp/hooks/tests-must-pass.sh"
+
+  # One line per finished session, appended to $NOTIFY_LOG.
+  - event: session_end
+    command: "sh .ramp/hooks/notify.sh"
+
+terminal:
+  # A hook, like the agent's shell and every MCP server, gets a vetted environment
+  # rather than ramp's own -- a keyring password has no business reaching a formatter.
+  # These three are the names this example's hooks read.
+  env_passthrough:
+    - TEST_CMD
+    - NOTIFY_LOG
+    - GUARD_PATHS

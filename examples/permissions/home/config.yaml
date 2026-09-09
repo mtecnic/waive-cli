@@ -1,0 +1,39 @@
+# What goes under ~/.ramp. The address is a documentation address (RFC 5737),
+# not a machine on any network: replace it with your endpoint.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+
+model:
+  default: lan/example-model
+
+permission:
+  # dev: reads and file edits proceed, shell and deletes ask. The other presets are
+  # safe (edits ask too), auto (shell proceeds) and plan (nothing mutating is even
+  # offered). A project's .ramp.yaml may move this down, never up.
+  mode: dev
+  # A rule beats the preset for the action and path it names. When two rules match,
+  # the more specific pattern wins -- not the first or the last declared.
+  rules:
+    - action: write
+      path_pattern: "**/*.generated.*"
+      policy: deny
+    - action: bash
+      policy: ask
+  # Shell-risk findings that may run unasked where the policy is already `auto`.
+  # Empty means every finding asks, and an unattended run refuses it. The deny tier --
+  # pinned access to a protected path -- is never accepted, whatever is listed here.
+  accept_findings:
+    - opaque_shell
+  # Extra paths no tool may read or write, in any mode, on top of the built-in set
+  # (.env files, ssh and gpg keys, ~/.aws/credentials, ramp's own state).
+  protect:
+    - "**/deploy/*.pem"
+  # Exemptions from the built-in set. Empty here: widening it is the one direction
+  # that gives a guarantee away.
+  unprotect: []
+
+agent:
+  # A git snapshot before the first mutating call of a turn, so `ramp undo` can put
+  # the tree back. Off means no checkpoints and nothing for undo to restore.
+  checkpoint_enabled: true
