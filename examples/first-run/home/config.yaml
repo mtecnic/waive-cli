@@ -1,0 +1,11 @@
+providers:
+  - {name: lan10, url: "http://192.0.2.10:8000"}
+
+model:
+  roles:
+    main:
+      - lan10/Qwen3.8-27B-NVFP4
+    subagent:
+      - lan10/Qwen3.8-27B-NVFP4
+    mechanical:
+      - lan10/Qwen3.8-27B-NVFP4

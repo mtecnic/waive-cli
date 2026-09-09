@@ -1,0 +1,23 @@
+# Two OpenAI-compatible servers on the same network. The addresses are documentation
+# addresses (RFC 5737); replace them with your own.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+  - name: lan2
+    url: http://192.0.2.11:8000
+
+model:
+  # One ordered list per role. The first ref is the primary, the rest are that
+  # role's fallbacks -- failover is per role, not per process.
+  roles:
+    main:
+      - lan/Qwen3.8-27B-NVFP4
+      - lan2/qwen3.6-35b
+    subagent:
+      - lan2/qwen3.6-35b
+      - lan/Qwen3.8-27B-NVFP4
+    mechanical:
+      - lan2/qwen3.6-35b
+      - lan/Qwen3.8-27B-NVFP4
+  # Tried again only after every endpoint in the chain has refused. 1 disables it.
+  retry_attempts: 2

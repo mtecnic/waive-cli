@@ -1,0 +1,107 @@
+---
+title: First run
+tags: [getting-started, providers]
+needs: [none]
+tested-by: tests/examples/test_first_run.py
+---
+# First run
+
+## What
+
+Going from an empty `~/.ramp` to an answered prompt. `ramp scan` finds the
+OpenAI-compatible servers on the network, `--auto` ranks them and assigns the three
+roles, and `--yes` writes the result to `~/.ramp/config.yaml` without asking. After
+that, `ramp run` has somewhere to send a request.
+
+Scanning is staged, which is why it is quick: the kernel's neighbour table names the
+hosts worth probing, a TCP connect eliminates the dead ports, and only the survivors
+are asked for `/v1/models`. The run below looked at 6 hosts across 13 ports and asked
+one endpoint for its model list.
+
+The address in this example is `192.0.2.10`, a documentation address from RFC 5737.
+Nothing answers on it; substitute the address of your own server.
+
+## Files
+
+- [home/config.yaml](home/config.yaml) -- what `ramp scan --auto --yes` wrote. It is
+  the whole configuration: three roles pointing at the one endpoint that was found.
+
+## Run
+
+```bash run id=scan
+ramp scan --auto --yes
+```
+
+```text output id=scan
+1 endpoint(s) across 6 host(s) x 13 port(s)
+…
+new endpoints
+  lan10      http://192.0.2.10:8000
+proposed roles
+  main        lan10/Qwen3.8-27B-NVFP4
+  subagent    lan10/Qwen3.8-27B-NVFP4
+  mechanical  lan10/Qwen3.8-27B-NVFP4
+```
+
+Each role prints the reason it was ranked where it was: `main` takes the largest
+context window, `subagent` prefers an endpoint `main` is not on, and `mechanical`
+takes what is left provided it can still hold what `main` produces. With one endpoint
+reachable, all three land on it and the reason says so.
+
+Then a prompt. `--quiet` prints the final answer and nothing else, which is what makes
+`ramp run` usable in a pipe.
+
+```bash run id=hello
+ramp run --quiet "say hello"
+```
+
+```text output id=hello
+Hello. ramp is wired up.
+```
+
+## What to expect
+
+`ramp scan --auto --yes` writes exactly this file, and the test that runs the command
+above compares the two byte for byte:
+
+```yaml file=home/config.yaml
+providers:
+  - {name: lan10, url: "http://192.0.2.10:8000"}
+
+model:
+  roles:
+    main:
+      - lan10/Qwen3.8-27B-NVFP4
+    subagent:
+      - lan10/Qwen3.8-27B-NVFP4
+    mechanical:
+      - lan10/Qwen3.8-27B-NVFP4
+```
+
+Names are derived from the address, so `192.0.2.10` becomes `lan10`; a second port on
+the same host gets its own name rather than sharing one. The refs are short model
+names, not the paths a vLLM box reports in `/v1/models` -- the endpoint is asked what
+it serves and the ref is resolved against that answer.
+
+Everything else is a default. There is no `model.default` key: an explicit `roles`
+tree supersedes it, and `ramp models` prints the tree it is using.
+
+## Variations
+
+`ramp models` re-probes every configured provider and lists what each one serves with
+the role it runs, so it is the command that tells you whether the config still matches
+the network. It needs the endpoints to answer, so it is not run by the tests.
+
+```bash doc reason=network
+ramp models
+```
+
+`ramp tui` opens the interactive interface on the same runtime and the same
+configuration. See [tui-basics](../tui-basics/).
+
+```bash doc reason=interactive
+ramp tui
+```
+
+Verified by `test_scan_auto_writes_the_configuration_this_example_ships`,
+`test_the_first_prompt_is_answered_by_the_assigned_role`.
