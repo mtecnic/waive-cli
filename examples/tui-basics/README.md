@@ -26,8 +26,10 @@ to configure that is specific to it.
 ## Run
 
 The TUI is interactive, so what is run here is the three commands whose output the
-panels mirror. `/tools` shows this table -- every tool, the set it belongs to, and the
-permission action it asks for:
+panels mirror. `/tools` shows this table -- every tool, the set it belongs to, the
+permission action it asks for, and the first sentence of its description cut at 60
+characters. 17 rows on a default configuration; the elisions below stand for
+the rows this page does not repeat:
 
 ```bash run id=tools
 ramp tools
@@ -35,11 +37,22 @@ ramp tools
 
 ```text output id=tools
 tool            set       permission  description
-list_dir        file      read
-patch           file      edit
-read_file       file      read
-search_files    file      read
+browser         web       network     Drive a real browser: open a page, read
+…
+list_dir        file      read        List the contents of a directory
+…
+patch           file      edit        Replace text in a file
+…
+terminal        terminal  bash        Run a shell command in the workspace
+todo            planning  none        Track a multi-step task
+…
+write_file      file      write       Create a new file or completely replace
 ```
+
+The count is not a claim about ramp in general: `ramp tools` prints what the registry
+makes *available*, so a withheld toolset (plan mode) or a connected MCP server changes
+it. The test asserts the printed rows against `runtime.registry.available()` and the
+number in the sentence above against the same list.
 
 A prompt answered headlessly creates the same kind of session the TUI creates:
 
@@ -60,39 +73,46 @@ ramp sessions
 
 ```text output id=sessions
 id        updated      messages  title
+…
 ```
+
+One row per session, newest first. The elided row is the run above: an eight-character
+session id, the local time it was last written, `2` messages -- the prompt and the
+answer -- and an em dash where no title has been generated yet. The test matches that
+shape rather than the timestamp, which is not something an assertion may read.
 
 ## What to expect
 
-Every slash command the interface answers. `/help` prints this list, generated from the
-dispatch table, so it cannot drift from what exists:
+Every slash command the interface answers, with the argument form each one takes.
+`/help` renders exactly these lines -- name padded to 22 columns, then the summary --
+from the dispatch table, so the list cannot drift from what exists:
 
 ```text tui
-/approve    standing approvals for this session
-/archive    mirror conversations to a git repo
-/clear      start a fresh session (ctrl+l)
-/compact    summarise history now
-/context    where the context window is going
-/density    how much room the transcript gets
-/diff       changes since the last checkpoint
-/effort     how hard the model thinks when it thinks
-/goal       work toward a goal across many turns
-/help       show this list
-/init       draft a project instruction file for this repo
-/last       reprint the last run of tool output in full
-/memory     show, add or forget facts
-/mode       how much ramp may do without asking (shift+tab cycles)
-/model      list models, switch, or borrow one from an address
-/models     assign a model to each role
-/plan       toggle plan mode (investigate only)
-/processes  background processes the agent started
-/reasoning  the thinking behind the last answer
-/search     find things said in earlier sessions
-/sessions   recent sessions
-/skills     skills, and what a task matches
-/think      show or change how the model thinks
-/tools      tools by group, and what is withheld
-/undo       revert to the last checkpoint
+/approve [action [finding...]|clear] Standing approvals for this session
+/archive [on|off|simple|advanced] Mirror conversations to a git repo
+/clear                 Start a fresh session (ctrl+l)
+/compact               Summarise history now
+/context               Where the context window is going
+/density [compact|normal|airy|auto] How much room the transcript gets
+/diff                  Changes since the last checkpoint
+/effort [default|low|medium|high] How hard the model thinks when it thinks
+/goal [--turns N] [--until CMD] <goal> Work toward a goal across many turns
+/help                  Show this list
+/init [notes] | /init write Draft a project instruction file for this repo
+/last                  Reprint the last run of tool output in full
+/memory [add|forget]   Show, add or forget facts
+/mode [name]           How much ramp may do without asking (shift+tab cycles)
+/model [ref | host[:port]] List models, switch, or borrow one from an address
+/models                Assign a model to each role
+/plan [off|done]       Toggle plan mode (investigate only)
+/processes [log|kill <id>] Background processes the agent started
+/reasoning             The thinking behind the last answer
+/search [--here] <words> Find things said in earlier sessions
+/sessions              Recent sessions
+/skills [task]         Skills, and what a task matches
+/think [off|low|hybrid|high | effort <level>] Show or change how the model thinks
+/tools                 Tools by group, and what is withheld
+/undo [yes]            Revert to the last checkpoint
 ```
 
 Two of these are one dial rather than two. Permission mode and plan mode are separate
@@ -116,4 +136,5 @@ ramp tui --dir ~/code/myproject --plan
 Verified by `test_the_tools_table_is_what_the_tools_panel_shows`,
 `test_a_headless_prompt_is_listed_as_a_session`,
 `test_the_readme_lists_every_slash_command`,
-`test_every_documented_command_answers_in_the_running_app`.
+`test_every_documented_read_only_command_answers_in_the_running_app`,
+`test_the_help_block_is_what_help_renders`.

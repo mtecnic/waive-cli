@@ -9,6 +9,7 @@ turn, and this example never has an endpoint.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,11 @@ from ramp.tui.widgets import Notice
 from tests.examples.corpus import argv, assert_output, block, blocks, output, readme_of
 from tests.scripted import text_turn
 
+#: `id  updated  messages  title` as `ramp sessions` prints one row of it. The
+#: timestamp is matched by shape only -- an assertion that read the clock would be
+#: true for as long as nobody ran the suite across a minute boundary.
+tui_basics_session_row = re.compile(r"^\s*[0-9a-f]{8}\s+\d\d-\d\d \d\d:\d\d\s+2\s+—", re.M)
+
 #: Commands that only read state. Everything left out either starts a turn or probes
 #: an endpoint, and this example is hermetic.
 tui_basics_read_only = (
@@ -30,13 +36,16 @@ tui_basics_read_only = (
 )
 
 
-def _slash_names() -> list[str]:
-    """The `/name` of every line in the README's one `tui` block."""
+def _help_block() -> list[str]:
+    """The lines of the README's one `tui` block, which is `/help`'s own rendering."""
     tui_blocks = [b for b in blocks(readme_of("tui-basics")) if b.role == "tui"]
     assert len(tui_blocks) == 1, "the README should carry exactly one tui block"
-    return [
-        line.split()[0][1:] for line in tui_blocks[0].body.splitlines() if line.startswith("/")
-    ]
+    return [line for line in tui_blocks[0].body.splitlines() if line.startswith("/")]
+
+
+def _slash_names() -> list[str]:
+    """The `/name` of every line in that block."""
+    return [line.split()[0][1:] for line in _help_block()]
 
 
 def test_the_tools_table_is_what_the_tools_panel_shows(
@@ -51,6 +60,15 @@ def test_the_tools_table_is_what_the_tools_panel_shows(
 
     assert result.exit_code == 0, result.output
     assert_output(output("tui-basics", "tools"), result.output)
+    # A row starts at column 1; rich wraps a long description onto lines indented
+    # under the description column, and the header is the first row.
+    printed = [m.group(1) for m in re.finditer(r"^ (\S+) ", result.output, re.M)][1:]
+    assert printed == sorted(printed), "the table is one row per tool, in name order"
+    stated = re.search(r"(\d+) rows on a default configuration", readme_of("tui-basics").read_text())
+    assert stated is not None, "the README no longer states how many rows the table has"
+    assert len(printed) == int(stated.group(1)), (
+        f"the README says {stated.group(1)} rows; `ramp tools` printed {len(printed)}"
+    )
 
 
 def test_a_headless_prompt_is_listed_as_a_session(
@@ -68,11 +86,25 @@ def test_a_headless_prompt_is_listed_as_a_session(
     listed = CliRunner().invoke(app, argv(block("tui-basics", "sessions")))
     assert listed.exit_code == 0, listed.output
     assert_output(output("tui-basics", "sessions"), listed.output)
+    assert tui_basics_session_row.search(listed.output), (
+        "the elided row the README describes -- 8-character id, timestamp, 2 messages, "
+        f"em dash for the missing title -- is not in:\n{listed.output}"
+    )
 
 
 def test_the_readme_lists_every_slash_command() -> None:
     """A command added to ramp and not to the README is a command nobody finds."""
     assert _slash_names() == sorted(c.name for c in COMMANDS.commands)
+
+
+def test_the_help_block_is_what_help_renders() -> None:
+    """The block is `/help`'s own text, so a reworded summary or a changed argument
+    form fails here rather than going out of date in silence. `ramp/tui/commands.py`
+    builds each line as the usage padded to 22 columns, then the summary."""
+    assert _help_block() == [
+        f"{(c.usage or '/' + c.name):<22} {c.summary}"
+        for c in sorted(COMMANDS.commands, key=lambda c: c.name)
+    ]
 
 
 async def test_every_documented_read_only_command_answers_in_the_running_app(

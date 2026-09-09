@@ -24,8 +24,8 @@ Addresses here are documentation addresses (RFC 5737). Nothing answers on them.
 
 - [home/config.yaml](home/config.yaml) -- two local endpoints, a role tree with a
   fallback for each role, and `retry_attempts`
-- [home/config.hosted.yaml](home/config.hosted.yaml) -- four hosted providers across
-  three wires, with keys referenced and never written
+- [home/config.hosted.yaml](home/config.hosted.yaml) -- four hosted providers, one
+  per wire, with keys referenced and never written
 
 ## Run
 
@@ -38,12 +38,17 @@ ramp providers add lan --url http://192.0.2.10:8000
 ```
 
 ```text output id=add-lan
-added lan (http://192.0.2.10:8000, openai) to
+✓ added lan (http://192.0.2.10:8000, openai) to
+…
   key: unset
-serves 1 model
+✓ http://192.0.2.10:8000 serves 1 model
     Qwen3.8-27B-NVFP4  262,144
-route a role: ramp providers add lan
+route a role: ramp providers add lan --role main --model <id>, or /model
+lan/<id> in the TUI
 ```
+
+The elided line is the config file the entry was written to. The last suggestion wraps
+at 80 columns; it is one command, and `<id>` is one of the model ids just listed.
 
 `--role` with `--model` puts a ref at the front of that role's chain, leaving the rest
 of the chain in place. `--role` without `--model` is refused: a role has to point at
@@ -54,8 +59,12 @@ ramp providers add lan2 --url http://192.0.2.11:8000 --role subagent --model qwe
 ```
 
 ```text output id=add-role
-added lan2 (http://192.0.2.11:8000, openai) to
-subagent now runs lan2/qwen3.6-35b first
+✓ added lan2 (http://192.0.2.11:8000, openai) to
+…
+  key: unset
+✓ subagent now runs lan2/qwen3.6-35b first
+✓ http://192.0.2.11:8000 serves 1 model
+    qwen3.6-35b  131,072
 ```
 
 A hosted preset is one word when its environment variable is exported. The key never
@@ -67,9 +76,17 @@ ramp providers add openrouter
 ```
 
 ```text output id=add-hosted
-added openrouter (https://openrouter.ai/api, openai) to
+✓ added openrouter (https://openrouter.ai/api, openai) to
+…
   key: from $OPENROUTER_API_KEY
+✓ https://openrouter.ai/api serves 1 model
+    qwen/qwen3-235b-a22b  262,144
+…
 ```
+
+`key: from $OPENROUTER_API_KEY` is the whole report on the credential: where to read
+it, never a prefix of the value. The trailing elision is the same `route a role:`
+suggestion `add-lan` printed.
 
 `ramp providers list` says where each key comes from and never what it is.
 
@@ -83,9 +100,9 @@ lan   http://192.0.2.10:8000  openai  unset
 lan2  http://192.0.2.11:8000  openai  unset
 ```
 
-The same listing over the hosted configuration shows the three wires and the two ways
-a credential is referenced -- an environment variable, the OS keyring -- plus Bedrock,
-which signs each request instead of carrying a key at all.
+The same listing over the hosted configuration shows all four wires and the two ways
+a credential is referenced -- an environment variable, the OS keyring. Bedrock is the
+fourth wire and references nothing: it signs each request instead of carrying a key.
 
 ```bash run id=list-hosted
 cp ~/.ramp/config.hosted.yaml ~/.ramp/config.yaml

@@ -34,19 +34,34 @@ ramp scan --auto --yes
 
 ```text output id=scan
 1 endpoint(s) across 6 host(s) x 13 port(s)
-…
+
+name   address          model                  ctx  tok/s  connect
+lan10  192.0.2.10:8000  Qwen3.8-27B-NVFP4  262,144     48      0ms
+
 new endpoints
   lan10      http://192.0.2.10:8000
+
 proposed roles
   main        lan10/Qwen3.8-27B-NVFP4
+              largest context window (262,144) at 48 tok/s
   subagent    lan10/Qwen3.8-27B-NVFP4
+              48 tok/s; only one endpoint is reachable, so subagents will queue
+behind the orchestrator
   mechanical  lan10/Qwen3.8-27B-NVFP4
+              fastest that can hold main's 262,144 window (48 tok/s)
+…
 ```
 
-Each role prints the reason it was ranked where it was: `main` takes the largest
-context window, `subagent` prefers an endpoint `main` is not on, and `mechanical`
-takes what is left provided it can still hold what `main` produces. With one endpoint
-reachable, all three land on it and the reason says so.
+That is the whole run, wrapped at 80 columns -- which is why the `subagent` reason
+breaks across two lines here. The elided last line is `✓ wrote` and the path, which is
+`~/.ramp/config.yaml` unless `RAMP_HOME` says otherwise.
+
+Every role prints the reason it was ranked where it was, and the three reasons are
+three different rules: `main` takes the largest context window, `subagent` prefers an
+endpoint `main` is not on -- the measured throughput knee belongs to one server, so a
+subagent sharing the orchestrator's box is a queue rather than parallelism -- and
+`mechanical` takes what is left provided it can still hold what `main` produces. With
+one endpoint reachable all three land on it, and each reason says so in its own terms.
 
 Then a prompt. `--quiet` prints the final answer and nothing else, which is what makes
 `ramp run` usable in a pipe.

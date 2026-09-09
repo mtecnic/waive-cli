@@ -2,7 +2,7 @@
 
 Every command here is the README's own line, run through `CliRunner` against the
 scripted `test` endpoint. `--until` is the interesting one: the condition is a real
-subprocess (`python check.py`) against a real file in a temp workspace, so what is
+subprocess (`python3 check.py`) against a real file in a temp workspace, so what is
 being proven is the loop's contract -- checked before the first attempt, re-checked
 after each, the command's own output handed back -- and not a mocked notion of it.
 
@@ -21,7 +21,15 @@ import pytest
 from typer.testing import CliRunner
 
 from ramp.cli.main import app
-from tests.examples.corpus import argv, assert_output, block, output
+from tests.examples.corpus import (
+    EXAMPLES,
+    argv,
+    assert_output,
+    block,
+    check_command,
+    output,
+    ramp_segments,
+)
 from tests.scripted import text_turn, tool_turn
 
 
@@ -34,6 +42,36 @@ def _content_parts(request: dict[str, Any]) -> list[Any]:
         content = message.get("content")
         parts.extend(content if isinstance(content, list) else [content])
     return parts
+
+
+def test_the_shipped_wrapper_runs_a_real_ramp_command(
+    scripted_cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """`summarise.sh` needs `jq`, which ramp does not depend on, so the script is not
+    executed. Its `ramp` line is still checked against the CLI tree and then run
+    through `CliRunner`, because a wrapper that shells out to an option ramp does not
+    have is a wrapper that fails on the machine it was copied to."""
+    ws = tmp_path / "headless-workspace"
+    provider = scripted_cli("headless-and-json", text_turn("Added one."), workspace=ws)
+    monkeypatch.chdir(ws)
+
+    script = (EXAMPLES / "headless-and-json" / "workspace" / "summarise.sh").read_text(
+        encoding="utf-8"
+    )
+    commands = ramp_segments(script)
+    assert len(commands) == 1, f"expected one ramp command in the wrapper, got {commands}"
+    for tokens in commands:
+        check_command(tokens)
+
+    tokens = [t if t != "$1" else "add a docstring to check.py" for t in commands[0]]
+    result = CliRunner().invoke(app, tokens)
+
+    assert result.exit_code == 0, result.output
+    assert provider.turns == 1
+    summary = json.loads([line for line in result.stdout.splitlines() if line.strip()][-1])
+    assert {"outcome", "exit_code"} <= set(summary), (
+        f"the wrapper's jq filter reads fields the summary does not carry: {sorted(summary)}"
+    )
 
 
 def test_the_json_stream_is_one_object_per_line_ending_in_a_summary(

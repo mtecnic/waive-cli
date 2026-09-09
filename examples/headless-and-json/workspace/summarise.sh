@@ -5,6 +5,9 @@
 #   ./summarise.sh "add a docstring to check.py"
 set -eu
 
-ramp run --json --yes "$1" \
-  | jq -r 'select(.type == "summary")
-           | "\(.outcome) exit=\(.exit_code) changed=\(.files_changed | length)"'
+# One line, because the ramp command has to survive being read back out of this file
+# by tests/examples/corpus.py: a jq filter wrapped across lines leaves the shell
+# tokeniser inside an unterminated quote.
+FILTER='select(.type == "summary") | "\(.outcome) exit=\(.exit_code)"'
+
+ramp run --json --yes "$1" | jq -r "$FILTER"

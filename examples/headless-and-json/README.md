@@ -19,6 +19,11 @@ condition already holds there is nothing to do) and after every attempt; a faili
 attempt hands the command's real output back to the model, because an agent cannot fix
 what it cannot see. `--attempts` bounds it.
 
+The condition runs through a shell with the PATH ramp inherited, so it is written
+`python3` here and not `python`: on a machine with no `python` on PATH the condition
+cannot pass, every attempt is spent, and the run ends at the budget with no sign that
+the command was the problem.
+
 `@path` in a prompt attaches a file. An image becomes an `[image: /abs/path]` marker in
 the stored prompt and only turns into an `image_url` content part at the send site.
 
@@ -26,7 +31,9 @@ the stored prompt and only turns into an `image_url` content part at the send si
 
 - [workspace/check.py](workspace/check.py) -- the `--until` condition: exit 0 once
   `greeting.txt` says hello
-- [workspace/summarise.sh](workspace/summarise.sh) -- one task, one line, via `jq`
+- [workspace/summarise.sh](workspace/summarise.sh) -- one task, one line, via `jq`.
+  `jq` is not a ramp dependency, so the script is not executed by the tests; the `ramp`
+  command inside it is checked against the CLI tree like every other line here.
 - [workspace/shot.png](workspace/shot.png) -- a 73-byte 1x1 PNG to attach
 
 ## Run
@@ -49,25 +56,27 @@ With `--until`, the loop keeps going while the command fails. Here the first att
 changes nothing, `check.py` still exits 1, and the second attempt writes the file:
 
 ```bash run id=until
-ramp run --yes --until "python check.py" "write hello into greeting.txt"
+ramp run --yes --until "python3 check.py" "write hello into greeting.txt"
 ```
 
 ```text output id=until
-attempt 1
-attempt 2
-`python check.py` passes
-after 2 attempt(s)
+✗ attempt 1: `python3 check.py`
+  ✓ created greeting.txt (1 lines, 6 bytes)
+changed: greeting.txt
+✓ attempt 2: `python3 check.py`
+✓ `python3 check.py` passes after 2 attempt(s)
 ```
 
 `--attempts` is the budget. When it runs out the run exits 1 and says which command is
 still failing, so a CI step fails for a legible reason:
 
 ```bash run id=attempts
-ramp run --yes --attempts 1 --until "python check.py" "write hello into greeting.txt"
+ramp run --yes --attempts 1 --until "python3 check.py" "write hello into greeting.txt"
 ```
 
 ```text output id=attempts
-`python check.py` still failing after 1 attempts
+✗ attempt 1: `python3 check.py`
+✗ `python3 check.py` still failing after 1 attempts
 ```
 
 `@shot.png` attaches the file. The run prints what it attached before it starts:
@@ -123,8 +132,8 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-And the one-line wrapper. `--json` on stdout is what makes this a pipe rather than a
-screen-scrape:
+And the wrapper. `--json` on stdout is what makes this a pipe rather than a
+screen-scrape: `jq` selects the one line that carries the outcome and the exit code.
 
 ```sh file=workspace/summarise.sh
 #!/bin/sh
@@ -134,9 +143,12 @@ screen-scrape:
 #   ./summarise.sh "add a docstring to check.py"
 set -eu
 
-ramp run --json --yes "$1" \
-  | jq -r 'select(.type == "summary")
-           | "\(.outcome) exit=\(.exit_code) changed=\(.files_changed | length)"'
+# One line, because the ramp command has to survive being read back out of this file
+# by tests/examples/corpus.py: a jq filter wrapped across lines leaves the shell
+# tokeniser inside an unterminated quote.
+FILTER='select(.type == "summary") | "\(.outcome) exit=\(.exit_code)"'
+
+ramp run --json --yes "$1" | jq -r "$FILTER"
 ```
 
 ## Variations
@@ -156,6 +168,7 @@ ramp watch '**/*.py' --prompt 'the tests for {files} may need updating' --yes
 ```
 
 Verified by `test_the_json_stream_is_one_object_per_line_ending_in_a_summary`,
+`test_the_shipped_wrapper_runs_a_real_ramp_command`,
 `test_until_retries_until_the_command_passes`,
 `test_the_attempt_budget_ends_the_run_with_exit_1`,
 `test_an_attached_image_reaches_the_request_with_thinking_off`.
