@@ -198,7 +198,10 @@ class FallbackChain:
             self._aim(request, endpoint)
 
             async with telemetry.span(
-                "provider.request", endpoint=endpoint.name, model=request.model
+                "provider.request",
+                session=request.session_id,
+                endpoint=endpoint.name,
+                model=request.model,
             ) as span:
                 try:
                     async for event in endpoint.stream_chat(request):

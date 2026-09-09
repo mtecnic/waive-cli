@@ -55,14 +55,17 @@ def test_a_turn_is_written_to_the_jsonl_sink(
     assert all("say hello" not in json.dumps(r) for r in records), (
         "a record carries names, counts and durations -- never the conversation"
     )
-    # The README says which records carry a session id and which do not. `session` is
-    # an argument the emitting site passes, and `FallbackChain` has none to pass, so
-    # the key is written null on a provider request. Pinned here so the sentence
-    # cannot drift back to "every record carries the session id".
+    # Every record from a turn is attributable. `provider.request` used to be the
+    # exception -- the chain is built per request and was never told the session --
+    # which made the one record carrying the endpoint, the model and the duration the
+    # one record a consumer could not attribute.
     assert set(records[0]) >= {"ts", "session", "attrs"}
-    assert request["session"] is None
-    carried = {r["name"]: r["session"] for r in records if r["name"] in ("usage", "turn")}
-    assert set(carried) == {"usage", "turn"}
+    carried = {
+        r["name"]: r["session"]
+        for r in records
+        if r["name"] in ("usage", "turn", "provider.request")
+    }
+    assert set(carried) == {"usage", "turn", "provider.request"}
     assert all(isinstance(value, str) and value for value in carried.values())
 
 

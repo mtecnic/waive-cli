@@ -96,11 +96,11 @@ ramp skills review release-checklist --yes
 `~/.ramp/profiles/default/skills/release-checklist/`, and records the source in
 `installed.json` so `ramp skills update` can re-fetch it.
 
-Applying a proposal writes a *flat* file,
-`~/.ramp/profiles/default/skills/release-checklist.md`
-(`ProposalStore.apply` → `write_skill_file`). For a skill installed as a directory
-that flat file shadows the directory, and the shipped `scripts/tag.sh` is no longer
-loaded with it. Review the diff before applying to a skill that carries scripts.
+Applying a proposal writes where the skill already lives. This one was installed as a
+directory, so the new body replaces
+`~/.ramp/profiles/default/skills/release-checklist/SKILL.md` and the shipped
+`scripts/tag.sh` beside it is untouched. A skill that is a single flat file is
+rewritten in place the same way.
 
 `ramp skills discard <name>` drops a proposal instead, and leaves the skill alone.
 

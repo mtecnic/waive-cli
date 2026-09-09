@@ -81,14 +81,13 @@ ramp memory distill --apply
 ```
 
 ```text output id=distill
-+  Deploys only work from the staging box
++ [project] Deploys only work from the staging box
 + create deploy-runbook (worked out over two sessions)
 1 fact(s) remembered, 1 proposal(s) staged
 ```
 
-Each `+` line is one fact kept. The scope it went to is missing from that line —
-`ramp/cli/main.py:2233` prints it as `[{fact.scope}]`, which Rich reads as markup and
-drops — so `ramp memory list` is where you see that this one landed in `project`.
+Each `+` line is one fact kept, with the scope it went to in brackets. `ramp memory
+list` shows the file it landed in.
 
 ## What to expect
 
@@ -141,7 +140,7 @@ ramp memory distill --dry-run
 ```
 
 ```text output id=dry-run
-+  Deploys only work from the staging box
++ [project] Deploys only work from the staging box
 + create deploy-runbook (worked out over two sessions)
 ```
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -2249,7 +2250,9 @@ async def _memory_distill(session: str | None, dry_run: bool, apply: bool, force
             console.print(f"[dim]{escape(outcome.reason)}[/]")
             return 0
         for fact in outcome.facts:
-            console.print(f"[green]+[/] [{fact.scope}] {escape(fact.text)}")
+            # `escape` covers the brackets too: Rich read `[project]` as a markup
+            # tag and dropped it, so every kept fact printed without its scope.
+            console.print(f"[green]+[/] {escape(f'[{fact.scope}]')} {escape(fact.text)}")
         for fact, why in outcome.skipped_facts:
             console.print(f"[dim]  skipped ({why}): {escape(fact.text[:80])}[/]")
         for proposal in outcome.proposals:
@@ -2968,7 +2971,12 @@ async def _cron_run(job_id: str | None, watch: bool) -> None:
         )
         try:
             _, actor, _ = await runtime.start_session(model_ref=job.model)
-            renderer = HeadlessRenderer(console=console, quiet=True)
+            # A scheduled job answers to its log and to `outcome.output`, not to a
+            # console nobody is watching. Rendering to `console` here streamed the
+            # answer as the turn ran and the caller below printed it again, so every
+            # `ramp cron run <name>` said everything twice. `quiet` is not the lever:
+            # it means "no narration" and `ramp run --quiet` still prints the answer.
+            renderer = HeadlessRenderer(console=Console(file=io.StringIO()), quiet=True)
             text = await renderer.run(actor, job.prompt)
             await actor.stop()
             return text

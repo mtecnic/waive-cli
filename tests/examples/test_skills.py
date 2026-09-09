@@ -108,12 +108,13 @@ def test_review_applies_the_proposed_body(skills_workspace, isolated_home: Path)
     assert_output(output("skills", "review"), result.output)
     assert ProposalStore(skills_dir(isolated_home)).list() == []
 
-    # What the README's "What to expect" says: the applied proposal is a flat file
-    # beside the installed directory, and it is the one the loader now sees.
-    flat = skills_dir(isolated_home) / "release-checklist.md"
-    assert flat.is_file() and "1. changelog" in flat.read_text(encoding="utf-8")
+    # The proposal is written where the skill lives. It used to write a flat
+    # `release-checklist.md` beside the installed directory, which left the directory
+    # holding the old text and gave the loader one name twice.
+    installed = skills_dir(isolated_home) / "release-checklist"
+    assert "1. changelog" in (installed / "SKILL.md").read_text(encoding="utf-8")
+    assert not (skills_dir(isolated_home) / "release-checklist.md").exists()
     [loaded] = SkillManager([skills_dir(isolated_home)]).load()
-    assert loaded.path == flat
-    assert (skills_dir(isolated_home) / "release-checklist" / "scripts" / "tag.sh").is_file(), (
-        "the directory is still on disk; it is only shadowed"
-    )
+    assert loaded.path == installed / "SKILL.md"
+    assert (installed / "scripts" / "tag.sh").is_file(), "the bundled script survives"
+

@@ -40,6 +40,11 @@ class ChatRequest:
     max_tokens: int | None = None
     stop: Sequence[str] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    #: Whose turn this is, for telemetry only. `to_payload` builds the body field
+    #: by field, so this never reaches a server. Without it the `provider.request`
+    #: span -- the one record carrying the endpoint, the model and the duration --
+    #: was the one record a consumer could not attribute to a session.
+    session_id: str | None = None
 
     def to_payload(self, *, stream: bool) -> dict[str, Any]:
         """The OpenAI chat-completions body."""

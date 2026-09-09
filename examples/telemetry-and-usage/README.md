@@ -93,11 +93,9 @@ comes first, then the usage event for the completion it carried, then the turn:
 
 Every record also carries `ts` (wall clock, ISO-8601 UTC), a `session` key and an
 `attrs` object -- `endpoint` and `model` on a request, `tool` on a tool call. The
-`session` is filled in by the site that emits the record, and the provider request is
-emitted from the fallback chain, which does not know one: on `provider.request` the key
-is present and `null`, while the `usage` event and the `turn` span carry the id. Join a
-request to its session through the `turn` span that brackets it, or through the `usage`
-event for the same completion.
+`session` is filled in by the site that emits the record, and every record from a turn
+carries it, so a request can be attributed without joining anything: the fallback chain
+reads it off the request it is sending.
 
 ## Variations
 

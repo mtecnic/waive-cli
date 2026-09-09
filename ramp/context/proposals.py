@@ -125,11 +125,30 @@ class ProposalStore:
         )
         return "".join(lines)
 
+    def target_for(self, name: str) -> Path:
+        """Where applying a proposal for ``name`` writes.
+
+        A skill installed by `ramp skills add` lives at `<name>/SKILL.md` beside the
+        scripts and references it ships. Writing the flat `<name>.md` that
+        `write_skill_file` produces left the directory untouched and added a second
+        file of the same name, so the loader saw one name twice and the patch the
+        reviewer approved was not the file the model would read.
+        """
+        directory = self.skills_dir / name / "SKILL.md"
+        return directory if directory.is_file() else self.skills_dir / f"{name}.md"
+
     def apply(self, name: str) -> Path:
         proposal = self.get(name)
         if proposal is None:
             raise FileNotFoundError(f"no proposal named {name}")
-        written = write_skill_file(self.skills_dir, proposal.name, proposal.description, proposal.body)
+        target = self.target_for(proposal.name)
+        if target.name == "SKILL.md":
+            atomic_write_bytes(target, self.rendered(proposal).encode("utf-8"))
+            written = target
+        else:
+            written = write_skill_file(
+                self.skills_dir, proposal.name, proposal.description, proposal.body
+            )
         proposal.path.unlink(missing_ok=True)
         return written
 

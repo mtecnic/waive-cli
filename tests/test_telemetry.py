@@ -139,6 +139,10 @@ class TestSources:
         requests = recorder.named("provider.request")
         assert len(requests) == 2
         assert all(r["attrs"]["endpoint"] == "test" and r["ok"] for r in requests)
+        # The record carrying the endpoint, the model and the duration used to be the
+        # one record a consumer could not attribute: every provider.request had
+        # session=None, because the chain is built per request and never learned it.
+        assert all(r["session"] == "s1" for r in requests)
         assert requests[0]["attrs"]["finish_reason"] == "tool_calls"
         assert requests[1]["attrs"]["finish_reason"] == "stop"
 

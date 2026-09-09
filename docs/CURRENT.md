@@ -746,6 +746,46 @@ defect list rather than as a gate. And the first fan-out died entirely when the 
 quota ran out mid-run, having written nothing to disk in seven worktrees, which is an
 argument for telling agents to commit early rather than to polish.
 
+## What writing the examples found (2026-09-09)
+
+Every documented command was run for real while the examples library was written, most
+of them for the first time. Seven defects came out of it, and they are not seven
+unrelated bugs: two shapes account for six.
+
+**Rich is a renderer, and it was being used as an encoder.** `ramp usage --json` and
+`ramp audit --json` printed through `Console`, which soft-wraps at the console width
+whenever stdout is not a terminal -- precisely when a `--json` flag is used -- so both
+split records across lines and `jq` failed on output that read correctly on the author's
+terminal. `ramp memory distill` interpolated `[{fact.scope}]` into a markup-parsed
+string, so Rich consumed `[project]` as a tag and every kept fact printed without the
+scope it went to. `ramp usage --json` additionally asked a `slots=True` dataclass for a
+`__dict__` it does not have and exited 1. One `_emit_json` now serves both JSON
+commands: it passes `soft_wrap=True` and takes a mapping, so neither half can recur.
+
+**A renderer wrote where nobody was reading.** `ramp cron run <name>` printed the job's
+answer twice, once streamed by the headless renderer and once by the command printing
+what the run returned. The tempting fix -- make `quiet` suppress the stream -- is wrong,
+and the examples caught it within a minute: `ramp run --quiet` exists to print the answer
+and nothing else, and four example tests failed the moment `quiet` swallowed it. The
+fault was the call site. A scheduled job renders to a throwaway console now.
+
+The remaining two were narrower. Every `provider.request` span carried `session: null`,
+which made the record holding the endpoint, the model and the duration the one record a
+consumer could not attribute; the chain is built per request and was never told. The
+session id rides on `ChatRequest`, which reaches the chain already and never reaches a
+server, because `to_payload` builds the body field by field. And applying a reviewed
+skill proposal always wrote a flat `<name>.md`, so a skill installed as
+`<name>/SKILL.md` kept its old text, its bundled scripts were orphaned, and the loader
+saw one name twice.
+
+Worth recording about how they were found. Each was discovered by an agent writing an
+example, and every one of them was reported rather than fixed, because that fleet was
+forbidden to touch `ramp/`. Four of the examples went further and documented the broken
+behaviour honestly -- the cron README said the answer really is printed twice, the
+telemetry test pinned `session is None` so the sentence could not drift -- which is why
+fixing the code broke those tests, exactly as it should. An example that asserts what
+the code does today is a defect report that cannot be forgotten.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

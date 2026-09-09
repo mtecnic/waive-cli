@@ -678,6 +678,7 @@ class AgentLoop:
             # tens of thousands of tokens reasoning and then be cut off mid-answer.
             max_tokens=self._response_ceiling(resolved),
             extra=extra,
+            session_id=actor.session_id,
         )
 
         completion = None

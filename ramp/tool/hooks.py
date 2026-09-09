@@ -21,7 +21,9 @@ Events, in the order a session meets them: ``session_start``, ``user_prompt``,
 
 The contract, modelled on the one Claude Code, hermes-agent and pi converged on:
 
-* The command runs under bash in the workdir with a JSON payload on **stdin** --
+* The command runs under ``/bin/bash -c`` in the workdir -- bash, not ``sh``, so
+  bashisms in a one-liner work and a hook script with a ``sh`` shebang is still run by
+  its own interpreter -- with a JSON payload on **stdin** --
   ``event``, ``session_id``, ``cwd``, and per event ``tool_name``/``arguments``/
   ``result``, ``prompt``, ``text``/``iterations``/``files_changed``, ``trigger`` --
   and ``RAMP_HOOK_EVENT``/``RAMP_SESSION_ID`` in its environment. The ``{tool}``,

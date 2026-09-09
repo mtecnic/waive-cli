@@ -15,6 +15,18 @@ behind each entry and the reference it was modelled on.
   terminal -- exactly when `--json` is used -- so `jq` failed on output that looked
   correct on the author's terminal. Both now go through one emitter that takes a mapping
   and passes `soft_wrap=True`.
+- `ramp memory distill` printed every kept fact without its scope. `[project]` was
+  interpolated into a Rich-parsed string and read as a markup tag.
+- `ramp cron run <name>` printed the job's answer twice: the run rendered to the
+  console as the turn streamed, and the command printed the delivered text again. A
+  scheduled job renders to nothing now, since nobody is watching it work.
+- Every `provider.request` telemetry span recorded `session: null`, which made the one
+  record carrying the endpoint, the model and the duration the one record a consumer
+  could not attribute. `ChatRequest` carries the session id for the chain to read; it
+  is not part of any request body.
+- Applying a reviewed skill proposal wrote a flat `<name>.md` even when the skill was
+  installed as `<name>/SKILL.md`, so the directory kept the old text, its bundled
+  scripts were left behind, and the loader saw one name twice.
 
 ## [0.2.0] - 2026-09-09
 

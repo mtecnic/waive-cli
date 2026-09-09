@@ -98,11 +98,10 @@ ramp cron run nightly
 
 ```text output id=now
 The lockfile was already current.
-The lockfile was already current.
 ```
 
-The answer really is printed twice: the headless renderer prints it as the turn
-streams, and `ramp cron run` prints the delivered text again once the job finishes.
+The job's answer, once. A scheduled run narrates nothing while it works -- there is
+nobody watching -- so the only output is what the job produced.
 
 ## What to expect
 

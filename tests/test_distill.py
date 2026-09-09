@@ -201,6 +201,34 @@ class TestProposals:
         store.stage(name="other", description="d", body="b", action="create", reason="", session_id="s")
         assert store.discard("other") and not store.discard("other")
 
+    def test_a_directory_skill_is_patched_in_place(self, tmp_path: Path) -> None:
+        """`ramp skills add` installs `<name>/SKILL.md` beside the scripts it ships.
+        Applying a proposal wrote the flat `<name>.md` regardless, so the directory
+        kept the old text, the loader saw one name twice, and the reviewed patch was
+        not the file the model would read."""
+        skills_dir = tmp_path / "skills"
+        installed = skills_dir / "deploy"
+        (installed / "scripts").mkdir(parents=True)
+        (installed / "scripts" / "ship.sh").write_text("#!/bin/sh\necho ship\n")
+        (installed / "SKILL.md").write_text(
+            "---\nname: deploy\ndescription: Ship it\n---\n\n1. build\n", encoding="utf-8"
+        )
+        store = ProposalStore(skills_dir)
+        store.stage(
+            name="deploy", description="Ship it safely", body="1. test\n2. build",
+            action="patch", reason="the build went out untested", session_id="abcdef1234567890",
+        )
+
+        written = store.apply("deploy")
+
+        assert written == installed / "SKILL.md"
+        assert not (skills_dir / "deploy.md").exists(), "a second, flat copy of the skill"
+        assert "1. test" in (installed / "SKILL.md").read_text(encoding="utf-8")
+        assert (installed / "scripts" / "ship.sh").exists(), "the bundled script survives"
+        loaded = SkillManager([skills_dir]).load()
+        assert [s.name for s in loaded] == ["deploy"]
+        assert "1. test" in loaded[0].content
+
 
 @pytest.fixture
 async def runtime_with(tmp_path: Path, isolated_home: Path, workspace: Path):  # type: ignore[no-untyped-def]

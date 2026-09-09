@@ -96,6 +96,9 @@ def test_running_a_job_by_name_delivers_its_output(
 
     assert result.exit_code == 0, result.output
     assert_output(output("cron", "now"), result.output)
+    # Once, not twice. `HeadlessRenderer(quiet=True)` streamed the text anyway and the
+    # command then printed what `run` returned, so every job answered itself twice.
+    assert result.output.count(answer) == 1, result.output
     log = isolated_home / "profiles" / "default" / "cron" / "logs" / "nightly.log"
     assert answer in log.read_text(encoding="utf-8")
     assert "ok" in log.read_text(encoding="utf-8").splitlines()[0]
