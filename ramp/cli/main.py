@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import signal
 import sys
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -821,6 +822,28 @@ def _say_plain(line: str) -> None:
     console.print(line, markup=False, highlight=False, soft_wrap=True)
 
 
+def _emit_json(payload: Mapping[str, Any]) -> None:
+    """One JSON object on one line, whatever the console is.
+
+    `--json` output is read by a pipe, and Rich soft-wraps at the console width whenever
+    stdout is not a terminal -- which is precisely when the flag is used. Both `ramp
+    usage --json` and `ramp audit --json` split their records across lines at 80
+    columns, so `jq` failed on output that looked fine on the author's terminal.
+    `soft_wrap=True` is the same fix `_say_plain` carries, for the same reason.
+
+    It takes a mapping rather than the record itself because the other half of this bug
+    was `row.__dict__` on a `slots=True` dataclass, which has none: `ramp usage --json`
+    exited 1 with an AttributeError. A caller now has to say how its record becomes a
+    mapping, and `dataclasses.asdict` is the answer for the slotted ones.
+    """
+    console.print(
+        json.dumps(dict(payload), ensure_ascii=False, default=str),
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
 def _ask_line(prompt: str, default: str) -> str:
     """One line from the operator, with the suggestion shown as the default."""
     # `Prompt.ask` has no `markup` switch in rich 15, so the text is escaped instead:
@@ -1151,8 +1174,6 @@ def _since(window: str) -> datetime | None:
 
 
 async def _usage(since: str, by: str, as_json: bool) -> None:
-    import json as _json
-
     runtime = await Runtime.create()
     try:
         rows = await runtime.store.usage_rollup(since=_since(since), by=by)
@@ -1160,7 +1181,7 @@ async def _usage(since: str, by: str, as_json: bool) -> None:
         await runtime.aclose()
     if as_json:
         for row in rows:
-            console.print(_json.dumps(row.__dict__), markup=False, highlight=False)
+            _emit_json(asdict(row))
         return
     if not rows:
         console.print(f"[dim]no completions recorded in the last {since}[/]")
@@ -1225,8 +1246,6 @@ def audit_command(
 
 
 async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
-    import json as _json
-
     runtime = await Runtime.create()
     try:
         target = session
@@ -1263,7 +1282,7 @@ async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
                     "findings": list(row.findings),
                     "via": row.subagent_session_id,
                 }
-                console.print(_json.dumps(record), markup=False, highlight=False)
+                _emit_json(record)
             return
         if not rows:
             console.print(f"[dim]no permission decisions recorded for {target[:8]}[/]")

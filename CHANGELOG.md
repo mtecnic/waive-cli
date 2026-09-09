@@ -7,6 +7,15 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Fixed
+- `ramp usage --json` exited 1 with `AttributeError: 'UsageRow' object has no attribute
+  '__dict__'`. `UsageRow` is a `slots=True` dataclass, which has no `__dict__`.
+- `ramp usage --json` and `ramp audit --json` split their records across lines. Both
+  printed through Rich, which soft-wraps at the console width whenever stdout is not a
+  terminal -- exactly when `--json` is used -- so `jq` failed on output that looked
+  correct on the author's terminal. Both now go through one emitter that takes a mapping
+  and passes `soft_wrap=True`.
+
 ## [0.2.0] - 2026-09-09
 
 ### Added
