@@ -7,6 +7,8 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-09-09
+
 ### Added
 - `examples/`: eighteen topic directories -- first run, providers, TUI, headless JSON,
   permissions, project config, hooks, skills, memory and distillation, MCP, delegation,
@@ -155,5 +157,6 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries, recorded in `CLAUDE.md`.
 
-[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/mtecnic/ramp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mtecnic/ramp/releases/tag/v0.1.0

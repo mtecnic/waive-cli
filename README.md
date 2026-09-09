@@ -1,6 +1,7 @@
 # ramp
 
 [![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/mtecnic/ramp)](https://github.com/mtecnic/ramp/releases)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Licence](https://img.shields.io/github/license/mtecnic/ramp)](LICENSE)
 
