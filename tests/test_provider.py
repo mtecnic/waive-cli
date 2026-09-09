@@ -21,7 +21,7 @@ from ramp.provider.discovery import AutoDiscovery, normalise_address
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import FallbackChain
 from ramp.provider.registry import FALLBACK_CONTEXT_WINDOW, ProviderRegistry
-from ramp.provider.stream import CompletionDone, TextDelta
+from ramp.provider.stream import CompletionDone, TextDelta, Usage
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -518,3 +518,48 @@ class TestProviderRegistry:
 
         assert [e.name for e in chain.endpoints] == ["a", "b"]
         await registry.aclose()
+
+
+class TestUsageDetails:
+    """Every completion this machine recorded came through the OpenAI wire, and the
+    parser read only the three top-level counts, so `ramp usage` reported
+    `cache_read_tokens` as zero on all 356 of them. That reads as "prompt caching is
+    doing nothing" when it means "ramp cannot see it"."""
+
+    def test_the_openai_details_blocks_are_read(self) -> None:
+        usage = Usage.from_payload(
+            {
+                "prompt_tokens": 115_979,
+                "completion_tokens": 136,
+                "total_tokens": 116_115,
+                "prompt_tokens_details": {"cached_tokens": 98_304, "audio_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 64},
+            }
+        )
+        assert usage.prompt_tokens == 115_979
+        assert usage.cache_read_tokens == 98_304
+        assert usage.reasoning_tokens == 64
+
+    def test_a_server_that_reports_no_details_is_not_an_error(self) -> None:
+        usage = Usage.from_payload({"prompt_tokens": 10, "completion_tokens": 2})
+        assert usage.prompt_tokens == 10
+        assert usage.cache_read_tokens == 0 and usage.reasoning_tokens == 0
+
+    @pytest.mark.parametrize(
+        "details",
+        [
+            {"prompt_tokens_details": None},
+            {"prompt_tokens_details": []},
+            {"prompt_tokens_details": {"cached_tokens": None}},
+            {"prompt_tokens_details": {"cached_tokens": "many"}},
+            {"prompt_tokens_details": {}},
+        ],
+        ids=["null", "wrong-type", "null-value", "string-value", "empty"],
+    )
+    def test_a_malformed_details_block_reports_nothing_rather_than_raising(
+        self, details: dict
+    ) -> None:
+        """Accounting must never fail a completion that already succeeded."""
+        usage = Usage.from_payload({"prompt_tokens": 7, **details})
+        assert usage.prompt_tokens == 7
+        assert usage.cache_read_tokens == 0

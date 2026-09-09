@@ -259,10 +259,14 @@ def attach(
                 continue
 
             if (index, ordinal) not in keep:
-                reason = (
-                    "from an earlier turn" if index < start else "superseded by a newer one"
-                )
-                pieces.append(f"[image: {path} -- not attached, {reason}]")
+                # Deliberately says nothing about *why*. The reason used to be
+                # "superseded by a newer one" or "from an earlier turn" depending on
+                # which side of the current turn boundary this marker fell -- and that
+                # boundary moves every turn, so the text of an *old* message changed
+                # from one request to the next. Rewriting history early in the message
+                # list is the worst thing you can do to a prompt cache, and neither
+                # wording told the model anything it could act on. This one does.
+                pieces.append(f"[image: {path} -- not attached; read_file it to see it]")
                 continue
 
             url = _data_url(path)

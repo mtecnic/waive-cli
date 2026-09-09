@@ -8,6 +8,17 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- `ramp usage` reported `cache_read_tokens` as zero on every completion. The OpenAI
+  dialect reports prompt-cache reuse in `prompt_tokens_details.cached_tokens` and the
+  parser read only the three top-level counts, so every request through that wire --
+  all 356 recorded on this machine -- looked uncached when ramp simply could not see
+  it. `reasoning_tokens` was missing for the same reason.
+- An unattached image marker read differently depending on whether the current turn had
+  moved past it, so the text of an *old* message changed between requests. That is the
+  one place a provider's cached prefix cannot absorb a change. The marker now reads the
+  same from either side and names the way to see the image again.
+
+### Fixed
 - `ramp usage --json` exited 1 with `AttributeError: 'UsageRow' object has no attribute
   '__dict__'`. `UsageRow` is a `slots=True` dataclass, which has no `__dict__`.
 - `ramp usage --json` and `ramp audit --json` split their records across lines. Both

@@ -176,6 +176,9 @@ class AgentLoop:
     max_response_tokens: int = 0
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
+    #: The tool-set digest of the previous request, to notice when the cached
+    #: prompt prefix ends. Per loop, so it resets with the session.
+    _last_tools_digest: str | None = field(default=None, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
     #: Resolved paths tools vouched for via `ToolResult.images` -- see `_vouched_images`.
@@ -662,10 +665,23 @@ class AgentLoop:
         # Recorded here rather than re-derived by the caller: `step` has been advanced
         # by then, and a vision turn overrides the mode, so anything reconstructed
         # outside this function would sometimes be wrong.
+        digest = schema_digest(schemas)
+        # A changed tool set invalidates the provider's cached prefix: the array is
+        # cached as one Anthropic breakpoint and is part of the byte prefix a local
+        # server reuses. It changes legitimately -- plan mode withholds the mutating
+        # tools, `ask_user` needs a wired handler -- but it changed mid-session in 31
+        # of 167 recorded sessions and nothing said so. Said once, at the transition.
+        if self._last_tools_digest is not None and digest != self._last_tools_digest:
+            log.info(
+                "tool set changed mid-session (%s -> %s); the cached prompt prefix "
+                "ends here and is rebuilt on this request",
+                self._last_tools_digest, digest,
+            )
+        self._last_tools_digest = digest
         self._last_facts = {
             "thinking": "on" if thinking else "off",
             "effort": self.effort.value,
-            "tools": schema_digest(schemas),
+            "tools": digest,
         }
 
         request = ChatRequest(

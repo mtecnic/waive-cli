@@ -85,8 +85,41 @@ class TestThreeScreenshotsCannotKillATurn:
 
         assert count == 1
         assert _images(messages[1]) == 0
-        assert "earlier turn" in messages[1]["content"]
+        assert "not attached" in messages[1]["content"]
         assert _images(messages[4]) == 1
+
+    def test_a_dropped_marker_reads_the_same_from_either_side_of_the_boundary(
+        self, tmp_path: Path
+    ) -> None:
+        """The text of an old message must not change as later turns arrive.
+
+        It used to: the reason was "superseded by a newer one" while the marker was
+        still inside the current turn and "from an earlier turn" once a new user
+        message pushed the boundary past it. That rewrites a message near the front of
+        the request, which is the one place a provider's cached prefix cannot absorb.
+        """
+        dropped = _shot(tmp_path, "dropped.png")
+        newer = [_shot(tmp_path, f"newer-{n}.png") for n in range(2)]
+        # Dropped because two newer markers in the same turn crowd it out.
+        superseded = [
+            {"role": "user", "content": "look"},
+            {"role": "tool", "content": marker_for(dropped)},
+            *[{"role": "tool", "content": marker_for(shot)} for shot in newer],
+        ]
+        # Dropped because the turn boundary has moved past it.
+        earlier = [
+            {"role": "user", "content": "look"},
+            {"role": "tool", "content": marker_for(dropped)},
+            {"role": "assistant", "content": "answered"},
+            {"role": "user", "content": "again"},
+            *[{"role": "tool", "content": marker_for(shot)} for shot in newer],
+        ]
+
+        first, _ = attach(superseded, trusted_roots=[tmp_path])
+        second, _ = attach(earlier, trusted_roots=[tmp_path])
+
+        assert _images(first[1]) == 0 and _images(second[1]) == 0
+        assert first[1]["content"] == second[1]["content"]
 
     def test_the_same_file_twice_is_one_image(self, tmp_path: Path) -> None:
         """Two of the three that broke the endpoint were the same file -- the old

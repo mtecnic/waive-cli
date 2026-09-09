@@ -43,14 +43,31 @@ THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 
 
+def _detail(payload: dict[str, Any], block: str, key: str) -> int:
+    """One number out of a usage sub-object, whatever the server put there.
+
+    A provider that omits the block, sends it as null, or puts a string in it is
+    reporting nothing, not an error: usage accounting must never fail a completion
+    that already succeeded.
+    """
+    details = payload.get(block)
+    if not isinstance(details, dict):
+        return 0
+    try:
+        return int(details.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 @dataclass(slots=True)
 class Usage:
     #: The whole prompt, cache hits included -- what the window has to hold.
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    #: Of the prompt, what was read from or written to a prompt cache. Only the
-    #: native wires report these; the budget ignores them, the transcript shows them.
+    #: Of the prompt, what was read from or written to a prompt cache. The native
+    #: wires report these directly; the OpenAI dialect carries the read half inside
+    #: `prompt_tokens_details`. The budget ignores them, the transcript shows them.
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     #: Of the completion, what was spent thinking, when the provider says.
@@ -58,10 +75,24 @@ class Usage:
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> Usage:
+        """Read an OpenAI-dialect usage block, details included.
+
+        The details are why this reads more than three numbers. Every completion this
+        machine recorded came through the OpenAI wire, and this parser took only the
+        top-level counts, so `ramp usage` showed `cache_read_tokens` as zero on all 356
+        of them -- which reads as "prompt caching is doing nothing" when it means "ramp
+        cannot see it". OpenRouter and OpenAI report reuse as
+        `prompt_tokens_details.cached_tokens`, and vLLM and llama.cpp use the same
+        shape where they report it at all.
+        """
         return cls(
             prompt_tokens=int(payload.get("prompt_tokens") or 0),
             completion_tokens=int(payload.get("completion_tokens") or 0),
             total_tokens=int(payload.get("total_tokens") or 0),
+            cache_read_tokens=_detail(payload, "prompt_tokens_details", "cached_tokens"),
+            reasoning_tokens=_detail(
+                payload, "completion_tokens_details", "reasoning_tokens"
+            ),
         )
 
 
