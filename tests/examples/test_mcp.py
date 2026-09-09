@@ -1,4 +1,4 @@
-"""examples/mcp: the README's three commands, and the tools reaching a turn.
+"""examples/mcp: the README's four `mcp` commands, and the tools reaching a turn.
 
 The stdio server is the example's own `calc_server.py`, spawned as a real subprocess
 by ramp's own client -- the same seam `tests/test_mcp.py` uses. The turn that calls
@@ -47,8 +47,9 @@ def test_mcp_add_writes_the_shipped_registry(
 def test_mcp_list_starts_the_server_and_names_its_tools(
     example_workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """`ramp mcp list` is the one command that spawns each server: the tool names it
-    prints came back over stdio from `calc_server.py`, not from the config file."""
+    """`ramp mcp list` is the one `ramp mcp` subcommand that spawns each server (a
+    session start does too): the tool names it prints came back over stdio from
+    `calc_server.py`, not from the config file."""
     ws = example_workspace("mcp")
     monkeypatch.chdir(ws)
 
@@ -74,6 +75,29 @@ def test_an_http_server_is_saved_with_its_oauth_flag(
     assert saved["docs"].auth == "oauth"
     assert saved["docs"].trusted is False, "an endpoint on the network is untrusted by default"
     assert saved["calc"].trusted is True, "a process you started is trusted"
+
+
+def test_a_published_server_is_registered_by_its_launcher(
+    example_workspace, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """`ramp mcp add` writes the entry and contacts nothing.
+
+    `uvx` fetches `mcp-server-fetch` from PyPI when a session first spawns it. That the
+    command succeeds here is the evidence: this suite is hermetic and `uvx` need not be
+    installed, so an `add` that ran the launcher could not pass.
+    """
+    ws = example_workspace("mcp")
+    monkeypatch.chdir(ws)
+
+    result = CliRunner().invoke(app, argv(block("mcp", "published")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("mcp", "published"), result.output)
+    saved = {c.name: c for c in load_server_configs(mcp_registry_path(isolated_home))}
+    assert saved["fetch"].command == "uvx"
+    assert saved["fetch"].args == ["mcp-server-fetch"]
+    assert saved["fetch"].url is None, "a launcher is a command, not an endpoint"
+    assert "calc" in saved, "a third entry leaves the first alone"
 
 
 async def test_a_scripted_turn_calls_a_tool_the_server_provides(harness) -> None:  # type: ignore[no-untyped-def]

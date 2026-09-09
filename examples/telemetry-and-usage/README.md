@@ -37,18 +37,21 @@ ramp run --quiet "say hello"
 hello
 ```
 
-Then read the totals back. `--by` groups by `model` (the row key is
-`provider/model`), by `day` or by `session`; `--since` takes `24h`, `7d`, `30d` or
-`all`. The columns are requests, failed, then the prompt, completion, cache-read,
-cache-write and reasoning token totals and the wall time.
+Then read the totals back. `--by` names the first column and what the rows group by:
+`model` (the row key is `provider/model`), `day` or `session`. `--since` takes `24h`,
+`7d`, `30d` or `all`. The other eight columns never change, and a `total` row closes
+the table.
 
 ```bash run id=usage
 ramp usage --since all --by model
 ```
 
+The first column is as wide as its widest key, so the block below starts the header at
+`requests` and elides the per-model rows:
+
 ```text output id=usage
-requests
-failed
+requests  failed  prompt  completion  cache read  cache write  reasoning  time
+…
 total
 ```
 
@@ -88,17 +91,31 @@ comes first, then the usage event for the completion it carried, then the turn:
 {"kind": "span", "name": "turn", "ok": true}
 ```
 
-Every record also carries `ts` (wall clock, ISO-8601 UTC), the `session` id, and an
-`attrs` object -- `endpoint` and `model` on a request, `tool` on a tool call.
+Every record also carries `ts` (wall clock, ISO-8601 UTC), a `session` key and an
+`attrs` object -- `endpoint` and `model` on a request, `tool` on a tool call. The
+`session` is filled in by the site that emits the record, and the provider request is
+emitted from the fallback chain, which does not know one: on `provider.request` the key
+is present and `null`, while the `usage` event and the `turn` span carry the id. Join a
+request to its session through the `turn` span that brackets it, or through the `usage`
+event for the same completion.
 
 ## Variations
 
 `--by session` groups by run rather than model, which is how a single expensive
-session is found:
+session is found. The same eight columns, under a session id -- the header is one line
+in the terminal and split here for the same reason as above:
 
-```bash doc reason=illustrative
+```bash run id=by-session
 ramp usage --since 30d --by session
 ```
 
+```text output id=by-session
+session
+requests  failed  prompt  completion  cache read  cache write  reasoning  time
+…
+total
+```
+
 Verified by `test_a_turn_is_written_to_the_jsonl_sink`,
-`test_usage_reports_the_completion_the_run_made`.
+`test_usage_reports_the_completion_the_run_made`,
+`test_by_session_keys_the_rows_on_the_run`.

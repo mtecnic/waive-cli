@@ -38,8 +38,11 @@ ramp mcp add calc python3 calc_server.py
 registered calc
 ```
 
-`ramp mcp list` is the one command that actually starts each server: it connects,
-prints how many tools came back and names them, then disconnects.
+Every session start connects to every enabled server, and so does `ramp mcp list` --
+it is the one `ramp mcp` subcommand that does. `add`, `remove` and `login` only touch
+the registry file; `list` spawns each server, prints how many tools came back and names
+them, then disconnects. So the names below arrived over stdio from `calc_server.py`,
+not from the file.
 
 ```bash run id=list
 ramp mcp list
@@ -106,14 +109,20 @@ ramp mcp login docs
 ```
 
 Any published server works the same way, whatever it is written in. This one is
-fetched from PyPI on first run, so the command is `uvx` and the argument is the
-package:
+fetched from PyPI, so the command is `uvx` and the argument is the package. The fetch
+happens when a session first spawns the server, not here -- `add` writes a third entry
+and contacts nothing:
 
-```bash doc reason=network
+```bash run id=published
 ramp mcp add fetch uvx mcp-server-fetch
+```
+
+```text output id=published
+registered fetch
 ```
 
 Verified by `test_mcp_add_writes_the_shipped_registry`,
 `test_mcp_list_starts_the_server_and_names_its_tools`,
 `test_an_http_server_is_saved_with_its_oauth_flag`,
+`test_a_published_server_is_registered_by_its_launcher`,
 `test_a_scripted_turn_calls_a_tool_the_server_provides`.

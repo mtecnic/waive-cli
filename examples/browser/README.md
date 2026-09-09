@@ -37,12 +37,18 @@ ramp run -C <DIR> "open <URL> and tell me when it is loaded"
 
 ```text output id=open
 ▸ browser
-✓ Support request
+  ✓ Support request
 opened
 ```
 
-Fill the field and press the button. The model reads the page between actions, and
-each action names its target with the role and name the snapshot printed.
+The `✓` line is the human summary -- page title, then the address and how long the
+call took, which the blocks here leave off because both are yours. The first call pays
+for starting chromium (about a second); later ones are tens of milliseconds.
+
+Fill the field and press the button. That is three calls -- `goto`, `type`, `click` --
+each its own turn, because the model reads the page back between actions and names its
+target with the role and name the snapshot printed. The first two return the form, so
+the title repeats; the third returns the page the form submitted to.
 
 ```bash run id=send
 ramp run -C <DIR> "fill in the form at <URL> and send it"
@@ -50,9 +56,11 @@ ramp run -C <DIR> "fill in the form at <URL> and send it"
 
 ```text output id=send
 ▸ browser
-✓ Support request
+  ✓ Support request
 ▸ browser
-✓ Thanks
+  ✓ Support request
+▸ browser
+  ✓ Thanks
 sent
 ```
 
@@ -67,9 +75,10 @@ accessibility tree:
 - button "Send"
 ```
 
-The line `✓ Support request` in the terminal is the human summary (title and URL); the
-tree above is what goes to the model. A snapshot over 20,000 characters is cut with a
-note saying so, so a large page cannot fill the context window.
+The `✓` line is for you; the tree is what goes to the model. A snapshot longer than
+12,000 characters is cut there and the tail replaced with
+`[… snapshot truncated at 12,000 characters …]`, so one large page cannot fill the
+context window.
 
 `browser` declares `mutates=True` and asks permission as a network action: a browser
 that clicks can submit forms, buy things and post, so it is withheld entirely in plan

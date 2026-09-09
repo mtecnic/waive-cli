@@ -9,6 +9,7 @@ its tool calls go through the CLI, the permission layer and the real browser ses
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +37,9 @@ def _chromium_installed() -> bool:
     return any(root.glob("chromium*/**/chrome")) or any(root.glob("chromium*/**/headless_shell"))
 
 
-pytestmark = pytest.mark.skipif(
+#: Per test, not module-wide: the README's snapshot cap is a claim about a constant and
+#: is checked on a machine with no browser installed.
+needs_chromium = pytest.mark.skipif(
     not _chromium_installed(), reason="chromium is not installed; run `playwright install chromium`"
 )
 
@@ -62,6 +65,7 @@ def _tool_messages(request: dict) -> list[str]:
     return [str(m.get("content", "")) for m in request["messages"] if m.get("role") == "tool"]
 
 
+@needs_chromium
 def test_opening_a_page_returns_its_accessibility_tree(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]
@@ -79,11 +83,13 @@ def test_opening_a_page_returns_its_accessibility_tree(
     assert_output(output("browser", "snapshot"), _tool_messages(provider.requests[1])[-1])
 
 
+@needs_chromium
 def test_the_form_is_filled_by_role_and_name(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]
     """Three calls, each a separate turn: the model sees the page again before it acts.
-    Every one names the element the way the snapshot printed it."""
+    Every one names the element the way the snapshot printed it. The README's block
+    shows all three -- the first two return the form, so its title appears twice."""
     ws = example_workspace("browser")
     provider = scripted_cli(
         "browser",
@@ -107,8 +113,27 @@ def test_the_form_is_filled_by_role_and_name(
     last = _tool_messages(provider.requests[-1])[-1]
     assert "the build is red" in last, "the page echoed what was typed into the field"
     assert 'button "Send"' not in last, "the form was replaced by its confirmation"
+    summaries = [line for line in result.output.splitlines() if "✓" in line]
+    assert len(summaries) == 3, f"the README shows one ✓ per call: {result.output}"
 
 
+def test_the_readme_names_the_real_snapshot_cap() -> None:
+    """The cut is real and the number is `MAX_SNAPSHOT_CHARS`.
+
+    A prose number is exactly what drifts: the README said 20,000 against a constant of
+    12,000, and nothing failed. Both spellings are checked because the README writes the
+    figure with a thousands separator and the note the tool appends does too.
+    """
+    from ramp.browser.session import MAX_SNAPSHOT_CHARS
+
+    text = (EXAMPLES / "browser" / "README.md").read_text(encoding="utf-8")
+    assert f"{MAX_SNAPSHOT_CHARS:,}" in text, "the README names some other cap"
+    assert re.search(r"\b\d[\d,]*\b characters", text), "the cap is stated in characters"
+    for wrong in re.findall(r"\b(\d[\d,]*) characters\b", text):
+        assert wrong == f"{MAX_SNAPSHOT_CHARS:,}", f"{wrong} is not the cap"
+
+
+@needs_chromium
 def test_the_browser_is_withheld_in_plan_mode(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]

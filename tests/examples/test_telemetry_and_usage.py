@@ -55,6 +55,15 @@ def test_a_turn_is_written_to_the_jsonl_sink(
     assert all("say hello" not in json.dumps(r) for r in records), (
         "a record carries names, counts and durations -- never the conversation"
     )
+    # The README says which records carry a session id and which do not. `session` is
+    # an argument the emitting site passes, and `FallbackChain` has none to pass, so
+    # the key is written null on a provider request. Pinned here so the sentence
+    # cannot drift back to "every record carries the session id".
+    assert set(records[0]) >= {"ts", "session", "attrs"}
+    assert request["session"] is None
+    carried = {r["name"]: r["session"] for r in records if r["name"] in ("usage", "turn")}
+    assert set(carried) == {"usage", "turn"}
+    assert all(isinstance(value, str) and value for value in carried.values())
 
 
 def test_usage_reports_the_completion_the_run_made(
@@ -71,3 +80,19 @@ def test_usage_reports_the_completion_the_run_made(
     assert result.exit_code == 0, result.output
     assert_output(output("telemetry-and-usage", "usage"), result.output)
     assert "test/test" in result.output, "the row key is the provider and model that answered"
+
+
+def test_by_session_keys_the_rows_on_the_run(
+    scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """`--by session` is the same eight columns under a different first one: the key is
+    the run, which is what makes one expensive session findable."""
+    ws = example_workspace("telemetry-and-usage")
+    _run_one_turn(scripted_cli, ws, monkeypatch)
+
+    monkeypatch.setenv("COLUMNS", "100")
+    result = CliRunner().invoke(app, argv(block("telemetry-and-usage", "by-session")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("telemetry-and-usage", "by-session"), result.output)
+    assert "test/test" not in result.output, "the model is not the key under --by session"
