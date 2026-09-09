@@ -227,6 +227,9 @@ def plan(
         for message in messages
         for call in message.tool_calls
     }
+    #: message id -> the call it answered, so a duplicate can name the result it
+    #: points at. "Identical to a later result" is true and unhelpful on its own.
+    by_call = {m.id: m.tool_call_id or "" for m in messages if m.role is Role.TOOL}
     visible = [m for m in messages if not m.hidden and m.id is not None]
     protected = {m.id for m in visible[-keep_recent:]} if keep_recent else set()
 
@@ -245,16 +248,24 @@ def plan(
         if message.role is Role.TOOL:
             if len(message.content) < min_chars:
                 continue
+            if message_id in protected:
+                # Duplicates are lossless and were collapsed anywhere at first,
+                # including the tail. A live run showed why that is wrong: the model
+                # had asked for four files in one turn, saw three of its own results
+                # replaced mid-thought, and fell back to `grep` to answer. Cheap to
+                # send twice, expensive to make it work around.
+                continue
             duplicate = newest_by_content.get(message.content)
             if duplicate is not None and duplicate != message_id:
+                later = call_by_id.get(by_call.get(duplicate, ""))
+                names = f"{later.name}: {_arg(later.arguments, 'path', 'command', 'url')}" if later else ""
+                where = f" ({names.strip(': ')})" if names.strip(": ") else ""
                 pointer = (
-                    f"[identical to a later result in this session "
-                    f"({_fmt(len(message.content))} chars). {RECOVERY}]"
+                    f"[identical to a later result in this session{where} "
+                    f"-- {_fmt(len(message.content))} chars. {RECOVERY}]"
                 )
                 out.stubs.append((message_id, "duplicate", pointer, len(message.content)))
                 out.reclaimed_chars += len(message.content) - len(pointer)
-                continue
-            if message_id in protected:
                 continue
             summary = result_stub(message, call_by_id)
             if summary is None or len(summary) >= len(message.content):

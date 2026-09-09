@@ -786,6 +786,76 @@ telemetry test pinned `session is None` so the sentence could not drift -- which
 fixing the code broke those tests, exactly as it should. An example that asserts what
 the code does today is a defect report that cannot be forgotten.
 
+## Fewer tokens for the same work (2026-09-09)
+
+Asked to find token efficiency without losing ability, to check it without assuming,
+and to see what hermes does. All three happened before any code changed: hermes-agent
+was read, ramp's context machinery was mapped, and the real store on this machine (441
+sessions, 22,897 messages, 73 MB) was measured. The measurement contradicted the
+obvious plan three times, which is the argument for doing it first.
+
+**The gap.** A message had two states, whole or hidden. Nothing ever wrote
+`messages.content` after insert and the loop re-reads `get_messages` verbatim every
+iteration, so a tool result rode in every later request byte-identical until compaction
+hid it wholesale. The cost compounds: a 20,000-character result arriving at turn 50 of
+298 is charged on all 248 requests after it.
+
+**What the measurement changed.** Stubbing above 32,000 characters would have saved
+*exactly nothing* -- `max_result_chars` already caps every result below that, so the
+threshold was inert and the savings live at 2,000. Tool results are 52.7% of the bytes
+a long session re-sends, but assistant tool-call *arguments* are another 42.3% and
+outweigh results on two of the ten largest sessions: 348 `write_file` calls carrying
+2.1M characters of file bodies, uncapped, forever. And `cache_read_tokens` was zero on
+all 356 recorded completions not because caching failed but because
+`Usage.from_payload` never parsed `prompt_tokens_details`; every one of those requests
+went through the OpenAI wire.
+
+**The third state.** Past `agent.demote_threshold` an older tool result is sent as
+`[read_file: read src/config.py -- 9,000 chars omitted. Recover the full text with
+session_search.]`, oversized arguments are capped inside the parsed JSON keeping the
+path, and a repeated result points at the newest copy *by name*. Replayed over the ten
+largest real sessions: 5,133,898 characters down to 3,168,226, **38.3%**, about 614,000
+tokens.
+
+Stubs are a separate table joined at read, never a rewrite of `content`. `messages_fts`
+is maintained by triggers on that column, so rewriting it would re-index the stub and
+make the original unfindable -- breaking the `session_search` the stub points at. Hermes
+rewrites in place; ramp cannot, and the constraint produced the better design: the
+archive stays lossless, `to_archive()` is untouched, and a stub is undone by deleting a
+row.
+
+**The hysteresis is the mechanism, not a detail**, and it is the part hermes warns
+about: every pass ends the provider's cached prefix, so their equivalent ships off by
+default. A live run on the LAN box is what proved ours was wrong. The first version set
+the re-arm mark to the size at the moment of the pass, which the next turn's own
+messages clear immediately -- five passes of one message each, a cache break on nearly
+every request to save a few thousand tokens. Requiring the transcript to regrow what
+the pass freed turned that into two passes, the second batching three messages for
+13,372 tokens, with prompt tokens dropping from a 49,086 peak to a flat 22,600 for the
+rest of the run.
+
+The same run found a second fault the tests could not. Duplicate collapse is lossless,
+so it originally applied anywhere including the tail; the model had asked for four
+files in one turn, watched three of its own results become pointers while it was still
+working, and fell back to `grep` to answer. Cheap to send twice, expensive to make it
+work around. Duplicates respect the protected tail now, and a pointer names the result
+it points at rather than saying only "a later result".
+
+**Two smaller things.** The budget's `/tokenize` call posted the whole transcript every
+iteration; an anchor keeps the provider's own `prompt_tokens` for the prefix it counted
+and costs only the tail, failing closed whenever a compaction, trim or stub changes the
+fingerprint. And an unattached image marker used to read differently depending on which
+side of the current turn boundary it fell, rewriting an *old* message on every later
+request -- the one place a cached prefix cannot absorb a change.
+
+Measured but deliberately not acted on: the tool array changed mid-session in 31 of 167
+recorded sessions, which ends the cached prefix. At most two distinct sets per session,
+not flapping, and the service gate already carries a 60-second grace window. Holding a
+dead tool in the array to protect a cache would be the wrong trade, so the transition
+is logged and left alone. Also unresolved by choice: the primary vLLM box sends
+`prompt_tokens_details` as `null`, so there is still nothing to read there; the parser
+is correct and the server is the limit.
+
 ## Delegation-first (2026-09-01)
 
 The intended division of labour: main talks, plans and makes judgment edits;

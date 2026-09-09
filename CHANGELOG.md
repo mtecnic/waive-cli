@@ -18,6 +18,10 @@ behind each entry and the reference it was modelled on.
   the path, and a repeated result points at the newest copy. Stubs live in their own
   table: the content, the archive and the full-text index keep the original, so
   `session_search` still finds it and a stub can be undone.
+- The budget stopped posting the whole transcript to `/tokenize` every iteration. It
+  anchors on the provider's own `prompt_tokens` for the history that produced it and
+  counts only what arrived since, falling back to a full count whenever a compaction,
+  trim or stub changes what the anchor described.
 
 ### Fixed
 - `ramp usage` reported `cache_read_tokens` as zero on every completion. The OpenAI

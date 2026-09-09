@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from ramp.session import budget as budgeting
 from ramp.session.budget import (
     MIN_RESPONSE,
     TEMPLATE_OVERHEAD,
@@ -255,3 +256,71 @@ class TestTheServersRefusal:
 
         assert overflow_shortfall("nope", used=50000) == 5000
         assert overflow_shortfall("", used=3) == 1
+
+
+class TestAnchoredMeasurement:
+    """`/tokenize` used to be handed the whole transcript on every iteration.
+
+    The provider already counted that history and reported `usage.prompt_tokens`, so
+    the anchor keeps the number and costs only what arrived since. It fails closed:
+    anything that rewrites history invalidates it, because an anchor that has quietly
+    stopped describing the transcript under-counts, and under-counting the window is
+    how a session ends up one token over, forever.
+    """
+
+    async def _counted(self, seen: list[str]):  # type: ignore[no-untyped-def]
+        async def counter(text: str) -> int:
+            seen.append(text)
+            return len(text) // 4
+        return counter
+
+    async def test_only_the_new_tail_is_counted(self) -> None:
+        history = [
+            Message(role=Role.USER, id=1, content="a" * 400),
+            Message(role=Role.ASSISTANT, id=2, content="b" * 400),
+            Message(role=Role.USER, id=3, content="c" * 40),
+        ]
+        seen: list[str] = []
+        anchor = budgeting.Anchor(
+            tokens=1_000, covers=2, fingerprint=budgeting.fingerprint(history, 2)
+        )
+
+        result = await budgeting.measure(
+            window=100_000, messages=history, counter=await self._counted(seen),
+            anchor=anchor,
+        )
+
+        assert result.parts["conversation"] > 1_000
+        body = seen[0]
+        assert "c" * 40 in body
+        assert "a" * 400 not in body, "the anchored prefix is not re-sent to /tokenize"
+
+    async def test_a_rewritten_prefix_drops_the_anchor(self) -> None:
+        """A stub, a trim or a compaction changes what the anchor described."""
+        history = [
+            Message(role=Role.TOOL, id=1, tool_call_id="c1", content="a" * 400),
+            Message(role=Role.ASSISTANT, id=2, content="b" * 400),
+        ]
+        anchor = budgeting.Anchor(
+            tokens=1_000, covers=2, fingerprint=budgeting.fingerprint(history, 2)
+        )
+        history[0].stub = "[terminal -- 400 chars omitted. session_search]"
+
+        seen: list[str] = []
+        result = await budgeting.measure(
+            window=100_000, messages=history, counter=await self._counted(seen),
+            anchor=anchor,
+        )
+
+        # Counted afresh, so the total is the real size of the rewritten transcript
+        # rather than the stale anchor plus a tail.
+        assert result.parts["conversation"] < 1_000
+        assert len(seen) == 1 and "assistant: " in seen[0], "the whole thing recounted"
+
+    async def test_no_anchor_counts_everything(self) -> None:
+        history = [Message(role=Role.USER, id=1, content="a" * 400)]
+        seen: list[str] = []
+        await budgeting.measure(
+            window=100_000, messages=history, counter=await self._counted(seen)
+        )
+        assert "a" * 400 in seen[0]

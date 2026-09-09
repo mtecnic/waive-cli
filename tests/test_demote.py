@@ -342,3 +342,70 @@ class TestTheSavingIsReal:
             else:
                 for outgoing in rendered["tool_calls"]:
                     json.loads(outgoing["function"]["arguments"])
+
+
+class TestDuplicatesLearnedFromALiveRun:
+    """A live run collapsed three of the model's own results mid-turn.
+
+    It had asked for four files, watched three answers become pointers while it was
+    still working, and fell back to `grep` to finish. Two lessons: a pointer has to
+    say what it points at, and the current exchange is not a place to save tokens.
+    """
+
+    def test_a_duplicate_names_the_result_it_points_at(self) -> None:
+        history = [
+            asked("c1", "read_file", '{"path": "mod1.py"}', 1),
+            answered("c1", BIG, 2),
+            asked("c2", "read_file", '{"path": "mod4.py"}', 3),
+            answered("c2", BIG, 4),
+        ]
+
+        proposal = demote.plan(history, keep_recent=0)
+        stub = next(stub for mid, _k, stub, _c in proposal.stubs if mid == 2)
+
+        assert "mod4.py" in stub, "a pointer that does not say where is not a pointer"
+
+    def test_a_duplicate_inside_the_tail_is_left_whole(self) -> None:
+        history = [
+            asked("c1", "read_file", '{"path": "a.py"}', 1),
+            answered("c1", BIG, 2),
+            asked("c2", "read_file", '{"path": "b.py"}', 3),
+            answered("c2", BIG, 4),
+        ]
+
+        proposal = demote.plan(history, keep_recent=4)
+
+        assert not proposal.stubs, "the exchange in progress is never shrunk"
+
+
+class TestTheRearmNeedsRunway:
+    """A live run turned five passes of one message each into two batched ones.
+
+    The mark was set to the size at the moment of the pass, which the next turn's own
+    messages clear immediately -- so the gate let a pass through on nearly every
+    request, each ending the provider's cached prefix to save a few thousand tokens.
+    It has to require the transcript to regrow roughly what the pass freed.
+    """
+
+    async def test_a_pass_leaves_the_mark_above_where_it_fired(self, harness) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session.budget import Budget
+        from tests.scripted import ScriptedProvider, text_turn
+
+        store, build, _workspace = harness
+        loop = build(ScriptedProvider(text_turn("ok")), demote_threshold=0.1,
+                     demote_min_chars=1_000, demote_min_reclaim_tokens=500)
+        session = await store.create_session(session_id="rearm")
+        for turn in range(10):
+            await store.add_message(session.id, asked(f"c{turn}", "read_file", "{}", 0))
+            await store.add_message(session.id, answered(f"c{turn}", BIG + str(turn), 0))
+
+        history = await store.get_messages(session.id)
+        used = 50_000
+        assert await loop._maybe_demote(
+            session.id, history, Budget(window=100_000, reserve=0, parts={"c": used})
+        )
+
+        assert loop._demote_rearm > used, (
+            "the mark must sit above the size that triggered the pass, or the next "
+            "turn's own messages clear it and the cache breaks again immediately"
+        )

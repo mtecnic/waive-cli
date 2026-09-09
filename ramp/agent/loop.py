@@ -189,6 +189,9 @@ class AgentLoop:
     #: Budget use at the last stubbing pass. The transcript must grow past this
     #: before another pass may break the cached prefix again.
     _demote_rearm: int = field(default=0, init=False)
+    #: The provider's own count of a prefix of this conversation, from the last
+    #: completion. Dropped by `measure` the moment the prefix stops matching.
+    _anchor: budgeting.Anchor | None = field(default=None, init=False)
     #: Set when a tool call in the last round failed; read once by the next sample.
     _recovering: bool = field(default=False, init=False, repr=False)
     #: Resolved paths tools vouched for via `ToolResult.images` -- see `_vouched_images`.
@@ -739,6 +742,16 @@ class AgentLoop:
         if completion.usage is not None:
             stats.prompt_tokens = completion.usage.prompt_tokens
             stats.completion_tokens += completion.usage.completion_tokens
+            # The provider just counted this exact history. Keep the number, so the
+            # next measurement costs the tail that arrives after it instead of posting
+            # the whole transcript to /tokenize again -- once per iteration, on a
+            # transcript that reached a quarter of a million tokens.
+            visible = sum(1 for m in history if not m.hidden)
+            self._anchor = budgeting.Anchor(
+                tokens=completion.usage.prompt_tokens,
+                covers=visible,
+                fingerprint=budgeting.fingerprint(history, visible),
+            )
         await self._record_usage(actor.session_id, resolved, completion, started)
 
         return completion
@@ -820,7 +833,12 @@ class AgentLoop:
             self._demote_rearm = usage.used + self.demote_min_reclaim_tokens
             return False
         await self.store.record_stubs(session_id, proposal.stubs)
-        self._demote_rearm = usage.used
+        # Require the transcript to regrow roughly what this freed before another
+        # pass may break the cache again. Setting the mark at the current size looks
+        # right and is not: the next turn's own messages clear it immediately, which
+        # a live run showed as five passes of one message each -- a cache break on
+        # nearly every request, the exact cost this gate exists to avoid.
+        self._demote_rearm = usage.used + max(reclaimed, self.demote_min_reclaim_tokens)
         log.info(
             "sent %d older message(s) as stubs, reclaiming ~%s tokens; the cached "
             "prompt prefix ends here and refills from this request",
@@ -858,6 +876,7 @@ class AgentLoop:
             tools=self.registry.schemas(self.tool_context) or None,
             note=note,
             counter=counter,
+            anchor=self._anchor,
         )
 
     # --- tool execution -------------------------------------------------------------

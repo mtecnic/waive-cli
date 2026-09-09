@@ -194,6 +194,40 @@ def schema_digest(tools: Sequence[dict[str, Any]] | None) -> str:
     return hashlib.sha256(_schema_payload(tools).encode()).hexdigest()[:12]
 
 
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    """The provider's own count of a prefix of this conversation.
+
+    `usage.prompt_tokens` is the only authoritative size of what was sent, and it is
+    already recorded per completion. Holding on to it means a later measurement counts
+    the tail that arrived since instead of re-posting a quarter-million-token
+    transcript to `/tokenize` on every iteration -- which is what this did, once per
+    turn, for the length of a session.
+
+    `covers` is how many visible messages the count included and `fingerprint` pins
+    what they were. Anything that rewrites history -- compaction, a trim, a stub --
+    changes the fingerprint and the anchor is dropped rather than trusted: an anchor
+    that has quietly stopped describing the transcript would under-count, and
+    under-counting the window is how a session ends up one token over, forever.
+    """
+
+    tokens: int
+    covers: int
+    fingerprint: str
+
+
+def fingerprint(messages: Sequence[Message], count: int) -> str:
+    """Identify the first `count` visible messages cheaply but not loosely.
+
+    Ids and lengths, not content: a rewritten message keeps its id and almost never
+    its length, and hashing megabytes on every iteration is the cost this exists to
+    avoid.
+    """
+    visible = [m for m in messages if not m.hidden][:count]
+    parts = [f"{m.id}:{len(message_text(m))}" for m in visible]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+
+
 async def measure(
     *,
     window: int,
@@ -203,13 +237,32 @@ async def measure(
     note: str = "",
     reserve: int = MIN_RESPONSE,
     counter: TokenCounter | None = None,
+    anchor: Anchor | None = None,
 ) -> Budget:
     """Cost this request, preferring the endpoint's own tokeniser.
 
     The conversation is counted in a single call rather than per message: one round-trip
-    instead of N, and it captures the template's framing between turns.
+    instead of N, and it captures the template's framing between turns. With an
+    `anchor` the call covers only what arrived after the provider's own last count.
     """
     budget = Budget(window=window, reserve=reserve)
+
+    visible = [m for m in messages if not m.hidden]
+    if (
+        anchor is not None
+        and anchor.covers <= len(visible)
+        and fingerprint(messages, anchor.covers) == anchor.fingerprint
+    ):
+        tail = _render(visible[anchor.covers :], "")
+        added: int | None = await counter(tail) if counter and tail else None
+        budget.measured = added is not None or not tail
+        budget.parts["conversation"] = anchor.tokens + (
+            added if added is not None else estimate_tokens(tail)
+        )
+        budget.parts["tools"] = await schema_tokens(tools, counter)
+        if note:
+            budget.parts["note"] = estimate_tokens(note)
+        return budget
 
     body = _render(messages, system)
     counted: int | None = None
