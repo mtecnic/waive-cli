@@ -1,0 +1,25 @@
+# What goes under ~/.ramp. The addresses are documentation addresses (RFC 5737),
+# not machines on any network: replace them with your endpoints.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+  - name: lan2
+    url: http://192.0.2.11:8000
+
+model:
+  default: lan/example-model
+  # Subagents prefer an endpoint the main agent is not on: the measured throughput
+  # knee belongs to one server, so a subagent sharing the orchestrator's box is a
+  # queue, not parallelism. The second entry is that role's fallback.
+  roles:
+    main: [lan/example-model]
+    subagent: [lan2/example-model, lan/example-model]
+
+agent:
+  # How many subagents run at once. A call may carry up to 12 goals; the rest queue
+  # behind this semaphore rather than being refused.
+  max_subagents: 2
+  # Each subagent's own iteration ceiling, and the wall-clock it may take before the
+  # parent abandons it and removes its worktree.
+  subagent_max_iterations: 20
+  delegate_timeout: 600

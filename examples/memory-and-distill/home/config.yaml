@@ -1,0 +1,14 @@
+# What goes under ~/.ramp. The address is a documentation address (RFC 5737),
+# not a machine on any network: replace it with your endpoint.
+providers:
+  - name: lan
+    url: http://192.0.2.10:8000
+
+model:
+  default: lan/example-model
+
+memory:
+  # Characters, not tokens -- roughly 250 tokens per thousand characters. Past the
+  # budget the *newest* lines are the ones the model stops seeing, and
+  # `ramp memory list` says which.
+  budget: 2000
