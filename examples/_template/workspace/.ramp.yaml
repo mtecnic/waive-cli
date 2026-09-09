@@ -1,0 +1,10 @@
+# Project config, shipped under its real name. `hooks` is a gated key: it loads
+# only after `ramp trust .`; `agent.max_iterations` loads whether or not the
+# directory is trusted.
+hooks:
+  - event: pre_tool
+    tools: [write_file, patch]
+    command: "sh .ramp/hooks/template-hook.sh"
+
+agent:
+  max_iterations: 12

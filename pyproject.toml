@@ -132,6 +132,9 @@ ignore = [
 # process for the SIGKILL durability test). The async-subprocess rules exist to keep
 # the event loop responsive in production code, which does not apply to fixtures.
 "tests/*" = ["ASYNC220", "ASYNC221"]
+# Example scripts are user-side files (hooks, benchmarks, MCP servers) that shell out
+# and block by nature; they never run inside ramp's event loop.
+"examples/*" = ["ASYNC220", "ASYNC221"]
 
 [tool.mypy]
 exclude = ["ramp/skills/"]
