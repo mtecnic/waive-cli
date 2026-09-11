@@ -132,8 +132,10 @@ no tool calls recorded in the last all
 ```
 
 On a real store the first line is the totals, and the two tables below it rank the error
-kinds and the refusals -- with paths and filenames normalised, so one rule that refused
-forty different files ranks as one row rather than forty.
+kinds and the individual failures -- with paths and filenames normalised, so one rule
+that refused forty different files ranks as one row rather than forty. Every ranked row
+carries when it was last seen, and rows older than a week are dimmed: a count with no
+date on it is how a failure that was fixed a fortnight ago stays at the top of a table.
 
 Verified by `test_a_turn_is_written_to_the_jsonl_sink`,
 `test_usage_reports_the_completion_the_run_made`,

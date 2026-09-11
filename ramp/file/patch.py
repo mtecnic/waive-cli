@@ -30,6 +30,11 @@ from enum import StrEnum
 # Below this ratio a fuzzy candidate is not considered a match at all.
 FUZZY_THRESHOLD = 0.85
 
+#: Said once, after the region when there is one. Two copies of the advice drifted apart
+#: once already -- one of them still told the model to "read the file again", which is
+#: precisely what the region above it exists to save.
+_COPY_EXACTLY = "Copy the text you want to replace exactly, including its indentation."
+
 _TAB_WIDTH = 4
 
 
@@ -228,35 +233,201 @@ def _find_anchored_fuzzy(lines: list[str], needle: list[str], offsets: list[int]
 # --- public API -------------------------------------------------------------------
 
 
-def _nearest_hint(text: str, old: str) -> str:
-    """The closest-looking region, so a miss becomes a diff instead of a re-read.
+#: How much of the file one hint may quote. A hint the model can copy from is the whole
+#: point of having one; a hint that quotes half the file costs more than the re-read it
+#: saves, and rides in every later request until compaction.
+HINT_MAX_CHARS = 1400
 
-    Every real not-found in the mined corpus recovered the same way: re-read the file
-    the model had just read, then retry with near-identical text. The information it
-    went back for -- "what does that region actually look like" -- was in this
-    process's memory the whole time. Cheap heuristic: score lines by word overlap
-    with the needle's first line; perfection is not required, a pointer is.
+#: Lines of context above and below the matched region, so the model can see where it
+#: sits without having to trust the region's edges.
+HINT_MARGIN = 2
+
+#: Candidate starts scored with the real (quadratic) ratio. The vote below proposes far
+#: fewer than this in practice; the cap is what stops a pathological needle from turning
+#: a refusal into a scan of the whole file.
+HINT_CANDIDATES = 40
+
+#: Below this, the region resembles the needle too little to be worth quoting -- the
+#: model is better told plainly that the text is not there.
+HINT_MIN_RATIO = 0.3
+
+#: At or above this, the region is close enough that naming the differing lines helps
+#: more than the region alone.
+HINT_DIFF_RATIO = 0.6
+
+
+#: A word in more than this share of the file's lines identifies nothing -- `def` in a
+#: Python file, `const` in a bundle -- and scanning its postings is most of the cost.
+HINT_COMMON_WORD = 0.2
+
+
+def _word_lines(lines: list[str]) -> dict[str, list[int]]:
+    """Which lines each word appears on, minus the words that are on most of them.
+
+    Built once per hint. Without it the vote below is (file lines x needle lines) set
+    intersections, which measured 1.5s on a 50,000-line file with a 40-line needle --
+    on the failure path of the most frequently called tool there is.
     """
-    first = next((line.strip() for line in old.splitlines() if line.strip()), "")
-    if not first:
-        return ""
-    words = set(first.split())
-    if not words:
-        return ""
-    best_score, best_line = 0.0, 0
-    for number, line in enumerate(text.splitlines(), start=1):
-        overlap = len(words & set(line.split()))
-        if overlap == 0:
+    index: dict[str, list[int]] = {}
+    for number, line in enumerate(lines):
+        for word in set(line.split()):
+            index.setdefault(word, []).append(number)
+    ceiling = max(1, int(len(lines) * HINT_COMMON_WORD))
+    return {word: found for word, found in index.items() if len(found) <= ceiling}
+
+
+def _candidate_starts(lines: list[str], needle: list[str]) -> list[tuple[int, float]]:
+    """Where a region resembling ``needle`` might begin, by letting each needle line vote.
+
+    Every non-blank needle line finds the file line it shares most words with and votes
+    for the start that alignment implies (``found - its own index``). The winner is the
+    offset the most lines agree on, which is what a single-line scorer could not do: it
+    picked one line and centred a fixed window on it, and over 118 real misses the window
+    was smaller than the text being replaced 87 times out of 97.
+    """
+    index = _word_lines(lines)
+    votes: dict[int, float] = {}
+    for position, needle_line in enumerate(needle):
+        # Scored against the words that CAN identify a line, not every word: counting
+        # pruned ones in the denominator makes a line of common tokens unmatchable, which
+        # silently turned the hint off entirely on a file of near-identical lines.
+        words = {word for word in needle_line.split() if word in index}
+        if not words:
             continue
-        score = overlap / len(words)
-        if score > best_score:
-            best_score, best_line = score, number
-    if best_score < 0.5:
+        counts: dict[int, int] = {}
+        for word in words:
+            for number in index[word]:
+                counts[number] = counts.get(number, 0) + 1
+        best_line = max(counts, key=lambda number: (counts[number], -number))
+        matched = counts[best_line]
+        if matched / len(words) < 0.5:
+            continue
+        # Weighted by how many words agreed, not by the share that did. A needle line
+        # whose only identifying word is `def` matches at a share of 1.0, exactly like a
+        # line that matched three words out of three -- so the two voted equally, ties
+        # went to the earliest line, and a four-line needle for a function landed on a
+        # block of dataclass fields near the top of the file.
+        start = max(0, best_line - position)
+        votes[start] = votes.get(start, 0.0) + matched
+    ranked = sorted(votes.items(), key=lambda item: (-item[1], item[0]))
+    return ranked[:HINT_CANDIDATES]
+
+
+def _best_region(lines: list[str], needle: list[str]) -> tuple[int, float]:
+    """The start line of the window most resembling ``needle``, and how much it does.
+
+    Scored on the stripped text, because indentation is what the normalised strategies
+    already tried and failed on -- by the time a hint is being written, whitespace alone
+    is not what went wrong.
+    """
+    candidates = _candidate_starts(lines, needle)
+    if not candidates:
+        return -1, 0.0
+    want = "\n".join(line.strip() for line in needle)
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(want)
+    # The VOTE decides, and the ratio only rejects. Ordering by the ratio instead put a
+    # four-line needle for `def longest_run` on a block of dataclass fields, because
+    # character similarity over a whole block is easily fooled by shared punctuation --
+    # `= 0` three times over. How many of the needle's own lines found a home here is the
+    # stronger signal, and it is the question actually being asked.
+    scored: list[tuple[float, float, int]] = []
+    for start, weight in candidates:
+        window = lines[start : start + len(needle)]
+        matcher.set_seq1("\n".join(line.strip() for line in window))
+        ratio = matcher.ratio()
+        if ratio >= HINT_MIN_RATIO:
+            scored.append((weight, ratio, start))
+    if not scored:
+        return -1, 0.0
+    weight, ratio, start = max(scored, key=lambda item: (item[0], item[1], -item[2]))
+    return start, ratio
+
+
+def _difference_note(needle: list[str], region: list[str]) -> str:
+    """The lines that differ, when the region is close enough for that to be the point.
+
+    Bounded hard: the region above is the thing to copy, and this only says where to
+    look inside it.
+    """
+    changed = [
+        line
+        for line in difflib.unified_diff(
+            [line.rstrip() for line in needle],
+            [line.rstrip() for line in region],
+            lineterm="",
+            n=0,
+        )
+        if line[:1] in "+-" and not line.startswith(("---", "+++"))
+    ]
+    if not changed or len(changed) > 8:
+        return ""
+    shown = "\n".join(f"  {line[:110]}" for line in changed)
+    return f"\nWhat differs (- yours, + the file's):\n{shown}"
+
+
+def _nearest_hint(text: str, old: str) -> str:
+    """What that region of the file actually says, so a miss costs a copy, not a re-read.
+
+    Every real not-found in the mined corpus recovered the same way: re-read the file the
+    model had just read, then retry with near-identical text. The information it went
+    back for -- "what does that region actually look like" -- was in this process's
+    memory the whole time.
+
+    The first version of this pointed at three lines around the best-matching single
+    line. Replayed over 118 real misses that was the wrong size and the wrong place: the
+    needle was longer than the window shown 87 times out of 97, so the model could not
+    copy the answer out of the hint and had to re-read anyway -- the exact round trip the
+    hint exists to remove. The window is the needle's own length now, plus a margin, and
+    it is not truncated, because a hint you cannot copy from is a slower re-read.
+    """
+    needle = [line for line in old.splitlines() if line.strip()]
+    if not needle:
         return ""
     lines = text.splitlines()
-    lo, hi = max(0, best_line - 2), min(len(lines), best_line + 1)
-    shown = "\n".join(f"{n + 1}: {lines[n][:120]}" for n in range(lo, hi))
-    return f" Closest match near line {best_line}:\n{shown}"
+    start, ratio = _best_region(lines, needle)
+    if start < 0 or ratio < HINT_MIN_RATIO:
+        return ""
+
+    # Blank lines are dropped for scoring -- they identify nothing -- but they are part
+    # of what is being replaced, so the WINDOW is the original's full height. Sizing it
+    # by the non-blank count quotes a window shorter than the text it is answering
+    # about, which is the failure this whole function was rewritten to end.
+    span = max(len(old.splitlines()), len(needle))
+
+    # The note is measured first so the cap bounds the WHOLE hint: this rides in every
+    # later request until compaction, so "about 1400" has to mean it.
+    low = max(0, start - HINT_MARGIN)
+    high = min(len(lines), start + span + HINT_MARGIN)
+    # Diffed against the window that is actually QUOTED, not the region inside it. The
+    # region can start a line late, and then a needle line that is plainly there -- on
+    # the line just above -- reads in the diff as missing from the file, contradicting
+    # the text printed directly above it.
+    shown_lines = [line for line in lines[low:high] if line.strip()]
+    note = _difference_note(needle, shown_lines) if ratio >= HINT_DIFF_RATIO else ""
+    quoted: list[str] = []
+    header = f" The file reads this, at line {start + 1} -- copy from here:\n"
+    budget = HINT_MAX_CHARS - len(note) - len(header)
+    for number in range(low, high):
+        rendered = f"{number + 1}: {lines[number]}"
+        budget -= len(rendered) + 1
+        if budget < 0:
+            quoted.append(f"… ({high - number} more lines)")
+            break
+        quoted.append(rendered)
+
+    return header + "\n".join(quoted) + note
+
+
+def _not_found(text: str, old: str) -> PatchError:
+    """The one refusal for a needle that is not there, written once.
+
+    It was written twice, and the copies had already drifted: both told the model to
+    "read the file again", which is what the region below them exists to save.
+    """
+    hint = _nearest_hint(text, old)
+    joint = "\n" if hint else " "
+    return PatchError("old_string was not found in the file." + hint + joint + _COPY_EXACTLY)
 
 
 def find_match(text: str, old: str) -> tuple[Span, Strategy, int]:
@@ -264,11 +435,7 @@ def find_match(text: str, old: str) -> tuple[Span, Strategy, int]:
     equally-good candidates that strategy found."""
     spans = _all_matches(text, old)
     if spans is None:
-        raise PatchError(
-            "old_string was not found in the file."
-            + _nearest_hint(text, old)
-            + " Copy the exact text you want to replace, including its indentation."
-        )
+        raise _not_found(text, old)
     found, strategy = spans
     return found[0], strategy, len(found)
 
@@ -335,11 +502,7 @@ def apply_patch(
 
     matches = _all_matches(text, old)
     if matches is None:
-        raise PatchError(
-            "old_string was not found in the file."
-            + _nearest_hint(text, old)
-            + " Copy the exact text you want to replace, including its indentation."
-        )
+        raise _not_found(text, old)
 
     spans, strategy = matches
 

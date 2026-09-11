@@ -8,6 +8,21 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- `patch`'s not-found refusal quotes a region the model can copy from. It pointed at
+  three lines around the best-matching single *line*; replayed over the 118 real misses
+  in this store, the text being replaced was longer than the window shown 87 times out
+  of 97, so the model had to re-read the file anyway -- the round trip the hint exists to
+  remove. The window is the needle's own length now, found by letting each line of the
+  needle vote on where the region starts -- weighted by how many words agreed, since a
+  line whose only identifying word is `def` otherwise voted as strongly as one that
+  matched three of three -- and the near-misses name the differing lines.
+  On the same replay: covers the whole needle 10 -> 90, names what differs 0 -> 51. An
+  inverted word index keeps it off the critical path (1.53s -> 0.09s on a 50,000-line
+  file), and the advice is written once rather than at both call sites, where the copies
+  had already drifted to telling the model to "read the file again".
+- `ramp friction`'s grouping key split on the first `]` wherever it fell, so every shell
+  failure (`Exit code: 2\n[no output]`, bracket at the end) produced an empty key and 20
+  unrelated failures ranked as one blank row.
 - Refusals a tool raised itself -- the plan gate, protected paths, the read-only shell,
   the workspace boundary -- never reached `permission_events`, because they never passed
   through the permission manager. `ramp audit --denied`, the instrument built to answer
@@ -61,9 +76,16 @@ behind each entry and the reference it was modelled on.
   now and taken from the plan's own first heading.
 
 ### Added
+- Every ranked row in `ramp friction` carries when that failure was first and last seen,
+  and rows older than a week are dimmed. The report's first real use put
+  `old_string was not found in the file` at the top with 114 -- every one of them from
+  before the fix that landed on 2026-08-29, with the rate already down from 7.3% to 2.3%.
+  A count with no date on it is how a solved problem stays top of a table. The second
+  table also ranks every failure rather than refusals only, because that one had been
+  hiding inside the `invalid_arguments` row with nothing naming it.
 - `ramp friction` reports what the harness cost, as the complement to `ramp usage`'s
   report of what the provider cost: tool-error rate, the errors ranked by kind, the most
-  repeated refusals with paths and filenames normalised so one rule does not rank as
+  repeated failures with paths and filenames normalised so one rule does not rank as
   forty rows, sessions that ended on a failed tool call, the longest run of consecutive
   failures, and plan-mode conversion. Every number was already rows in the store; nothing
   read them, which is why a plan-mode collapse sat there for a fortnight. On this

@@ -28,9 +28,10 @@ import aiosqlite
 from ramp.session.friction import (
     FrictionReport,
     error_kind,
+    failure_key,
     longest_run,
     rank,
-    refusal_key,
+    tally,
 )
 from ramp.session.message import ARCHIVE_VERSION, Message, Role
 from ramp.util.log import get_logger
@@ -1298,7 +1299,7 @@ class SessionStore:
             # The head is read only for failures, and long enough that normalising a
             # leading path still leaves the sentence behind it: at 120 characters a long
             # path ate the phrase and the same refusal ranked as four different rows.
-            "SELECT session_id, is_error, "
+            "SELECT session_id, is_error, created_at, "
             "CASE WHEN is_error THEN substr(content, 1, 400) ELSE '' END AS head "
             "FROM messages "
             f"WHERE role = 'tool' {'AND created_at >= ?' if since is not None else ''} "
@@ -1307,19 +1308,18 @@ class SessionStore:
         ) as cursor:
             tool_rows = list(await cursor.fetchall())
 
-        kinds: dict[str, int] = {}
-        refusals: dict[str, int] = {}
+        kinds: dict[str, tuple[int, str, str]] = {}
+        failures: dict[str, tuple[int, str, str]] = {}
         errors = 0
         for row in tool_rows:
             if not row["is_error"]:
                 continue
             errors += 1
             head = str(row["head"] or "")
+            when = str(row["created_at"] or "")[:10]
             kind = error_kind(head)
-            kinds[kind] = kinds.get(kind, 0) + 1
-            if kind == "permission_denied":
-                key = refusal_key(head)
-                refusals[key] = refusals.get(key, 0) + 1
+            tally(kinds, kind, when)
+            tally(failures, failure_key(head), when)
         run, run_session = longest_run(
             (str(row["session_id"]), bool(row["is_error"])) for row in tool_rows
         )
@@ -1363,7 +1363,7 @@ class SessionStore:
             plans_proposed=proposed,
             plans_approved=approved,
             errors_by_kind=rank(kinds),
-            top_refusals=rank(refusals),
+            top_failures=rank(failures),
         )
 
     async def record_permission_event(

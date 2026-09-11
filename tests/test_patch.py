@@ -321,3 +321,107 @@ class TestBatchEdits:
         (tmp_path / "f.py").write_text("x = 1\n")
         with pytest.raises(ToolError, match="old_string is required"):
             await self._run(tmp_path)
+
+
+class TestTheHintWhenNothingMatches:
+    """A miss should cost a correction, not a re-read.
+
+    `old_string was not found in the file` was the single largest source of
+    `invalid_arguments` in the store -- 114 of them, all before the hint existed. What
+    the model went back for on every one was "what does that region actually say", and
+    that text was in this process's memory the whole time.
+
+    Replaying those 118 misses against the file each model had actually read showed the
+    first version of the hint was the wrong size and often the wrong place: the text
+    being replaced was longer than the three lines quoted 87 times out of 97, so the
+    model still had to re-read. The numbers below are what that replay now reports.
+    """
+
+    FILE = (
+        "import os\n"
+        "\n"
+        "def load(path):\n"
+        "    with open(path) as handle:\n"
+        "        data = handle.read()\n"
+        "    return data.strip()\n"
+        "\n"
+        "def save(path, text):\n"
+        "    with open(path, 'w') as handle:\n"
+        "        handle.write(text)\n"
+    )
+
+    def _refusal(self, needle: str) -> str:
+        from ramp.file.patch import PatchError, find_match
+
+        with pytest.raises(PatchError) as caught:
+            find_match(self.FILE, needle)
+        return str(caught.value)
+
+    def test_the_window_is_as_long_as_the_text_being_replaced(self) -> None:
+        """The whole point: the model can copy the answer out of the refusal. A window
+        shorter than the needle sends it back to `read_file`, which is the round trip
+        the hint exists to remove."""
+        needle = (
+            "def load(path):\n"
+            "    with open(path) as f:\n"
+            "        data = f.read()\n"
+            "    return data.strip()\n"
+        )
+        text = self._refusal(needle)
+        quoted = [line for line in text.splitlines() if line[:1].isdigit()]
+        assert len(quoted) >= len(needle.strip().splitlines())
+        assert "    with open(path) as handle:" in text, "the real line is quoted verbatim"
+
+    def test_it_names_the_lines_that_differ(self) -> None:
+        needle = "def load(path):\n    with open(path) as f:\n        data = f.read()\n    return data.strip()\n"
+        text = self._refusal(needle)
+        assert "What differs" in text
+        assert "as f:" in text and "as handle:" in text
+
+    def test_it_points_at_the_right_region(self) -> None:
+        """Two similar functions; the hint must land on the one the needle resembles."""
+        needle = "def save(path, text):\n    with open(path, 'w') as f:\n        f.write(text)\n"
+        text = self._refusal(needle)
+        assert "handle.write(text)" in text
+        # The two lines of margin may reach back into `load`'s last line, which is the
+        # margin doing its job; what must not appear is `load`'s body.
+        assert "handle.read()" not in text, "it landed on `load`, which is not what was asked for"
+
+    def test_nothing_resembling_it_gets_no_region(self) -> None:
+        """A hint invented out of an unrelated region is worse than none: it reads as
+        the answer."""
+        text = self._refusal("wibble = frobnicate(quux, zort)\n")
+        assert "copy from here" not in text
+        assert "Copy the text you want to replace exactly" in text
+
+    def test_the_advice_is_not_stated_twice(self) -> None:
+        """It was written at two call sites and the copies had already drifted -- both
+        still said "read the file again", which is what the region replaces."""
+        text = self._refusal("def load(path):\n    with open(path) as f:\n")
+        assert text.count("Copy the text") == 1
+        assert "read the file again" not in text.lower()
+
+    def test_the_hint_is_bounded(self) -> None:
+        """It rides in every later request until compaction, so the cap has to hold on a
+        needle that asks for half the file."""
+        from ramp.file.patch import HINT_MAX_CHARS, PatchError, find_match
+
+        body = "\n".join(f"    step_{n} = compute({n})" for n in range(400))
+        needle = "\n".join(f"    step_{n} = compute({n + 1})" for n in range(400))
+        with pytest.raises(PatchError) as caught:
+            find_match(body, needle)
+        assert len(str(caught.value)) < HINT_MAX_CHARS + 200
+
+    def test_a_file_of_near_identical_lines_still_gets_a_region(self) -> None:
+        """The common-word pruning that makes this fast once turned the hint off
+        entirely here: every token was on most lines, so nothing scored."""
+        body = "\n".join(f"def function_{n}(a, b):  # line {n}" for n in range(2000))
+        text = self._refusal_in(body, "def function_400(a, b, c):  # line 400\n")
+        assert "function_400" in text
+
+    def _refusal_in(self, body: str, needle: str) -> str:
+        from ramp.file.patch import PatchError, find_match
+
+        with pytest.raises(PatchError) as caught:
+            find_match(body, needle)
+        return str(caught.value)

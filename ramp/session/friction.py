@@ -26,19 +26,36 @@ from dataclasses import dataclass, field
 #: short enough that the table stays readable in a terminal.
 TOP_N = 8
 
-#: How much of a refusal is kept as its grouping key. The tail of these messages carries
-#: the path or the command, which is exactly what must NOT split one recurring refusal
-#: into forty singletons.
+#: How much of a failure message is kept as its grouping key. The tail carries the path
+#: or the command, which is exactly what must NOT split one recurring failure into forty
+#: singletons.
 KEY_CHARS = 70
 
 #: Absolute paths, and filenames with a known source extension. Truncating the tail is
-#: not enough on its own: half these refusals lead with the path
+#: not enough on its own: half these messages lead with the path
 #: (`/usr/bin is outside the workspace root ...`), so the variable part is at the front
 #: and every occurrence ranked as its own row.
 _PATH = re.compile(r"(?<![\w/])/[^\s,;:'\"]{2,}")
 _FILE = re.compile(
     r"\b[\w.-]+\.(?:py|pyi|ts|tsx|js|jsx|md|json|toml|ya?ml|txt|rs|go|java|rb|sh|cfg|ini)\b"
 )
+
+
+@dataclass(slots=True)
+class Ranked:
+    """One ranked row: what, how often, and -- decisively -- when it last happened.
+
+    A count with no date on it is how a solved problem stays at the top of a table. The
+    first real use of this report ranked `old_string was not found in the file` first
+    with 114, and every one of them predated the fix that landed on 2026-08-29: the rate
+    had already fallen from 7.3% to 2.3% and the number said nothing about it. `last` is
+    what makes a fossil legible as a fossil.
+    """
+
+    key: str
+    count: int
+    first: str
+    last: str
 
 
 @dataclass(slots=True)
@@ -58,8 +75,12 @@ class FrictionReport:
     plan_sessions: int = 0
     plans_proposed: int = 0
     plans_approved: int = 0
-    errors_by_kind: list[tuple[str, int]] = field(default_factory=list)
-    top_refusals: list[tuple[str, int]] = field(default_factory=list)
+    errors_by_kind: list[Ranked] = field(default_factory=list)
+    #: The most repeated failure MESSAGES, across every kind rather than refusals only.
+    #: Ranking refusals alone hid the largest single failure in this store --
+    #: `old_string was not found in the file`, 114 of them -- inside the
+    #: `invalid_arguments` bar of the table above, where nothing named it.
+    top_failures: list[Ranked] = field(default_factory=list)
 
     @property
     def error_rate(self) -> float:
@@ -78,17 +99,21 @@ def error_kind(content: str) -> str:
     return "unknown"
 
 
-def refusal_key(content: str) -> str:
-    """A grouping key for one refusal, with the variable tail cut off.
+def failure_key(content: str) -> str:
+    """A grouping key for one failure, with the variable parts cut off.
 
     Truncation is the whole mechanism: `'uv' is not on the read-only list` and
     `'tmux' is not on the read-only list` must stay separate, while the same refusal
     naming forty different paths must not.
     """
-    detail = content[content.index("]") + 1 :].strip() if "]" in content else content.strip()
+    # Only a LEADING `[kind]` is a prefix. Splitting on the first `]` wherever it fell
+    # emptied the key for every shell failure -- `Exit code: 2\n[no output]` has its
+    # bracket at the end -- and 20 unrelated failures ranked as one blank row.
+    detail = content[content.index("]") + 1 :] if content.startswith("[") and "]" in content else content
     detail = _PATH.sub("<path>", detail)
     detail = _FILE.sub("<file>", detail)
-    return detail[:KEY_CHARS].rstrip()
+    # One line: a key is a table cell, and these messages run to paragraphs.
+    return " ".join(detail.split())[:KEY_CHARS].rstrip()
 
 
 def longest_run(rows: Iterable[tuple[str, int]]) -> tuple[int, str]:
@@ -108,6 +133,19 @@ def longest_run(rows: Iterable[tuple[str, int]]) -> tuple[int, str]:
     return best, best_session
 
 
-def rank(counts: dict[str, int], limit: int = TOP_N) -> list[tuple[str, int]]:
-    """Highest first, then alphabetically so equal counts do not shuffle between runs."""
-    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+def rank(seen: dict[str, tuple[int, str, str]], limit: int = TOP_N) -> list[Ranked]:
+    """Highest first, then alphabetically so equal counts do not shuffle between runs.
+
+    ``seen`` maps a key to ``(count, first timestamp, last timestamp)``.
+    """
+    ordered = sorted(seen.items(), key=lambda item: (-item[1][0], item[0]))
+    return [
+        Ranked(key=key, count=count, first=first, last=last)
+        for key, (count, first, last) in ordered[:limit]
+    ]
+
+
+def tally(seen: dict[str, tuple[int, str, str]], key: str, when: str) -> None:
+    """Count one occurrence of ``key`` at ``when``, keeping the first and last."""
+    count, first, last = seen.get(key, (0, when, when))
+    seen[key] = (count + 1, min(first, when), max(last, when))

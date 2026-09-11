@@ -12,7 +12,7 @@ import signal
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -1168,6 +1168,9 @@ async def _friction(since: str, as_json: bool) -> None:
         await runtime.aclose()
 
     if as_json:
+        # `asdict` walks the Ranked rows into objects, so a consumer gets
+        # {"key", "count", "first", "last"} rather than a bare pair -- the date is the
+        # field that says whether a ranked failure is still happening.
         payload = asdict(report)
         payload["error_rate"] = round(report.error_rate, 4)
         payload["plan_conversion"] = round(report.plan_conversion, 4)
@@ -1199,20 +1202,34 @@ async def _friction(since: str, as_json: bool) -> None:
             f"{report.plans_proposed} plan(s) proposed, {report.plans_approved} approved"
         )
 
+    today = datetime.now(UTC).date()
     for heading, rows in (
         ("errors by kind", report.errors_by_kind),
-        ("most repeated refusals", report.top_refusals),
+        ("most repeated failures", report.top_failures),
     ):
         if not rows:
             continue
         table = Table(show_header=True, header_style="bold", box=None, title=heading,
                       title_justify="left", title_style="bold")
-        table.add_column(heading.split()[-1] if "kind" in heading else "refusal")
+        table.add_column("kind" if "kind" in heading else "failure")
         table.add_column("count", justify="right")
-        for key, count in rows:
-            table.add_row(key, str(count))
+        table.add_column("last seen", justify="right")
+        for row in rows:
+            # A count with no date on it is how a solved problem stays top of the table:
+            # this report's first real use ranked a failure that had been fixed a
+            # fortnight earlier at number one, with 114.
+            age = (today - date.fromisoformat(row.last)).days if row.last else None
+            stale = age is not None and age > 7
+            when = "—" if age is None else "today" if age == 0 else f"{age}d ago"
+            table.add_row(
+                f"[dim]{row.key}[/]" if stale else row.key,
+                f"[dim]{row.count}[/]" if stale else str(row.count),
+                f"[dim]{when}[/]" if stale else when,
+            )
         console.print()
         console.print(table)
+        if any(r.last and (today - date.fromisoformat(r.last)).days > 7 for r in rows):
+            console.print("[dim]dimmed rows last happened over a week ago[/]")
 
 
 @app.command("usage")

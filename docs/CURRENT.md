@@ -986,7 +986,7 @@ reads a number nobody writes.
    nothing to honour and a refusal costs a round trip.
 5. **`ramp friction`** (`ramp/session/friction.py`, `store.friction_report`). The
    complement to `ramp usage`: that one counts what the provider cost, this one counts
-   what ramp cost -- error rate, errors by kind, the most repeated refusals with paths
+   what ramp cost -- error rate, errors by kind, the most repeated failures with paths
    and filenames normalised so one rule does not rank as forty rows, sessions that ended
    on a failed tool call, the longest consecutive-failure run, and plan-mode conversion.
    Every number was already rows. On this store it opens with `invalid_arguments` as the
@@ -1010,3 +1010,65 @@ in a file and models cannot count columns). None is derivable from a sibling the
 
 The through-line: `evals/` measures whether the model can do the task, and nothing
 measured whether ramp let it. That asymmetry is why a fortnight passed.
+
+## The 114 that were already fixed (2026-09-11)
+
+`ramp friction` opened on `old_string was not found in the file`, 114 of them, the
+largest single failure in the store -- and the right answer was to fix nothing. The
+hint that addresses it landed in `d13d0d1` on **2026-08-29**; all 114 predate it, all 4
+since carry it, and the rate had already fallen from **7.3%** (114 of 1,572 patch calls
+in August) to **2.3%** (4 of 173 in September). A count with no date on it is how a
+solved problem stays at the top of a table, and the report had just talked its author
+into an afternoon's work on it.
+
+**So the report changed.** Every ranked row carries first-seen and last-seen, rows older
+than a week are dimmed, and the second table ranks *every* failure rather than refusals
+only -- this one had been hiding inside the `invalid_arguments` bar with nothing naming
+it. Found on the way: the grouping key split on the first `]` wherever it fell, so every
+shell failure (`Exit code: 2\n[no output]`) keyed to the empty string and 20 unrelated
+failures ranked as one blank row.
+
+**And the hint was improved on the evidence, not the count.** Replaying all 118 misses
+against the file each model had actually read -- reconstructed from the `read_file`
+output in the store -- said where the remaining cost was:
+
+| | before | after |
+|---|---|---|
+| Would match with better strategies | 3 of 107 | — |
+| Hint shown at all | 97 | 98 |
+| **Window covers the whole text being replaced** | **10** | **90** |
+| Names the differing lines | 0 | 51 |
+
+The matcher was never the lever: more fuzzy strategies buy 3%. The window was, and it
+was both too small and centred by the wrong thing -- the old version scored one *line*
+and put a fixed three-line window around it. Each needle line now votes on where the
+region starts, the window is the needle's own length plus a margin, and it is quoted
+untruncated, because a hint you cannot copy from is a slower re-read. Near-misses get a
+bounded diff naming the lines that differ.
+
+The vote is weighted by how many words agreed, not by the share that did, and that
+distinction is the whole of it: a needle line whose only identifying word is `def`
+matches at a share of 1.0, exactly like a line matching three words out of three, so the
+two voted equally and ties went to the earliest line. A four-line needle for a function
+landed on a block of dataclass fields near the top of the file. Caught end to end
+through the tool, not by the corpus replay, which scored it unchanged either way.
+
+Two smaller things a read-through caught, both of which the corpus replay also scored
+unchanged: blank lines are dropped for *scoring*, because they identify nothing, but
+they are part of what is being replaced, so the window is the original's full height --
+sizing it by the non-blank count quotes a window shorter than the text it answers about,
+which is the exact failure this rewrite exists to end. And the diff is taken against the
+window that is actually quoted, not the region inside it: the region can start a line
+late, and then a needle line plainly visible on the line above reads in the diff as
+missing from the file, contradicting the text printed directly above it.
+
+Two things that had to be right for it to be affordable. An inverted word index with
+common-word pruning replaced the per-line scan: 1.53s to 0.09s on a 50,000-line file
+with a 40-line needle, on the failure path of the most-called tool there is. And the
+pruning silently broke the scoring first -- counting pruned words in the denominator
+made a file of near-identical lines unmatchable, and the hint turned off entirely. The
+denominator is the words that can identify a line.
+
+Deliberately not done: auto-applying the closest match. Invariant 3 says an ambiguous
+edit raises and every failure path leaves the file byte-identical; a 0.9-similarity
+guess that writes is how a file gets corrupted where nobody is looking.
