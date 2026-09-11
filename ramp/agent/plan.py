@@ -85,6 +85,14 @@ def parse_steps(body: str) -> list[tuple[str, bool]]:
 _HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.+?)\s*$")
 
 
+#: What is sent to start the execution turn once a plan is approved. One constant
+#: because both front ends must mean the same thing by "approved": headless sent this
+#: and the TUI sent nothing at all, so a user who approved into AUTO watched the turn
+#: end and the harness go quiet. Reported live on 2026-09-11, and the session sat idle
+#: until the user typed "go".
+EXECUTION_PROMPT = "The plan has been approved. Carry it out now, keeping the task list updated."
+
+
 def title_from_body(body: str, *, limit: int = 100) -> str:
     """The plan's own first heading, for when the model did not pass a separate title.
 

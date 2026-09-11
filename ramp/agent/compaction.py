@@ -158,6 +158,17 @@ def validate_summary(summary: str, messages_covered: int) -> str | None:
 Summarizer = Callable[[str, str], Awaitable[str]]
 
 
+#: Reasons compaction did nothing because there was nothing to do. Distinguished from
+#: a failure because the user is told about failures, and a warning that fires when
+#: everything is fine teaches them to ignore the ones that matter: measured on a
+#: two-step session, "could not compact history" was printed twice, in yellow, for a
+#: conversation far too short to need compacting.
+BENIGN_OUTCOMES = frozenset({
+    "not enough history to be worth compacting",
+    "nothing outside the kept tail",
+})
+
+
 @dataclass(slots=True)
 class CompactionOutcome:
     performed: bool
@@ -166,6 +177,12 @@ class CompactionOutcome:
     hidden_ids: list[int] = field(default_factory=list)
     summary: str = ""
     reason: str = ""
+
+    @property
+    def benign(self) -> bool:
+        """Nothing to compact, as opposed to compaction failing. Only the second is
+        worth telling the user about."""
+        return not self.performed and self.reason in BENIGN_OUTCOMES
 
 
 class CompactionEngine:

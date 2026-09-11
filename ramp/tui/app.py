@@ -337,6 +337,10 @@ class RampApp(App[None]):
         # raise two questions at once; overwriting one orphans its future and the turn
         # waiting on it hangs forever.
         self._pending_asks: deque[PendingAsk] = deque()
+        #: An approved plan waiting for the planning turn to end so its execution turn
+        #: can start. Approving IS the instruction to go, and until 2026-09-11 the TUI
+        #: treated it as the end of the conversation.
+        self._execute_plan_next = False
         self._busy = False
         self._turn_started = 0.0
         self._assistant: AssistantMessage | None = None
@@ -828,10 +832,17 @@ class RampApp(App[None]):
         landed = modes.current(preset, False).name
         await self.write(
             f"[$ramp-success]plan approved → {landed}[/] "
-            f"[$ramp-faint]· {seeded} task(s) seeded · PLAN.md updated[/]"
+            f"[$ramp-faint]· {seeded} task(s) seeded · PLAN.md updated · starting[/]"
         )
         self.refresh_todos()
         self.refresh_status()
+        # Approving is the instruction to go. `exit_plan` ends the turn it was called
+        # in -- deliberately, so the model stops sampling against a system prompt that
+        # still describes plan mode -- so the execution turn has to be started once
+        # this one finishes. Headless has always done this; the TUI landed the plan,
+        # said "approved", and went quiet. Live on 2026-09-11: the user approved into
+        # AUTO, nothing happened, and the session sat idle until they typed "go".
+        self._execute_plan_next = True
         return plan_module.PlanDecision(approved=True, preset=preset)
 
     async def _ask_user(self, request: object) -> str:
@@ -1191,6 +1202,13 @@ class RampApp(App[None]):
                     "warning",
                 )
 
+            case ev.HookFiredEvent(event=name, blocked=blocked, output=output):
+                verb = "blocked by" if blocked else "ran"
+                detail = f" -- {output.strip()[:120]}" if output.strip() else ""
+                await self.write(
+                    styled("warning" if blocked else "muted", safe(f"{verb} {name} hook{detail}"))
+                )
+
             case ev.StatusEvent(text=text, level=level):
                 await self.write(text, level)
 
@@ -1205,6 +1223,16 @@ class RampApp(App[None]):
                     )
                 )
                 await self._finish_turn()
+                if self._execute_plan_next:
+                    # After `_finish_turn`, or the new turn would start against a
+                    # transcript the old one has not finished closing.
+                    from ramp.agent.plan import EXECUTION_PROMPT
+
+                    self._execute_plan_next = False
+                    await self.write(styled("muted", "carrying out the plan"))
+                    if self.actor is not None:
+                        await self.actor.prompt(EXECUTION_PROMPT)
+                    return
                 self._suggest_next(complete.text, list(complete.files_changed))
                 if complete.files_changed:
                     await self.write(

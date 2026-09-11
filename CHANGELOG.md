@@ -8,6 +8,22 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- Approving a plan in the TUI landed everything and then did nothing. `exit_plan` ends
+  the turn it was called in, deliberately -- the model must stop sampling against a
+  system prompt that still describes plan mode -- and headless has always sent an
+  explicit follow-up to start the execution turn. The TUI printed `plan approved → AUTO
+  · 8 task(s) seeded` and went quiet. Reported live on 2026-09-11: the user approved a
+  plan into AUTO, watched nothing happen, and had to type "go". The sentence is one
+  constant now (`agent/plan.EXECUTION_PROMPT`) and the TUI starts the turn once the
+  planning turn finishes.
+- A hook that fired was invisible in the TUI and in headless. `HookFiredEvent` was
+  published and carried by the JSON stream (`to_wire` is generic), but neither human
+  renderer had a case for it, so it fell through -- while the event's own docstring says
+  "otherwise a hook rewriting files is completely invisible".
+- `could not compact history: not enough history to be worth compacting` was printed to
+  the user, in yellow, twice in a two-step session. Nothing was wrong; there was simply
+  nothing to compact. `CompactionOutcome.benign` now separates "nothing to do" from
+  "compaction failed", and only the second is surfaced.
 - `RAMP_MODEL__REASONING=off` refused to start. The env layer mapped `off`/`no`/`on`/`yes`
   to booleans the way YAML 1.1 does, so the value reached the schema as `False` -- and
   `off` is one of that key's four legal values. Env scalars are handed to pydantic as
@@ -89,6 +105,17 @@ behind each entry and the reference it was modelled on.
   now and taken from the plan's own first heading.
 
 ### Added
+- A session says what it can actually reach, in one line before the first turn:
+  `4/7 providers · main lan42-8080/qwen3.8-flash · 2 MCP tool(s) · down: lan23, lan33,
+  lan42`. Said every session, because a user who only hears from the harness when it
+  breaks cannot tell a healthy session from a silent one; raised to a warning when a role
+  fell back, a ref names a model its endpoint no longer serves, or an endpoint did not
+  answer. Until now a session logged its *configured* provider names -- three of which
+  had been dead for a fortnight -- and told the user nothing either way.
+- A role whose chain has nothing reachable is re-pointed at the best live candidate
+  instead of failing into it, ranked by `assign.suggest` (the function `ramp scan --auto`
+  already writes role trees with). In memory only: a session repairs itself and the
+  config the user wrote is left alone.
 - The first request of a session waits up to `tool.mcp_startup_wait` (3s, 0 disables) for
   a background MCP connect to land. The tool array is part of the cached prompt prefix,
   so a server that connects one second *late* changes the array between request 1 and

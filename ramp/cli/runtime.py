@@ -212,6 +212,11 @@ class Runtime:
     _closed: bool = False
     #: The background MCP connect started by `create`; settled or cancelled in aclose.
     _mcp_task: Any = None
+    #: Tool counts by server, from the background connect. Read by `session_preflight`
+    #: so the user is told what actually loaded rather than what was configured.
+    _mcp_connected: dict[str, int] = field(default_factory=dict)
+    #: Set once the first turn has reported readiness, so later turns stay quiet.
+    _reported_readiness: bool = False
     #: Sessions this process started, for the `session_end` hook at shutdown.
     _started_sessions: list[str] = field(default_factory=list)
     #: Set when distillation wrote memory; the next prompt build re-reads it.
@@ -360,6 +365,7 @@ class Runtime:
                     if is_secret(name)
                 )
                 connected = await mcp.connect_all(server_configs)
+                runtime._mcp_connected = dict(connected)
                 if connected:
                     log.info(
                         "MCP servers: %s",
@@ -664,6 +670,82 @@ class Runtime:
             pass  # connect_all logs its own failures; a turn never waits on one twice
         else:
             log.debug("waited %.2fs for MCP before the first request", time.monotonic() - started)
+
+    async def session_preflight(self) -> tuple[str, str] | None:
+        """Prepare the session, and say in one line what it can actually reach.
+
+        Two jobs, one moment, because both belong before the first request: wait for a
+        background MCP connect (the tool array is part of the cached prompt prefix), and
+        check that every role has somewhere to go.
+
+        The second existed only in `ramp models` and `ramp scan`. A session logged its
+        *configured* provider names -- three of which had been dead for a fortnight --
+        and told the user nothing either way.
+        """
+        await self.await_mcp()
+        if self._reported_readiness:
+            return None
+        self._reported_readiness = True
+        try:
+            return await self._readiness_line()
+        except Exception as exc:  # never let bookkeeping stop a turn
+            log.debug("readiness check failed: %s", exc)
+            return None
+
+    async def _readiness_line(self) -> tuple[str, str] | None:
+        from ramp.provider import readiness as ready
+
+        results = await self.providers.discover_all()
+        if not results:
+            return None
+        chains = {role: self.config.model.role_chain(role) for role in ready.ROLES}
+        urls = {p.name: p.url for p in self.config.providers}
+        report = ready.assess(
+            chains, results, urls,
+            mcp_tools=sum(self._mcp_connected.values()),
+            mcp_servers=tuple(self._mcp_connected),
+        )
+        if report.unreachable_roles:
+            report = await self._repair_roles(report, results, urls)
+        log.info("session readiness: %s", report.summary())
+        return report.summary(), "warning" if report.degraded else "info"
+
+    async def _repair_roles(
+        self, report: Any, results: dict[str, Any], urls: dict[str, str]
+    ) -> Any:
+        """Re-point a role that has nothing reachable, rather than failing into it.
+
+        Ranking is `assign.suggest`, the same function `ramp scan --auto` writes a role
+        tree with -- a second opinion about which box should run what is the last thing
+        this needs. The new refs live in memory only: a session repairs itself, and the
+        config the user wrote stays the config the user wrote.
+        """
+        from ramp.provider import readiness as ready
+        from ramp.provider.assign import suggest
+
+        live = [r for r in results.values() if r.healthy]
+        if not live:
+            return report
+        configured = {p.name: p.url for p in self.config.providers}
+        tree = suggest(live, configured)
+        repaired: list[str] = []
+        for status in report.unreachable_roles:
+            proposed = tree.get(status.role)
+            if proposed is None or not proposed.refs:
+                continue
+            self.config.model.roles[status.role] = list(proposed.refs)
+            repaired.append(f"{status.role} -> {proposed.refs[0]}")
+        if not repaired:
+            return report
+        log.warning(
+            "re-pointed %s: the configured chain had nothing reachable", "; ".join(repaired)
+        )
+        chains = {role: self.config.model.role_chain(role) for role in ready.ROLES}
+        return ready.assess(
+            chains, results, urls,
+            mcp_tools=sum(self._mcp_connected.values()),
+            mcp_servers=tuple(self._mcp_connected),
+        )
 
     async def _record_permission(self, event: PermissionEvent) -> None:
         """The permission sink: resolve a subagent to its parent, mask anything
@@ -1026,7 +1108,7 @@ class Runtime:
     def build_loop(self, session_id: str, model_ref: str | None = None) -> AgentLoop:
         """Assemble the agent loop for one session."""
         return AgentLoop(
-            await_tools=self.await_mcp,
+            preflight=self.session_preflight,
             store=self.store,
             registry=self.registry,
             providers=self.providers,

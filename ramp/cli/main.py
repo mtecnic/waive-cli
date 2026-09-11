@@ -478,10 +478,7 @@ async def _run_plan_phase(
         )
         out.print(f"[dim]plan approved ({preset}) · executing[/]")
 
-    await renderer.run(
-        actor,
-        "The plan has been approved. Carry it out now, keeping the task list updated.",
-    )
+    await renderer.run(actor, plan_module.EXECUTION_PROMPT)
 
 
 def _resolve_mode(

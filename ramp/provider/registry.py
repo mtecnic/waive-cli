@@ -244,7 +244,15 @@ class ProviderRegistry:
         but blind to speed, and freshness is not what rotation needs.
         """
         endpoint = self._endpoints.get(provider_name)
-        candidates = [self._discovered.get(provider_name)]
+        live = self._discovered.get(provider_name)
+        if live is not None and not live.healthy:
+            # This process probed it and it did not answer. The disk cache never
+            # expires -- measured on this machine, four entries were 9 to 15 days old
+            # and still `healthy: true`, naming models that had moved -- so letting a
+            # stale entry outrank a live failure is how a dead box stays in the subagent
+            # rotation and every subagent there pays a failover to find out.
+            return None
+        candidates = [live]
         if endpoint is not None:
             candidates.append(self._discovery.cache.load(endpoint.url))
             if self._scan_cache is not None:

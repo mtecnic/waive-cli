@@ -394,7 +394,9 @@ this session's explorer reports; each step below names what it was modelled on.
    that hit the limit is final whatever the hook says. `session_start` fires on a
    loop's first turn, `session_end` from `Runtime.aclose` for every session the
    process started, each step bounded. Every event publishes `HookFiredEvent`, so a
-   hook rewriting files is visible in the transcript and the JSON stream. Project
+   hook rewriting files is visible in the transcript and the JSON stream (the transcript
+   half was only true of the JSON until 2026-09-11: `to_wire` is generic, but neither
+   human renderer had a case for the event and it fell through to `case _`). Project
    hooks still need `ramp trust`. `tests/test_lifecycle_hooks.py` drives the real loop
    with real bash hooks that write what they received.
 
@@ -1120,3 +1122,68 @@ harness friction: 187 of 776 "failures" were a failing test, a type error or a t
 which is the work, not the harness. The rate falls from 6.2% to 4.8%, those exits get
 their own line, and they are kept out of the consecutive-failure run -- edit, re-run the
 check, edit, re-run is the commonest correct workflow there is.
+
+## A session says what it can reach (2026-09-11)
+
+Reading the September log against the feature list found the same shape three times: a
+mechanism that works, reporting to a file nobody opens. 64 "provider is down" warnings,
+22 for a provider whose key was never exported, 15 MCP servers that failed to
+initialise, 14 vision requests failing over because the box has no mmproj -- none of
+which reached the TUI, the headless renderer or the JSON stream. Meanwhile the session
+log line read `runtime ready: ... providers=lan,lan2,lan23,lan39,lan33,lan42,lan42-8080`
+-- the *configured* names, three of which had been unreachable for a fortnight.
+
+`SessionReady`'s own docstring already had the principle: "Skills and memory are
+injected into the system prompt silently; without this the user has no way to know which
+ones are shaping the answers." It had been applied to skills and memory and not to the
+other two things that silently shape a session -- which endpoints answered, and which
+model a role landed on.
+
+**`provider/readiness.py` is that check, and it is pure**: a config's role chains plus
+discovery results in, a `Readiness` out. `Runtime.session_preflight` is the one impure
+part, and it now does both jobs that belong before the first request -- waiting for MCP,
+and assessing what is reachable -- publishing one line:
+
+```
+4/7 providers · main lan42-8080/qwen3.8-flash · 2 MCP tool(s) · down: lan23, lan33, lan42
+```
+
+Said every session, including when everything is fine, because a user who only hears
+from the harness when it breaks cannot tell a healthy session from a silent one. Warning
+level when something is worth acting on: a role that fell back, a ref naming a model its
+endpoint no longer serves, an endpoint that did not answer.
+
+**A role with nothing reachable is re-pointed rather than failed into.** Ranking is
+`assign.suggest`, the same function `ramp scan --auto` writes a role tree with -- a
+second opinion about which box should run what is the last thing this needs. The new
+refs live in memory only: a session repairs itself and the config the user wrote stays
+the config the user wrote. Proven live by pointing `main` at a dead box:
+`re-pointed main -> lan/unsloth--Qwen3.8-27B-NVFP4: the configured chain had nothing
+reachable`, and the turn then ran normally.
+
+**A role pointed nowhere is not a failure.** `resolve` picks implicitly from the sole
+configured provider, which is what makes a single-endpoint setup work with no model
+configuration at all; the first version of this warned about it and made the supported
+case look broken.
+
+**Approving a plan did nothing, in one front end only.** `land()` is shared -- preset,
+todos, PLAN.md, the durable row -- and "and then run it" was written once, in
+`cli/main.py`. `exit_plan` ends its own turn on purpose, so the TUI landed the plan,
+printed `plan approved → AUTO · 8 task(s) seeded` and stopped; the user who reported it
+had to type "go". That is known debt #9 ("two front ends, ten concepts implemented
+twice, with independent presentation above a shared core") costing a real session. The
+prompt is `agent/plan.EXECUTION_PROMPT` now and the TUI arms the turn on approval,
+starting it after the planning turn closes rather than inside it. Seen in the same
+transcript and left alone: the model emitted three `exit_plan` calls at once, so the
+moment of approval also showed two red `exit_plan is only available while planning`
+refusals -- the gate working, at the worst possible moment to look broken.
+
+**Two smaller presentation gaps, one in each direction.** `HookFiredEvent` was published
+and rendered by neither human surface -- only the JSON stream, because `to_wire` is
+generic -- while the event's own docstring says "otherwise a hook rewriting files is
+completely invisible". Both renderers have a case now. And in the other direction, a
+two-step session printed `could not compact history: not enough history to be worth
+compacting` twice, in yellow: nothing was wrong, there was simply nothing to compact.
+`CompactionOutcome.benign` separates "nothing to do" from "compaction failed", and only
+the second is said out loud -- the one it competes with marks a session whose context
+silently stopped being trimmed for 810 messages.

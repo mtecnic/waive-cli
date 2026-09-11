@@ -182,13 +182,14 @@ class AgentLoop:
     demote_threshold: float = 0.6
     demote_min_chars: int = 2_000
     demote_min_reclaim_tokens: int = 2_000
-    #: Awaited once, before this loop's first request, so a background MCP connect has
-    #: a bounded chance to land before the tool array is fixed into the cached prefix.
-    #: Wired at the composition root; None in contexts that have no MCP to wait for.
-    await_tools: Callable[[], Awaitable[None]] | None = None
+    #: Run once, before this loop's first request. Two jobs at one moment: let a
+    #: background MCP connect land (the tool array is part of the cached prompt prefix)
+    #: and report what this session can actually reach. Returns the line to publish and
+    #: its level, or None when there is nothing to say. Wired at the composition root.
+    preflight: Callable[[], Awaitable[tuple[str, str] | None]] | None = None
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
-    _awaited_tools: bool = field(default=False, init=False, repr=False)
+    _preflown: bool = field(default=False, init=False, repr=False)
     #: The tool-set digest of the previous request, to notice when the cached
     #: prompt prefix ends. Per loop, so it resets with the session.
     _last_tools_digest: str | None = field(default=None, init=False)
@@ -240,21 +241,25 @@ class AgentLoop:
         log.warning("recovered %d interrupted inbox entries", len(descriptions))
         return descriptions
 
-    async def _wait_for_tools(self) -> None:
-        """Let a background MCP connect land before this loop's first request.
+    async def _preflight(self, actor: SessionActor) -> None:
+        """Settle what the first request will carry, and say what it can reach.
 
-        The tool array is part of the cached prompt prefix, so a server arriving one
-        second after request 1 costs the session's reuse. Once per loop: paying the
-        wait on every turn would add its timeout to each one.
+        Once per loop: the MCP wait is bounded, and paying its timeout on every turn
+        would add it to each one. The readiness line is published rather than logged
+        because the log is where three dead providers hid for a fortnight.
         """
-        if self.await_tools is None or self._awaited_tools:
+        if self.preflight is None or self._preflown:
             return
-        self._awaited_tools = True
-        await self.await_tools()
+        self._preflown = True
+        note = await self.preflight()
+        if note is None:
+            return
+        text, level = note
+        await actor.publish(ev.StatusEvent(text, level))
 
     async def run_turn(self, actor: SessionActor, prompt: str) -> None:
         """Execute one user turn to completion."""
-        await self._wait_for_tools()
+        await self._preflight(actor)
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
@@ -1307,6 +1312,14 @@ class AgentLoop:
             # Said out loud, not just logged. This failed silently for an entire
             # 810-message session -- the context simply stopped being trimmed, and the
             # only trace was a warning in a file nobody reads during a run.
+            #
+            # Unless there was simply nothing to compact, which is not a failure and had
+            # been reaching the user as a yellow "could not compact history" twice in a
+            # two-step session. A warning that fires when everything is fine teaches the
+            # reader to ignore the ones that matter.
+            if outcome.benign:
+                log.debug("compaction skipped: %s", outcome.reason)
+                return False
             log.warning("compaction needed but not performed: %s", outcome.reason)
             await actor.publish(
                 ev.StatusEvent(f"could not compact history: {outcome.reason}", "warning")

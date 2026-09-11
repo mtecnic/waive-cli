@@ -817,6 +817,74 @@ class TestTheHandoff:
             assert [t for t, _ in app.loop.tool_context.todos.items] == ["mend", "hoist"]
             assert app.loop.active_plan is not None
 
+    async def test_approving_arms_the_execution_turn(self, runtime: Runtime) -> None:
+        """Approving IS the instruction to go.
+
+        `exit_plan` ends the turn it was called in, deliberately -- the model must stop
+        sampling against a system prompt that still describes plan mode. Headless has
+        always started the execution turn afterwards; the TUI landed the plan, printed
+        "plan approved", and went quiet. Live on 2026-09-11: a user approved a MuxTer
+        plan into AUTO, watched nothing happen, and had to type "go" to start it.
+        """
+        from ramp.agent.plan import PlanRequest
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.PLAN)
+            await pilot.pause()
+            assert not app._execute_plan_next
+
+            handler_task = asyncio.ensure_future(app._approve_plan(
+                PlanRequest(title="Fix the sails", body="- [ ] mend")
+            ))
+            for _ in range(40):
+                await pilot.pause()
+                if type(app.screen).__name__ == "PlanDialog":
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.press("y")
+            decision = await asyncio.wait_for(handler_task, timeout=10)
+
+            assert decision.approved
+            assert app._execute_plan_next, "nothing would ever start the plan"
+
+    async def test_declining_arms_nothing(self, runtime: Runtime) -> None:
+        from ramp.agent.plan import PlanRequest
+
+        app = RampApp(runtime)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.PLAN)
+            await pilot.pause()
+
+            handler_task = asyncio.ensure_future(app._approve_plan(
+                PlanRequest(title="Fix the sails", body="- [ ] mend")
+            ))
+            for _ in range(40):
+                await pilot.pause()
+                if type(app.screen).__name__ == "PlanDialog":
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.press("t")  # tweak
+            decision = await asyncio.wait_for(handler_task, timeout=10)
+
+            assert not decision.approved
+            assert not app._execute_plan_next
+
+    def test_both_front_ends_send_the_same_thing(self) -> None:
+        """One constant, because both have to mean the same thing by "approved" -- and
+        the headless copy was the only copy, which is how the TUI came to send nothing."""
+        import inspect
+
+        from ramp.agent.plan import EXECUTION_PROMPT
+        from ramp.cli import main as cli_main
+        from ramp.tui import app as tui_app
+
+        assert "EXECUTION_PROMPT" in inspect.getsource(cli_main)
+        assert "EXECUTION_PROMPT" in inspect.getsource(tui_app)
+        assert EXECUTION_PROMPT.startswith("The plan has been approved.")
+
     async def test_tweak_stays_in_plan_mode(self, runtime: Runtime) -> None:
         from ramp.agent.plan import PlanRequest
 

@@ -510,27 +510,63 @@ class TestTheFirstRequestWaitsForMCP:
         finally:
             task.cancel()
 
-    async def test_the_loop_waits_once_and_only_once(self) -> None:
-        """Once per loop: paying it on every turn would add the timeout to each one."""
+    def _loop(self, preflight: object):  # type: ignore[no-untyped-def]
         from ramp.agent.loop import AgentLoop
 
+        loop = AgentLoop.__new__(AgentLoop)
+        object.__setattr__(loop, "preflight", preflight)
+        object.__setattr__(loop, "_preflown", False)
+        return loop
+
+    class _Recorder:
+        """Stands in for the actor: collects what the preflight published."""
+
+        def __init__(self) -> None:
+            self.published: list[object] = []
+
+        async def publish(self, event: object) -> None:
+            self.published.append(event)
+
+    async def test_the_loop_preflights_once_and_only_once(self) -> None:
+        """Once per loop: paying the MCP timeout on every turn would add it to each one."""
         calls = 0
 
-        async def waiter() -> None:
+        async def preflight() -> tuple[str, str] | None:
             nonlocal calls
             calls += 1
+            return "2/2 providers", "info"
 
-        loop = AgentLoop.__new__(AgentLoop)
-        object.__setattr__(loop, "await_tools", waiter)
-        object.__setattr__(loop, "_awaited_tools", False)
+        actor = self._Recorder()
+        loop = self._loop(preflight)
         for _ in range(3):
-            await loop._wait_for_tools()
+            await loop._preflight(actor)
         assert calls == 1
+        assert len(actor.published) == 1
 
-    async def test_a_loop_with_nothing_to_wait_for_does_not(self) -> None:
-        from ramp.agent.loop import AgentLoop
+    async def test_what_the_preflight_says_is_published(self) -> None:
+        """The readiness line goes to the user, not the log -- the log is where three
+        dead providers hid for a fortnight."""
+        from ramp.session import events as ev
 
-        loop = AgentLoop.__new__(AgentLoop)
-        object.__setattr__(loop, "await_tools", None)
-        object.__setattr__(loop, "_awaited_tools", False)
-        await loop._wait_for_tools()
+        async def preflight() -> tuple[str, str] | None:
+            return "1/3 providers · down: lan23, lan33", "warning"
+
+        actor = self._Recorder()
+        await self._loop(preflight)._preflight(actor)
+        [event] = actor.published
+        assert isinstance(event, ev.StatusEvent)
+        assert event.level == "warning"
+        assert "down: lan23" in event.text
+
+    async def test_nothing_to_say_publishes_nothing(self) -> None:
+        async def preflight() -> tuple[str, str] | None:
+            return None
+
+        actor = self._Recorder()
+        await self._loop(preflight)._preflight(actor)
+        assert actor.published == []
+
+    async def test_a_loop_with_no_preflight_does_nothing(self) -> None:
+        actor = self._Recorder()
+        await self._loop(None)._preflight(actor)
+        assert actor.published == []

@@ -155,6 +155,13 @@ class HeadlessRenderer(EventConsumer):
                     f"{denial.reason.replace('_', ' ')}[/]"
                 )
 
+            case ev.HookFiredEvent(event=name, blocked=blocked, output=output):
+                if not self.quiet:
+                    verb = "blocked by" if blocked else "ran"
+                    detail = f" -- {output.strip()[:120]}" if output.strip() else ""
+                    colour = "yellow" if blocked else "dim"
+                    self.console.print(f"[{colour}]{verb} {name} hook{detail}[/]")
+
             case ev.StatusEvent(text=text, level=level):
                 if not self.quiet:
                     colour = {"warning": "yellow", "error": "red"}.get(level, "dim")

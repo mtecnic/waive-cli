@@ -701,7 +701,7 @@ The other 8 — `background-services`, `checkpoints-and-undo`, `delegating-work`
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~3,800 tests, hermetic, random order
+uv run pytest tests/                  # ~4,000 tests, hermetic, random order
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
 uv run mypy ramp/
