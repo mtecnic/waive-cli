@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -181,8 +182,13 @@ class AgentLoop:
     demote_threshold: float = 0.6
     demote_min_chars: int = 2_000
     demote_min_reclaim_tokens: int = 2_000
+    #: Awaited once, before this loop's first request, so a background MCP connect has
+    #: a bounded chance to land before the tool array is fixed into the cached prefix.
+    #: Wired at the composition root; None in contexts that have no MCP to wait for.
+    await_tools: Callable[[], Awaitable[None]] | None = None
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
+    _awaited_tools: bool = field(default=False, init=False, repr=False)
     #: The tool-set digest of the previous request, to notice when the cached
     #: prompt prefix ends. Per loop, so it resets with the session.
     _last_tools_digest: str | None = field(default=None, init=False)
@@ -234,8 +240,21 @@ class AgentLoop:
         log.warning("recovered %d interrupted inbox entries", len(descriptions))
         return descriptions
 
+    async def _wait_for_tools(self) -> None:
+        """Let a background MCP connect land before this loop's first request.
+
+        The tool array is part of the cached prompt prefix, so a server arriving one
+        second after request 1 costs the session's reuse. Once per loop: paying the
+        wait on every turn would add its timeout to each one.
+        """
+        if self.await_tools is None or self._awaited_tools:
+            return
+        self._awaited_tools = True
+        await self.await_tools()
+
     async def run_turn(self, actor: SessionActor, prompt: str) -> None:
         """Execute one user turn to completion."""
+        await self._wait_for_tools()
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token

@@ -227,20 +227,26 @@ def _env_layer(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _coerce_scalar(value: str) -> Any:
-    """Turn an env string into a bool/int/float/list where unambiguous.
+    """Turn an env string into a list/dict where it plainly is one, and leave the rest
+    to pydantic.
 
-    YAML parsing is used so that ``[8000, 8001]`` and ``true`` behave as expected,
-    with a plain-string fallback for anything YAML would mangle.
+    This used to map ``off``/``no``/``on``/``yes`` to booleans itself, the way YAML 1.1
+    does -- which made ``RAMP_MODEL__REASONING=off`` unsettable, because ``off`` is one
+    of that key's four legal values and arrived at the schema as ``False``. Found by an
+    A/B run that simply could not start.
+
+    Nothing is lost by stopping: pydantic already accepts ``true``/``yes``/``on``/``1``
+    and their negatives for a `bool` field, and ``"10"`` for an `int`, so a raw string
+    reaches every scalar field correctly typed. Only structured values need help, and
+    they announce themselves with a bracket.
     """
-    lowered = value.strip().lower()
-    if lowered in ("true", "yes", "on"):
-        return True
-    if lowered in ("false", "no", "off"):
-        return False
-    if lowered in ("null", "none", ""):
+    text = value.strip()
+    if text.lower() in ("null", "none", ""):
         return None
-    try:
-        parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
-        return value
-    return parsed if isinstance(parsed, (int, float, list, dict)) else value
+    if text[:1] in ("[", "{"):
+        try:
+            parsed = yaml.safe_load(text)
+        except yaml.YAMLError:
+            return value
+        return parsed if isinstance(parsed, (list, dict)) else value
+    return value

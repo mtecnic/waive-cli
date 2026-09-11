@@ -19,6 +19,7 @@ from ramp.session.friction import (
     FrictionReport,
     error_kind,
     failure_key,
+    is_command_failure,
     longest_run,
     rank,
     tally,
@@ -63,6 +64,34 @@ class TestTheGroupingKey:
     def test_the_kind_prefix_is_read(self) -> None:
         assert error_kind("[permission_denied] nope") == "permission_denied"
         assert error_kind("plain text with no prefix") == "unknown"
+
+
+class TestWhoseFailureItIs:
+    """`terminal` marks any non-zero exit an error, which is right for the model -- a
+    failing test is exactly what it should notice -- and wrong for this report. 187 of
+    the 776 "failures" in this store were a failing test, a type error or a timeout: the
+    work, not the harness, and counting them overstated the error rate by a quarter.
+    """
+
+    @pytest.mark.parametrize("content", [
+        "Exit code: 1\n[stderr]\nTraceback (most recent call last):",
+        "Exit code: 127\n[stderr]\n/bin/bash: line 2: python: command not found",
+        "Command timed out after 120s and was killed.",
+    ])
+    def test_a_command_that_exited_non_zero_is_the_work(self, content: str) -> None:
+        assert is_command_failure(content)
+
+    @pytest.mark.parametrize("content", [
+        "[permission_denied] plan mode is active",
+        "[invalid_arguments] old_string was not found in the file.",
+        "Stopped: this call has repeated without progress",
+        "mypy: typed.py:2:12: error: Incompatible types",
+    ])
+    def test_everything_else_is_the_harness(self, content: str) -> None:
+        """Matched on the prefixes `terminal` actually writes, not on "has no `[kind]`":
+        three unprefixed rows in this store are genuine harness errors, one of them from
+        the doom loop's old vetoing behaviour."""
+        assert not is_command_failure(content)
 
 
 class TestTheRunCounter:
@@ -137,6 +166,30 @@ class TestTheReport:
         assert report.tool_errors == 1
         assert report.error_rate == 0.5
         assert [(r.key, r.count) for r in report.errors_by_kind] == [("not_found", 1)]
+
+    async def test_a_failing_command_is_not_counted_as_friction(
+        self, store: SessionStore
+    ) -> None:
+        await self._session(store, "s1")
+        await self._tool(store, "s1", "[not_found] nope", error=True)
+        await self._tool(store, "s1", "Exit code: 1\n[stderr]\nFAILED test_x", error=True)
+        report = await store.friction_report()
+        assert report.tool_errors == 1
+        assert report.command_failures == 1
+        assert report.error_rate == 0.5, "half the calls, not all of them"
+        assert [r.key for r in report.errors_by_kind] == ["not_found"]
+
+    async def test_a_run_of_failing_tests_is_not_a_run_of_friction(
+        self, store: SessionStore
+    ) -> None:
+        """Edit, re-run the check, edit, re-run is the commonest correct workflow there
+        is. A run of failing test commands inside it is progress, not a wall."""
+        await self._session(store, "s1")
+        for _ in range(6):
+            await self._tool(store, "s1", "Exit code: 1\n[no output]", error=True)
+        report = await store.friction_report()
+        assert report.longest_error_run == 0
+        assert report.command_failures == 6
 
     async def test_a_session_that_ended_on_a_failure_is_a_dead_end(
         self, store: SessionStore

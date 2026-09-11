@@ -1184,8 +1184,14 @@ async def _friction(since: str, as_json: bool) -> None:
     rate = report.error_rate * 100
     console.print(
         f"[bold]{report.sessions}[/] sessions · [bold]{report.tool_calls}[/] tool calls · "
-        f"[bold]{report.tool_errors}[/] failed ({rate:.1f}%)"
+        f"[bold]{report.tool_errors}[/] refused or broken ({rate:.1f}%)"
     )
+    if report.command_failures:
+        # Counted apart, and said out loud: a failing test is the work, not friction.
+        console.print(
+            f"[dim]plus {report.command_failures} command(s) the model ran that exited "
+            "non-zero -- the work failing, not the harness[/]"
+        )
     if report.dead_end_sessions:
         console.print(
             f"[yellow]{report.dead_end_sessions}[/] session(s) ended on a failed tool call "

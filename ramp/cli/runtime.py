@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -634,6 +635,36 @@ class Runtime:
             self.providers.add(provider)
         self.project_trust = replace(report, trusted=True)
 
+    async def await_mcp(self) -> None:
+        """Give a background MCP connect a bounded chance to land before the first request.
+
+        The connect is in the background for a measured reason -- a dead server once held
+        the TUI black for 30.2 of a 30.4-second launch -- and it stays there. But a server
+        that lands one second LATE changes the tool array between request 1 and request 2,
+        and the array is part of the cached prompt prefix: three fresh sessions measured on
+        2026-09-11 each reused nothing, where a session whose array was constant reused 98%
+        on every request.
+
+        Shielded, so a timeout leaves the connect running rather than killing it, and its
+        tools still appear when they arrive. `tool.mcp_startup_wait` of 0 restores the race.
+        """
+        task = self._mcp_task
+        wait = self.config.tool.mcp_startup_wait
+        if task is None or task.done() or wait <= 0:
+            return
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), wait)
+        except TimeoutError:
+            log.info(
+                "MCP servers still connecting after %.1fs; starting without them, and "
+                "the prompt cache ends when they arrive", wait
+            )
+        except Exception:
+            pass  # connect_all logs its own failures; a turn never waits on one twice
+        else:
+            log.debug("waited %.2fs for MCP before the first request", time.monotonic() - started)
+
     async def _record_permission(self, event: PermissionEvent) -> None:
         """The permission sink: resolve a subagent to its parent, mask anything
         credential-shaped in the resource (a terminal command is the resource), and
@@ -995,6 +1026,7 @@ class Runtime:
     def build_loop(self, session_id: str, model_ref: str | None = None) -> AgentLoop:
         """Assemble the agent loop for one session."""
         return AgentLoop(
+            await_tools=self.await_mcp,
             store=self.store,
             registry=self.registry,
             providers=self.providers,

@@ -394,7 +394,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
-(`RAMP_MODEL__REASONING=low`). `ramp config --explain` describes all 81 keys — they
+(`RAMP_MODEL__REASONING=low`). `ramp config --explain` describes all 82 keys — they
 fall into 18 groups — and `ramp config --path` says which files were read.
 
 ```yaml

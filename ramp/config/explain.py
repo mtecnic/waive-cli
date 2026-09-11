@@ -111,6 +111,11 @@ DESCRIPTIONS: dict[str, str] = {
     "tool.max_result_chars": "Model-facing size cap per tool result; larger output spills to disk.",
     "tool.check_ttl_seconds": "How long a tool's availability probe is cached.",
     "tool.check_grace_seconds": "Window in which a flaky probe does not remove a tool.",
+    "tool.mcp_startup_wait": (
+        "Seconds the first request waits for MCP servers to finish connecting. The tool "
+        "list is part of the cached prompt prefix, so a server arriving late costs the "
+        "session's cache reuse. 0 sends the first request without waiting."
+    ),
     "tool.disabled": "Tool names to withhold entirely.",
     "tool.packs": "Toolsets to allow: core, file, shell, memory, mcp, readonly. Empty = all.",
     # hooks

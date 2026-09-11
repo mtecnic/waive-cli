@@ -1072,3 +1072,51 @@ denominator is the words that can identify a line.
 Deliberately not done: auto-applying the closest match. Invariant 3 says an ambiguous
 edit raises and every failure path leaves the file byte-identical; a 0.9-similarity
 guess that writes is how a file gets corrupted where nobody is looking.
+
+## What actually breaks the prompt cache (2026-09-11)
+
+`ramp friction` said the average request carries 100,812 prompt tokens and 41% of them
+exceed 120k, so what the provider re-reads is the dominant cost here. `request_facts`
+said `thinking` flips mid-session in **161 of 173 sessions** against the tool array's 31
+-- and the tool array was the one that got measured and deliberated over when the
+token-efficiency work went in. So the thinking flip looked like the unpriced trade.
+
+**It is not, and the isolated experiment that said otherwise was misleading.** Sending
+the same prefix twice with `enable_thinking` flipped does cost the whole cache
+(`cached=0` on the flip, ~4,026 of 4,030 otherwise, measured on the llama.cpp box). But
+a real session flips thinking six times and keeps ~98% reuse on every request, because
+the server holds more than one slot. A two-request synthetic test with one conversation
+in flight is not the thing being modelled.
+
+**What does break it is a background MCP connect landing after the first request.**
+Three fresh sessions, three tool-array changes at the 1 -> 2 boundary, zero cache reuse
+in all three; the one session whose array was constant reused 98% on all nine requests
+while flipping thinking throughout. The log says it plainly:
+
+```
+03:08:04  runtime ready: ... tools=20
+03:08:05  MCP webot (stdio, trusted): 2 tool(s)     <- one second late
+```
+
+Request 1 carries 20 tools, request 2 carries 22, and the array is part of the cached
+prefix. Whether a session gets any prompt-cache reuse at all therefore turns on a race
+between `npx -y mcp-remote` and the model's first reply. Fixed by waiting: the first request of a session
+awaits the connect for up to `tool.mcp_startup_wait` (3s; 0 restores the race). The wait
+is shielded, so a timeout leaves the connect running and its tools still arrive -- they
+just miss request 1, which is the old behaviour and the bounded worst case. The connect
+itself stays in the background, because it is not a startup dependency and one dead
+server once held the TUI black for 30.2 of a 30.4-second launch. Re-measured on the same
+task afterwards: one tool array across both requests, and request 2 read 11,594 of 11,860
+tokens from cache in 1.7 seconds, against 0 and roughly 25 seconds before. `_SCHEMA_CACHE` in `session/budget.py` is unaffected -- it is keyed by payload, so
+the new array simply gets its own exact count -- but the comment above it claimed the
+tool set was fixed, and it is not.
+
+**Two fixes the attempt produced on the way.** `RAMP_MODEL__REASONING=off` could not
+start: the env layer mapped `off` to `False` the way YAML 1.1 does, and `off` is one of
+that key's four legal values. Env scalars now reach pydantic as written, which already
+accepts `true`/`yes`/`on`/`1` for a bool field, so only bracketed values still need
+parsing. And `ramp friction` counted a command the model ran that exited non-zero as
+harness friction: 187 of 776 "failures" were a failing test, a type error or a timeout,
+which is the work, not the harness. The rate falls from 6.2% to 4.8%, those exits get
+their own line, and they are kept out of the consecutive-failure run -- edit, re-run the
+check, edit, re-run is the commonest correct workflow there is.

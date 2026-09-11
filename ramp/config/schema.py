@@ -379,6 +379,15 @@ class ToolConfig(BaseModel):
     max_result_chars: int = 32_000
     check_ttl_seconds: float = 30.0
     check_grace_seconds: float = 60.0
+    # How long the first request of a session waits for a background MCP connect. The
+    # tool array is part of the cached prompt prefix, so a server that lands one second
+    # LATE costs the whole session's reuse: measured live on 2026-09-11, three fresh
+    # sessions each changed their tool set between request 1 and request 2 and reused
+    # nothing, while a session whose array was constant reused 98% on every request.
+    # Bounded because connecting is not a startup dependency -- a dead server once held
+    # the TUI black for 30.2 of a 30.4-second launch, which is why the connect is in the
+    # background at all. 0 disables the wait and restores the race.
+    mcp_startup_wait: float = 3.0
     disabled: list[str] = Field(default_factory=list)
     # Toolset groups to enable. Empty means every tool (see tool/packs.py).
     packs: list[str] = Field(default_factory=list)

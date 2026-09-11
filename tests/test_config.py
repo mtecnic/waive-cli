@@ -172,6 +172,37 @@ class TestEnvLayer:
         cfg = load_config(workdir=workspace)
         assert cfg.model.default == "lan/qwen3.6-27b"
 
+    def test_a_value_that_yaml_would_read_as_a_boolean(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`off` is one of `model.reasoning`'s four legal values AND a YAML 1.1 boolean.
+
+        The env layer mapped it to `False` itself, so `RAMP_MODEL__REASONING=off` --
+        the single most likely reason to reach for this variable -- reached the schema as
+        a bool and refused to start. Found when an A/B run of exactly that could not
+        launch.
+        """
+        monkeypatch.setenv("RAMP_MODEL__REASONING", "off")
+        assert load_config(workdir=workspace).model.reasoning == "off"
+
+    def test_a_boolean_field_still_takes_the_usual_words(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Nothing was lost by handing raw strings to pydantic: it already accepts
+        true/yes/on/1 and their negatives for a bool field."""
+        for word, expected in (("true", True), ("yes", True), ("1", True),
+                               ("false", False), ("no", False), ("off", False)):
+            monkeypatch.setenv("RAMP_ARCHIVE__PUSH", word)
+            assert load_config(workdir=workspace).archive.push is expected, word
+
+    def test_a_list_still_parses(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Structured values announce themselves with a bracket, which is the only case
+        that still needs YAML."""
+        monkeypatch.setenv("RAMP_TELEMETRY__SINKS", "[jsonl, log]")
+        assert load_config(workdir=workspace).telemetry.sinks == ["jsonl", "log"]
+
     def test_nested_path_via_double_underscore(
         self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -146,9 +146,12 @@ class Budget:
 
 
 #: Exact schema costs, keyed by the serialised payload. The tool set is fixed for a
-#: session -- the system prompt is frozen and the tools with it -- so this is counted
-#: once and reused, rather than either paying a `/tokenize` round-trip every turn or
-#: living with an estimate. Measured against the real payload, estimating overshot the
+#: session -- the system prompt is frozen and the tools nearly always with it -- so this
+#: is counted once and reused, rather than either paying a `/tokenize` round-trip every
+#: turn or living with an estimate. "Nearly": a background MCP connect that lands after
+#: the first request adds its tools mid-session, measured live on 2026-09-11. Keying by
+#: payload rather than by session is what makes that harmless here -- the new array is a
+#: new key and gets its own exact count. Measured against the real payload, estimating overshot the
 #: exact count by 42%, which is slack taken directly out of the conversation.
 #:
 #: Keyed by payload, not by endpoint: rotated subagents may count against different

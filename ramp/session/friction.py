@@ -31,6 +31,23 @@ TOP_N = 8
 #: singletons.
 KEY_CHARS = 70
 
+#: A failure that belongs to the COMMAND, not to the harness. `terminal` marks any
+#: non-zero exit as an error, which is right for the model -- a failing test is exactly
+#: what it should notice -- and wrong for this report: 187 of 776 "failures" in this
+#: store were a failing test, a type error or a timeout. That is the work, not friction,
+#: and counting it here overstated the error rate by about a quarter.
+#:
+#: Matched on the two prefixes `terminal` actually writes rather than on "has no
+#: `[kind]` prefix": three unprefixed rows here are genuine harness errors, including one
+#: from the doom loop's old vetoing behaviour.
+COMMAND_FAILURE_PREFIXES = ("Exit code:", "Command timed out after")
+
+
+def is_command_failure(content: str) -> bool:
+    """Whether this failure is the command's own, rather than the harness refusing."""
+    return content.startswith(COMMAND_FAILURE_PREFIXES)
+
+
 #: Absolute paths, and filenames with a known source extension. Truncating the tail is
 #: not enough on its own: half these messages lead with the path
 #: (`/usr/bin is outside the workspace root ...`), so the variable part is at the front
@@ -65,7 +82,11 @@ class FrictionReport:
     since: str
     sessions: int = 0
     tool_calls: int = 0
+    #: Failures the HARNESS produced: a refusal, bad arguments, a missing file. Not a
+    #: command the model ran that returned non-zero -- that is counted separately.
     tool_errors: int = 0
+    #: Non-zero exits and timeouts from commands the model chose to run.
+    command_failures: int = 0
     #: Sessions whose very last message is a failed tool call: the model never got to
     #: answer. The single strongest "this session was wasted" signal in the store.
     dead_end_sessions: int = 0

@@ -8,6 +8,19 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- `RAMP_MODEL__REASONING=off` refused to start. The env layer mapped `off`/`no`/`on`/`yes`
+  to booleans the way YAML 1.1 does, so the value reached the schema as `False` -- and
+  `off` is one of that key's four legal values. Env scalars are handed to pydantic as
+  written now; it already accepts `true`/`yes`/`on`/`1` and their negatives for a bool
+  field, and only bracketed values still need parsing. Found when an A/B run of exactly
+  that setting could not launch.
+- `ramp friction` counted a command the model ran that exited non-zero as harness
+  friction. `terminal` marks any non-zero exit an error, which is right for the model --
+  a failing test is what it should notice -- and wrong for this report: 187 of the 776
+  "failures" in this store were a failing test, a type error or a timeout, overstating
+  the error rate by about a quarter (6.2% -> 4.8%). They are counted and shown on their
+  own line, and excluded from the consecutive-failure run for the same reason: edit,
+  re-run the check, edit, re-run is the commonest correct workflow there is.
 - `patch`'s not-found refusal quotes a region the model can copy from. It pointed at
   three lines around the best-matching single *line*; replayed over the 118 real misses
   in this store, the text being replaced was longer than the window shown 87 times out
@@ -76,6 +89,15 @@ behind each entry and the reference it was modelled on.
   now and taken from the plan's own first heading.
 
 ### Added
+- The first request of a session waits up to `tool.mcp_startup_wait` (3s, 0 disables) for
+  a background MCP connect to land. The tool array is part of the cached prompt prefix,
+  so a server that connects one second *late* changes the array between request 1 and
+  request 2 and costs the whole session's reuse. Measured on the same task: before, the
+  array changed and the second request read nothing from cache in ~25s; after, the array
+  held and the second request read 11,594 of 11,860 tokens from cache in 1.7s. The
+  connect stays in the background and the wait is shielded, so a slow or dead server
+  costs 3 seconds once rather than holding startup -- one held the TUI black for 30.2 of
+  a 30.4-second launch, which is why it went to the background in the first place.
 - Every ranked row in `ramp friction` carries when that failure was first and last seen,
   and rows older than a week are dimmed. The report's first real use put
   `old_string was not found in the file` at the top with 114 -- every one of them from

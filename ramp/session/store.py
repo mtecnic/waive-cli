@@ -29,6 +29,7 @@ from ramp.session.friction import (
     FrictionReport,
     error_kind,
     failure_key,
+    is_command_failure,
     longest_run,
     rank,
     tally,
@@ -1311,17 +1312,29 @@ class SessionStore:
         kinds: dict[str, tuple[int, str, str]] = {}
         failures: dict[str, tuple[int, str, str]] = {}
         errors = 0
+        commands = 0
         for row in tool_rows:
             if not row["is_error"]:
                 continue
-            errors += 1
             head = str(row["head"] or "")
+            if is_command_failure(head):
+                # The model ran something and it returned non-zero. Real, and not this
+                # report's subject: mixing it in overstated the error rate by a quarter.
+                commands += 1
+                continue
+            errors += 1
             when = str(row["created_at"] or "")[:10]
-            kind = error_kind(head)
-            tally(kinds, kind, when)
+            tally(kinds, error_kind(head), when)
             tally(failures, failure_key(head), when)
+        # Harness failures only, for the same reason the rate is: edit, re-run the
+        # check, edit, re-run is the commonest CORRECT workflow there is, and a run of
+        # failing test commands inside it is progress, not a wall.
         run, run_session = longest_run(
-            (str(row["session_id"]), bool(row["is_error"])) for row in tool_rows
+            (
+                str(row["session_id"]),
+                bool(row["is_error"]) and not is_command_failure(str(row["head"] or "")),
+            )
+            for row in tool_rows
         )
 
         async with self.db.execute(
@@ -1356,6 +1369,7 @@ class SessionStore:
             sessions=sessions,
             tool_calls=len(tool_rows),
             tool_errors=errors,
+            command_failures=commands,
             dead_end_sessions=dead_ends,
             longest_error_run=run,
             longest_error_run_session=run_session,

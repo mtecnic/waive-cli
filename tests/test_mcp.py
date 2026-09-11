@@ -437,3 +437,100 @@ class TestCancelledConnect:
             await task
         assert manager.clients == {}
         await until(lambda: not any(t.get_name() == "mcp-mute" for t in asyncio.all_tasks()))
+
+
+class TestTheFirstRequestWaitsForMCP:
+    """The tool array is part of the cached prompt prefix, so a server that connects one
+    second LATE costs the whole session's reuse.
+
+    Measured live on 2026-09-11: three fresh sessions each changed their tool set between
+    request 1 and request 2 and reused nothing, while a session whose array happened to be
+    constant reused 98% on all nine requests. With the wait, the same task kept one array
+    and its second request read 11,594 of 11,860 tokens from cache in 1.7s, against 0 and
+    ~25s before.
+
+    The connect stays in the background -- a dead server once held the TUI black for 30.2
+    of a 30.4-second launch -- so this is a bounded wait that never cancels it.
+    """
+
+    def _runtime(self, task: object, wait: float) -> object:
+        from ramp.cli.runtime import Runtime
+        from ramp.config.schema import Config, ToolConfig
+
+        runtime = Runtime.__new__(Runtime)
+        runtime.config = Config(tool=ToolConfig(mcp_startup_wait=wait))  # type: ignore[attr-defined]
+        runtime._mcp_task = task  # type: ignore[attr-defined]
+        return runtime
+
+    async def test_it_waits_for_a_connect_that_is_about_to_land(self) -> None:
+        landed = asyncio.Event()
+
+        async def connect() -> None:
+            await asyncio.sleep(0.01)
+            landed.set()
+
+        task = asyncio.create_task(connect())
+        await self._runtime(task, 5.0).await_mcp()  # type: ignore[attr-defined]
+        assert landed.is_set(), "the first request went out before the tools arrived"
+
+    async def test_a_slow_connect_is_not_waited_out(self) -> None:
+        """Bounded, or a dead server is a startup dependency again."""
+        task = asyncio.create_task(asyncio.sleep(30))
+        try:
+            await asyncio.wait_for(self._runtime(task, 0.05).await_mcp(), 5)  # type: ignore[attr-defined]
+        finally:
+            task.cancel()
+
+    async def test_a_timeout_leaves_the_connect_running(self) -> None:
+        """Shielded: the server still arrives, it just misses the first request. Killing
+        it here would lose the tools for the whole session to save a tenth of a second."""
+        finished = asyncio.Event()
+
+        async def connect() -> None:
+            await asyncio.sleep(0.05)
+            finished.set()
+
+        task = asyncio.create_task(connect())
+        await self._runtime(task, 0.01).await_mcp()  # type: ignore[attr-defined]
+        assert not task.cancelled()
+        await asyncio.wait_for(task, 5)
+        assert finished.is_set()
+
+    async def test_a_failing_connect_does_not_fail_the_turn(self) -> None:
+        async def connect() -> None:
+            raise RuntimeError("server refused")
+
+        task = asyncio.create_task(connect())
+        await self._runtime(task, 5.0).await_mcp()  # type: ignore[attr-defined]
+
+    async def test_zero_restores_the_race(self) -> None:
+        task = asyncio.create_task(asyncio.sleep(30))
+        try:
+            await asyncio.wait_for(self._runtime(task, 0).await_mcp(), 1)  # type: ignore[attr-defined]
+        finally:
+            task.cancel()
+
+    async def test_the_loop_waits_once_and_only_once(self) -> None:
+        """Once per loop: paying it on every turn would add the timeout to each one."""
+        from ramp.agent.loop import AgentLoop
+
+        calls = 0
+
+        async def waiter() -> None:
+            nonlocal calls
+            calls += 1
+
+        loop = AgentLoop.__new__(AgentLoop)
+        object.__setattr__(loop, "await_tools", waiter)
+        object.__setattr__(loop, "_awaited_tools", False)
+        for _ in range(3):
+            await loop._wait_for_tools()
+        assert calls == 1
+
+    async def test_a_loop_with_nothing_to_wait_for_does_not(self) -> None:
+        from ramp.agent.loop import AgentLoop
+
+        loop = AgentLoop.__new__(AgentLoop)
+        object.__setattr__(loop, "await_tools", None)
+        object.__setattr__(loop, "_awaited_tools", False)
+        await loop._wait_for_tools()
