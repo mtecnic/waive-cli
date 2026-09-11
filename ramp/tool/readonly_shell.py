@@ -39,21 +39,45 @@ instead of claiming tools are available that the caller just watched be denied.
 The scanner itself lives in `shell_parse.py` now, shared with the risk classifier in
 `shell_risk.py`: one parse, two judges, and they cannot disagree about what is inside a
 string. This module keeps the lists and the refusals -- the *policy* of plan mode.
+
+**The verdict is per segment, and it reports every one.** Fixing the parser fixed the
+false refusals and left the expensive half in place: the judge stopped at the *first*
+bad segment and the refusal printed the first 80 characters of the line. A model that
+writes `ls -la app; cat *.md; which tmux; python3 --version; uv run python -c ...` --
+four reads and one unknown -- got back no output and one word of explanation, so it
+shaved a word per turn. Measured on 2026-09-11: nine turns, five refusals, no plan, and
+the user left. Across 40 sessions that ever entered plan mode, exactly one reached
+`exit_plan`. So `explain` returns *all* the refused segments and names the ones that
+passed, because the model's next command is only as good as what it was told.
+
+**And a refusal names the way through.** `python3 -c "import x; print(x.__version__)"`
+is the most-repeated refusal in the store, because "is this package installed" had no
+allowed answer at all -- the interpreter ban is right and the dead end was not. The
+programs below that read under one subcommand and write under another are gated the way
+`git` and `gh` already were, and `ALTERNATIVES` points the rest at the tool that does
+the job.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+
 from ramp.tool.shell_parse import Segment, ShellParse, git_subcommand, parse
 
 # Programs that only read. Deliberately short: a name earns its place by being something
-# a plan genuinely needs, not by being harmless in the common case.
+# a plan genuinely needs, not by being harmless in the common case. The 2026-09-11 block
+# is the store speaking -- every one of `uv`, `pip`, `tmux`, `command`, `od`, `xxd` and
+# `npm` was refused in a real planning session -- plus the process/session introspection
+# a plan about *this machine* has to survey, which is what the session that finally
+# forced this was asking for.
 #
 # Deliberately ABSENT, so their absence is a decision and not an oversight:
 # `dpkg` writes with -i/-r (`dpkg-query` answers the read-only questions); `ldd`
 # executes the target's ELF interpreter, which is arbitrary code on a hostile binary;
 # `sed` writes with -i and `awk`/`tee` write through their own syntax where this
-# classifier cannot see it -- the pin in tests/test_readonly_shell.py keeps all three
-# out on purpose.
+# classifier cannot see it; `curl`/`wget` write with -o/-O and fetching is `web_fetch`'s
+# job anyway -- the pin in tests/test_readonly_shell.py keeps all of them out on purpose.
 READ_ONLY_PROGRAMS = frozenset({
     "cat", "head", "tail", "less", "more", "nl", "wc", "file", "stat",
     "ls", "dir", "tree", "find", "realpath", "basename", "dirname", "pwd",
@@ -70,6 +94,14 @@ READ_ONLY_PROGRAMS = frozenset({
     # and refusing it killed every `cd X && <read>` a planning agent naturally types.
     "cd",
     "readlink", "sha256sum", "md5sum", "nproc", "strings", "dpkg-query",
+    # Byte readers, peers of `strings`, both refused live while reading a binary.
+    "od", "xxd",
+    # Who and what is running: a plan about processes, terminals or sessions cannot be
+    # written without them, and none of them changes anything.
+    "who", "w", "tty", "pgrep", "ss", "lsof", "getent",
+    # Subcommand-gated below, exactly as git and gh are: each reads under one verb and
+    # writes under another, and refusing the whole program refused the read.
+    "pip", "pip3", "uv", "npm", "tmux", "screen", "command",
 })
 
 # `git` is mostly read-only and occasionally not. Only these subcommands pass.
@@ -79,10 +111,6 @@ READ_ONLY_GIT = frozenset({
     "shortlog", "reflog", "config", "worktree", "stash", "grep", "whatchanged",
     "count-objects", "verify-pack", "check-ignore", "check-attr", "var", "help",
 })
-
-# git global options that consume the NEXT word as their argument. `git -C /repo diff`
-# was refused because `/repo` was read as the subcommand.
-_GIT_OPTION_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
 # `git config` flags that write however few positional arguments follow them.
 # `git config --unset user.name` passed the positional-count check and wrote.
@@ -98,18 +126,285 @@ READ_ONLY_GH_GROUPS = frozenset({
     "pr", "issue", "repo", "run", "release", "workflow", "label", "gist",
 })
 
+# `hg` and `svn` sat beside git under a comment promising they were "subcommand-gated
+# below", and they were not: `hg commit`, `hg push` and `svn commit` all passed the gate.
+# The comment was the design and the code was the bug -- fixed 2026-09-11.
+READ_ONLY_HG = frozenset({
+    "log", "status", "diff", "cat", "annotate", "blame", "id", "identify", "paths",
+    "summary", "heads", "branches", "tags", "manifest", "root", "version", "help",
+    "parents", "tip", "grep", "files", "show",
+})
+
+READ_ONLY_SVN = frozenset({
+    "log", "status", "diff", "cat", "info", "list", "ls", "blame", "annotate", "praise",
+    "propget", "proplist", "help",
+})
+
+# `pip list` answers the question `python3 -c "import x"` was being used to answer.
+# `install`, `uninstall`, `download` and `wheel` all write; `config` writes with `set`.
+READ_ONLY_PIP = frozenset({"list", "show", "freeze", "check", "inspect", "help"})
+
+# uv is a group-and-verb CLI. `uv run` executes whatever it is handed -- the single
+# most dangerous word here and the one the model reached for first.
+READ_ONLY_UV_GROUPS: dict[str, frozenset[str] | None] = {
+    "version": None,          # no verb; prints and exits
+    "tree": None,
+    "pip": READ_ONLY_PIP,
+    "python": frozenset({"list", "dir", "find"}),
+    "tool": frozenset({"list", "dir"}),
+    "cache": frozenset({"dir"}),  # `cache clean` deletes
+}
+
+# `npm view`/`ls` read (the registry read is a network read, which plan mode allows via
+# web_fetch); `install`, `run`, `exec` and `publish` are exactly what it withholds.
+READ_ONLY_NPM = frozenset({"ls", "list", "view", "info", "show", "outdated", "why", "help"})
+
+# tmux and screen read through their list/show verbs and start a session when bare --
+# the same trap as `git stash`, where the bare form is the writing form.
+READ_ONLY_TMUX = frozenset({
+    "ls", "list-sessions", "list-windows", "list-panes", "list-clients", "list-buffers",
+    "list-keys", "list-commands", "show-options", "show-window-options",
+    "show-environment", "show-buffer", "info", "server-info", "display-message",
+})
+
+#: The interpreters that are ON the read-only list, admitted only in the forms that
+#: cannot run a script. Narrower than `shell_risk.INTERPRETERS` on purpose: perl, ruby
+#: and php are not on the list at all, so they are refused as unknown programs and never
+#: reach this check. Named apart from that set so the two cannot be confused for one.
+VERSION_ONLY_INTERPRETERS = ("python", "python3", "node")
+
 # An interpreter can write anything, so only the forms that cannot.
 # `-v` is node's actual version flag; only `-V` was listed, and the model asked
 # `node -v` every time, as anyone would.
 SAFE_INTERPRETER_FLAGS = frozenset({"--version", "-V", "-v", "--help", "-h"})
 
-def _check_segment(segment: Segment) -> str | None:
-    """Why this pipeline segment is not read-only, or None if it is."""
+# What to do instead. A refusal that only says no teaches the model to try twenty-five
+# variations; the interpreter ban ran for weeks with no signposted alternative and
+# produced the most-repeated refusal in the store.
+ALTERNATIVES = {
+    "python3": "to check an installed package run `pip show <name>` or `uv pip show <name>`; "
+               "to read a file use `read_file`",
+    "python": "to check an installed package run `pip show <name>` or `uv pip show <name>`; "
+              "to read a file use `read_file`",
+    "node": "to check an installed package run `npm ls <name>`; to read a file use `read_file`",
+    "curl": "to fetch a URL use the `web_fetch` tool",
+    "wget": "to fetch a URL use the `web_fetch` tool",
+    "sed": "to read a line range use `read_file` with `offset` and `limit`; to filter a "
+           "pipeline use `grep` or `cut`",
+    "awk": "to filter a pipeline use `grep`, `cut`, `sort` or `column`; to read a file use "
+           "`read_file`, to search one use `search_files`",
+    "tee": "writing waits for the plan; to read use `read_file`",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Refused:
+    """One segment of the command line that plan mode will not run."""
+
+    raw: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """What plan mode makes of a whole command line.
+
+    `blocker` is a refusal that belongs to the line rather than to any one segment --
+    a substitution, a heredoc, a write redirect -- and when it is set the segments were
+    never judged, because the parse cannot be trusted to say what would run.
+    """
+
+    allowed: tuple[str, ...]
+    refused: tuple[Refused, ...]
+    blocker: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.blocker is None and not self.refused
+
+    @property
+    def reason(self) -> str | None:
+        """The first thing wrong, in scan order -- what `check_read_only` returns."""
+        if self.blocker is not None:
+            return self.blocker
+        return self.refused[0].reason if self.refused else None
+
+
+def _gated(words: tuple[str, ...] | list[str]) -> tuple[str | None, str | None]:
+    """The first two non-flag words after the program: (group, verb).
+
+    Flags are skipped the simple way. A flag *value* mistaken for a positional fails
+    closed -- it can only turn a read into a refusal, never the other way.
+    """
+    actions = [w for w in words[1:] if not w.startswith("-")]
+    return (
+        actions[0] if actions else None,
+        actions[1] if len(actions) > 1 else None,
+    )
+
+
+def _check_vcs(program: str, allowed: frozenset[str], words: tuple[str, ...]) -> str | None:
+    verb, _ = _gated(words)
+    if verb is None:
+        return None  # bare `hg`/`svn`, or a flag like --version: usage
+    if verb not in allowed:
+        return f"'{program} {verb}' is not a read"
+    return None
+
+
+def _check_pip(program: str, words: tuple[str, ...]) -> str | None:
+    group, _ = _gated(words)
+    if group is None:
+        return None  # `pip --version`, bare `pip`: usage
+    if group not in READ_ONLY_PIP:
+        return f"'{program} {group}' writes; only {', '.join(sorted(READ_ONLY_PIP))} read"
+    return None
+
+
+def _check_uv(words: tuple[str, ...]) -> str | None:
+    group, verb = _gated(words)
+    if group is None:
+        return None  # `uv --version`, bare `uv`: usage
+    if group not in READ_ONLY_UV_GROUPS:
+        if group == "run":
+            return "'uv run' executes whatever it is handed"
+        return (
+            f"'uv {group}' is not a read; only "
+            f"{', '.join(sorted(READ_ONLY_UV_GROUPS))} read, and not 'uv run'"
+        )
+    verbs = READ_ONLY_UV_GROUPS[group]
+    if verbs is None:
+        return None
+    if verb is None:
+        return None  # `uv pip`, `uv tool`: usage
+    if verb not in verbs:
+        return f"'uv {group} {verb}' writes; only {', '.join(sorted(verbs))} read"
+    return None
+
+
+def _check_npm(words: tuple[str, ...]) -> str | None:
+    group, _ = _gated(words)
+    if group is None:
+        return None  # `npm -v`, bare `npm`: usage
+    if group not in READ_ONLY_NPM:
+        return f"'npm {group}' is not a read; only {', '.join(sorted(READ_ONLY_NPM))} read"
+    return None
+
+
+def _check_tmux(words: tuple[str, ...]) -> str | None:
+    verb, _ = _gated(words)
+    if verb is None:
+        if len(words) > 1:
+            return None  # `tmux -V`
+        # Bare `tmux` IS `tmux new-session`: it starts one, during the mode whose
+        # promise is that nothing changes. Same trap as bare `git stash`.
+        return "bare 'tmux' starts a session; its list and show verbs read"
+    if verb not in READ_ONLY_TMUX:
+        return f"'tmux {verb}' changes the server; its list and show verbs read"
+    if verb == "display-message" and "-p" not in words:
+        return "'tmux display-message' without -p writes to the status line"
+    return None
+
+
+def _check_screen(words: tuple[str, ...]) -> str | None:
+    flags = {w for w in words[1:] if w.startswith("-")}
+    if flags & {"-ls", "-list", "-version"}:
+        return None
+    return "'screen' starts a session; only 'screen -ls' reads"
+
+
+def _check_command_builtin(words: tuple[str, ...]) -> str | None:
+    # `command -v foo` is `which`. `command foo` runs foo, bypassing every function and
+    # alias -- which is the whole point of the builtin, and exactly what to refuse.
+    if any(w in ("-v", "-V") for w in words[1:]):
+        return None
+    return "'command <program>' runs that program; only 'command -v' looks one up"
+
+
+def _check_git(words: tuple[str, ...]) -> str | None:
+    sub = git_subcommand(words)
+    if sub is None:
+        return None  # bare `git` prints usage
+    if sub not in READ_ONLY_GIT:
+        return f"'git {sub}' writes"
+    # Positionals AFTER the subcommand, not after `git`: counting from `git` made
+    # `-C /repo`'s value shift every later position, so `git -C /repo stash list`
+    # was judged on the wrong word.
+    actions = [w for w in words[words.index(sub) + 1 :] if not w.startswith("-")]
+    if sub == "config":
+        # `git config user.name` reads; a value writes -- and so do these flags
+        # however few positionals follow, which the count alone missed.
+        flags = {w.split("=", 1)[0] for w in words[1:] if w.startswith("-")}
+        if flags & _GIT_CONFIG_WRITE_FLAGS:
+            return "'git config' with a write flag writes"
+        if len(actions) > 1:
+            return "'git config' with a value writes"
+        return None
+    # Bare `git stash` IS `git stash push` -- it takes the working tree's changes
+    # away, during the one mode whose promise is that nothing changes. So stash
+    # demands an explicit read form where the others may run bare: `git tag`
+    # lists, `git reflog` shows, but bare stash writes.
+    if sub == "stash" and (not actions or actions[0] not in ("list", "show")):
+        return "'git stash' writes; only 'git stash list' and 'git stash show' read"
+    # These read only in their listing forms: `git tag` lists, `git tag v1`
+    # creates, `git reflog` shows, `git reflog expire` destroys undo history.
+    if (
+        sub in ("worktree", "tag", "branch", "remote", "reflog")
+        and actions
+        and actions[0] not in ("list", "show")
+    ):
+        return f"'git {sub} {actions[0]}' writes"
+    return None
+
+
+def _check_gh(words: tuple[str, ...]) -> str | None:
+    # Subcommand-gated like git. Flags are skipped the simple way; a flag value
+    # mistaken for a positional fails closed, never open.
+    group, verb = _gated(words)
+    if group is None:
+        return None  # bare `gh` prints usage
+    if group in ("status", "search"):
+        return None
+    if group == "auth":
+        if verb == "status":
+            return None
+        return f"'gh auth {verb or ''}' changes credentials"
+    if group in READ_ONLY_GH_GROUPS:
+        if verb in ("list", "view", "diff", "checks", "status"):
+            return None
+        return f"'gh {group} {verb or ''}' is not a read"
+    return f"'gh {group}' is not on the read-only list"
+
+
+#: program -> the checker that decides its subcommand. A dict rather than an if-chain
+#: because the chain is what let `hg` and `svn` sit in READ_ONLY_PROGRAMS under a comment
+#: claiming they were gated while nothing gated them: here, being listed IS being gated,
+#: and `GATED_PROGRAMS` is what the prompt renders, so the two cannot drift apart.
+_GATES: dict[str, Callable[[str, tuple[str, ...]], str | None]] = {
+    "git": lambda _program, words: _check_git(words),
+    "gh": lambda _program, words: _check_gh(words),
+    "hg": lambda program, words: _check_vcs(program, READ_ONLY_HG, words),
+    "svn": lambda program, words: _check_vcs(program, READ_ONLY_SVN, words),
+    "pip": _check_pip,
+    "pip3": _check_pip,
+    "uv": lambda _program, words: _check_uv(words),
+    "npm": lambda _program, words: _check_npm(words),
+    "tmux": lambda _program, words: _check_tmux(words),
+    "screen": lambda _program, words: _check_screen(words),
+    "command": lambda _program, words: _check_command_builtin(words),
+}
+
+#: The subcommand-gated names, for anything that has to describe the policy.
+GATED_PROGRAMS = tuple(_GATES)
+
+
+def _segment_reason(segment: Segment) -> str | None:
+    """Why this pipeline segment is not read-only, before the alternative is added."""
     if not segment.raw:
         return None
     if segment.words is None:
         return f"could not parse {segment.raw[:60]!r}"
-    words = list(segment.words)
+    words = segment.words
     if not words:
         # `VAR=x cmd` was judged on the program; a bare assignment has none.
         return "a bare assignment changes the shell's state" if segment.assignments else None
@@ -118,67 +413,44 @@ def _check_segment(segment: Segment) -> str | None:
     if program not in READ_ONLY_PROGRAMS:
         return f"'{program}' is not on the read-only list"
 
-    if program == "git":
-        sub = git_subcommand(words)
-        if sub is None:
-            return None  # bare `git` prints usage
-        if sub not in READ_ONLY_GIT:
-            return f"'git {sub}' writes"
-        # Positionals AFTER the subcommand, not after `git`: counting from `git` made
-        # `-C /repo`'s value shift every later position, so `git -C /repo stash list`
-        # was judged on the wrong word.
-        actions = [w for w in words[words.index(sub) + 1 :] if not w.startswith("-")]
-        if sub == "config":
-            # `git config user.name` reads; a value writes -- and so do these flags
-            # however few positionals follow, which the count alone missed.
-            flags = {w.split("=", 1)[0] for w in words[1:] if w.startswith("-")}
-            if flags & _GIT_CONFIG_WRITE_FLAGS:
-                return "'git config' with a write flag writes"
-            if len(actions) > 1:
-                return "'git config' with a value writes"
-            return None
-        # Bare `git stash` IS `git stash push` -- it takes the working tree's changes
-        # away, during the one mode whose promise is that nothing changes. So stash
-        # demands an explicit read form where the others may run bare: `git tag`
-        # lists, `git reflog` shows, but bare stash writes.
-        if sub == "stash" and (not actions or actions[0] not in ("list", "show")):
-            return "'git stash' writes; only 'git stash list' and 'git stash show' read"
-        # These read only in their listing forms: `git tag` lists, `git tag v1`
-        # creates, `git reflog` shows, `git reflog expire` destroys undo history.
-        if (
-            sub in ("worktree", "tag", "branch", "remote", "reflog")
-            and actions
-            and actions[0] not in ("list", "show")
-        ):
-            return f"'git {sub} {actions[0]}' writes"
-        return None
+    if (gate := _GATES.get(program)) is not None:
+        return gate(program, words)
 
-    if program == "gh":
-        # Subcommand-gated like git. Flags are skipped the simple way; a flag value
-        # mistaken for a positional fails closed, never open.
-        actions = [w for w in words[1:] if not w.startswith("-")]
-        if not actions:
-            return None  # bare `gh` prints usage
-        group = actions[0]
-        if group in ("status", "search"):
-            return None
-        verb = actions[1] if len(actions) > 1 else None
-        if group == "auth":
-            if verb == "status":
-                return None
-            return f"'gh auth {verb or ''}' changes credentials"
-        if group in READ_ONLY_GH_GROUPS:
-            if verb in ("list", "view", "diff", "checks", "status"):
-                return None
-            return f"'gh {group} {verb or ''}' is not a read"
-        return f"'gh {group}' is not on the read-only list"
-
-    if program in ("python3", "python", "node"):
+    if program in VERSION_ONLY_INTERPRETERS:
         if words[1:] and all(w in SAFE_INTERPRETER_FLAGS for w in words[1:]):
             return None
         return f"'{program}' can write anything; only version/help flags are allowed"
 
     return None
+
+
+def _check_segment(segment: Segment) -> str | None:
+    """Why this pipeline segment is not read-only, or None if it is."""
+    reason = _segment_reason(segment)
+    if reason is None:
+        return None
+    program = segment.program
+    hint = ALTERNATIVES.get(program) if program else None
+    return f"{reason} -- {hint}" if hint else reason
+
+
+def explain(command: str) -> Verdict:
+    """Judge every segment of ``command``, not just the first bad one.
+
+    Returning after the first refusal is what made a five-part probe cost five turns:
+    the model could not see that four of its parts had been fine.
+    """
+    parsed = parse(command)
+    if (blocker := _operator_refusal(parsed)) is not None:
+        return Verdict(allowed=(), refused=(), blocker=blocker)
+    allowed: list[str] = []
+    refused: list[Refused] = []
+    for segment in parsed.segments:
+        if (why := _check_segment(segment)) is not None:
+            refused.append(Refused(segment.raw, why))
+        elif segment.raw:
+            allowed.append(segment.raw)
+    return Verdict(allowed=tuple(allowed), refused=tuple(refused))
 
 
 def check_read_only(command: str) -> str | None:
@@ -188,13 +460,7 @@ def check_read_only(command: str) -> str | None:
     one, because a refusal that misdescribes the rule teaches the model to try
     twenty-five variations instead of one correction (observed live).
     """
-    parsed = parse(command)
-    if (reason := _operator_refusal(parsed)) is not None:
-        return reason
-    for segment in parsed.segments:
-        if (why := _check_segment(segment)) is not None:
-            return why
-    return None
+    return explain(command).reason
 
 
 def _operator_refusal(parsed: ShellParse) -> str | None:
@@ -228,16 +494,56 @@ def _operator_refusal(parsed: ShellParse) -> str | None:
 
 def is_read_only(command: str) -> bool:
     """Whether ``command`` only reads. Fails closed on anything unrecognised."""
-    return check_read_only(command) is None
+    return explain(command).ok
+
+
+#: How much of one segment to quote back. Long enough to recognise, short enough that a
+#: refusal listing six of them stays smaller than the output the command would produce.
+_SHOWN = 70
+_MAX_LISTED = 6
+
+
+def _quote(parts: tuple[str, ...]) -> str:
+    shown = [f"{p[:_SHOWN]}…" if len(p) > _SHOWN else p for p in parts[:_MAX_LISTED]]
+    listed = "; ".join(repr(p) for p in shown)
+    extra = len(parts) - len(shown)
+    return f"{listed} (+{extra} more)" if extra > 0 else listed
 
 
 def refusal(command: str) -> str:
-    """What the model is told, and what to do instead."""
-    lines = command.strip().splitlines()
-    shown = lines[0][:80] if lines else ""
-    reason = check_read_only(command) or "it was not recognised as read-only"
-    return (
-        f"plan mode is active, so the shell is limited to commands that only read. "
-        f"{shown!r} was refused: {reason}. "
-        "Anything that writes waits until the plan is approved."
-    )
+    """What the model is told, and what to do instead.
+
+    The parts that passed are named, because the next command is only as good as what
+    this one said: a model told one word of a five-part failure retries by deletion.
+    """
+    verdict = explain(command)
+    lead = "plan mode is active, so the shell is limited to commands that only read."
+    tail = "Anything that writes waits until the plan is approved."
+
+    if verdict.blocker is not None:
+        lines = command.strip().splitlines()
+        shown = lines[0][:80] if lines else ""
+        return f"{lead} {shown!r} was refused: {verdict.blocker}. {tail}"
+
+    if not verdict.refused:
+        # Reached only when a caller refuses something this module would have allowed.
+        # It still has to read as a refusal: `refusal("   ")` is a pinned case, and a
+        # message that explains nothing is how the first classifier taught the model to
+        # guess twenty-five times.
+        lines = command.strip().splitlines()
+        shown = lines[0][:80] if lines else ""
+        return f"{lead} {shown!r} was refused: it was not recognised as read-only. {tail}"
+
+    total = len(verdict.refused) + len(verdict.allowed)
+    if total == 1:
+        only = verdict.refused[0]
+        return f"{lead} {only.raw[:80]!r} was refused: {only.reason}. {tail}"
+
+    detail = "; ".join(f"{r.raw[:_SHOWN]!r} ({r.reason})" for r in verdict.refused[:_MAX_LISTED])
+    message = f"{lead} Refused {len(verdict.refused)} of {total} parts: {detail}."
+    if verdict.allowed:
+        message += (
+            f" These parts were fine and will run if you send them without the rest: "
+            f"{_quote(verdict.allowed)}."
+        )
+    return f"{message} {tail}"

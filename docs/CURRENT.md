@@ -887,3 +887,71 @@ were subagents burning a round on the depth-1 refusal.
   construction only; `chain_for` keeps failover correct behind the rotated ref.
 - **Eval**: `undirected_survey` — `delegate_survey` minus the directive sentence —
   measures delegation as *default* rather than compliance.
+
+## Plan mode could not investigate (2026-09-11)
+
+A planning session about a terminal-session TUI ended after 3m14s with no plan: nine
+turns, five permission denials, and a user who left. It was not one bug, and the
+measurement is the reason it got fixed properly rather than by adding four names to a
+list.
+
+**The store says the mode barely works.** 40 sessions have entered plan mode. The
+`plans` table holds exactly one row -- the synthetic `greet.py` fixture from 2026-08-29.
+Thirty-nine real planning sessions never reached `exit_plan`. Under the current
+classifier the store holds 15 refusals: `python3 -c` ×3, `pip` ×2, `od` ×2, `curl` ×2,
+then `xxd`, `uv`, `tmux`, `command` -- and five of the fifteen are that one session.
+
+**The expensive fault was the blast radius, not the list.** `check_read_only` returned
+the *first* reason and the refusal quoted the first 80 characters of the line. The model
+opened with `ls -la muxter; cat *.md; which tmux; python3 --version; uv run python -c …`
+-- four reads and one unknown -- and got back nothing plus the word `uv`. So it retried
+by deletion, one segment per turn, five turns. `explain()` now returns a `Verdict` with
+every refused segment *and* the ones that passed, and the refusal says
+`Refused 1 of 6 parts: … These parts were fine and will run if you send them without the
+rest: …`. One correction, not six. Fixing the parser in August fixed the false refusals
+and left this half standing; the refusal *message* is the load-bearing part, because the
+next command is only as good as what this one said.
+
+**Programs are gated, not banned.** `pip`, `pip3`, `uv`, `npm`, `tmux`, `screen` and
+`command` read under one verb and write under another, exactly like `git` -- refusing the
+whole program refused `pip show` along with `pip install`. Added plain: `od`, `xxd` (peers
+of `strings`, both refused live) and `who`, `w`, `tty`, `pgrep`, `ss`, `lsof`, `getent`,
+which is what a plan *about processes and terminals* has to survey. `curl`/`wget` stay
+off: they write with `-o` and fetching is `web_fetch`'s job.
+
+**A refusal names the way through.** `python3 -c "import x; print(x.__version__)"` is the
+most-repeated refusal in the store because "is this package installed" had no allowed
+answer at all -- the interpreter ban is right and the dead end was not. `ALTERNATIVES`
+points the interpreters at `pip show`/`npm ls`, `curl` at `web_fetch`, `sed` at
+`read_file`'s `offset`/`limit`.
+
+**A false allow, found on the way out.** `hg` and `svn` sat on the read-only list beside
+`git` under a comment reading `# subcommand-gated below`, and nothing gated them: `hg
+commit`, `hg push` and `svn commit` all passed the gate during the one mode whose promise
+is that nothing changes. The comment was the design and the code was the bug. The
+if-chain became a `_GATES` table, so being listed *is* being gated, and
+`GATED_PROGRAMS` is what the prompt renders -- there is no second copy to drift.
+
+**The prompt was the root cause.** It said "run read-only commands as much as you need"
+and named nothing, so the model discovered an allowlist by trial. `plan_mode_section`
+now renders the real list *from the gate* (~1,000 characters, plan mode only), names the
+gated programs as gated, and says outright that the whole line is judged as one -- ask
+one question per call rather than chaining six. Restating the list in prose is how the
+prompt came to promise a shell it did not have.
+
+**And the wall behind the wall.** Fixing the shell let a live run reach `exit_plan` for
+the first time on this machine -- where it looped. `ExitPlanInput.title` was required, the
+model wrote a finished 3,900-character plan headed `# MuxTer -- tmux session browser TUI`
+and left `title` out, and `invalid arguments for exit_plan: title: Field required` told it
+nothing it could act on: twelve identical calls, a good plan discarded each time, until
+the iteration limit ended the run. The title is optional now and derived from the plan's
+own first heading (`agent/plan.title_from_body`). Asking for the same fact twice only
+creates a way to fail -- and the loop repeated an *identical failing call* twelve times
+without hygiene intervening, because the doom-loop advisory watches repeated calls and
+this was a repeated call that was already being answered with an error.
+
+**Still open, deliberately.** A plan-mode shell refusal is raised as a `ToolError` inside
+the tool, so it never reaches `PermissionManager` and never lands in `permission_events`
+-- `ramp audit --denied` cannot see the failure mode that has been killing plan mode, and
+finding it took a full-text scan of `messages`. Routing it through the audit sink is the
+obvious next step and is not done here.

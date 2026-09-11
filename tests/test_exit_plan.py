@@ -35,6 +35,17 @@ async def _tweak(request: PlanRequest) -> PlanDecision:
     return PlanDecision(approved=False, reason="tighten step 2")
 
 
+class _Recorder:
+    """Approves, and keeps the request it was handed, so a test can read the title."""
+
+    def __init__(self) -> None:
+        self.last_request: PlanRequest | None = None
+
+    async def __call__(self, request: PlanRequest) -> PlanDecision:
+        self.last_request = request
+        return PlanDecision(approved=True, preset="dev")
+
+
 def context(workspace: Path, *, read_only: bool, handler: object) -> ToolContext:
     return ToolContext(
         session_id="s1",
@@ -136,6 +147,57 @@ class TestTheHandoff:
             context(workspace, read_only=True, handler=_approve),
         )
         assert result.is_error
+
+
+class TestTheTitleIsInThePlan:
+    """A required field the body already carries is a wall the model cannot see.
+
+    Live, 2026-09-11, the first session ever to reach `exit_plan` on this machine: the
+    model wrote a finished 3,900-character plan opening `# MuxTer -- tmux session
+    browser TUI`, left `title` out of the call, and was answered `invalid arguments for
+    exit_plan: title: Field required`. It re-sent the identical call twelve times until
+    the iteration limit ended the run, and the plan was discarded every time. The
+    heading IS the title; asking for it twice only created a way to fail.
+    """
+
+    async def test_a_plan_with_no_title_uses_its_own_heading(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        handler = _Recorder()
+        result = await registry.execute(
+            "exit_plan",
+            {"plan": "# MuxTer -- tmux session browser\n\n- [ ] read the sessions"},
+            context(workspace, read_only=True, handler=handler),
+        )
+        assert not result.is_error
+        assert handler.last_request is not None
+        assert handler.last_request.title == "MuxTer -- tmux session browser"
+
+    async def test_an_explicit_title_still_wins(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        handler = _Recorder()
+        await registry.execute(
+            "exit_plan",
+            {"title": "Chosen", "plan": "# Heading\n\n- [ ] a step long enough to matter"},
+            context(workspace, read_only=True, handler=handler),
+        )
+        assert handler.last_request is not None
+        assert handler.last_request.title == "Chosen"
+
+    async def test_a_plan_with_no_heading_at_all_still_lands(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        """Never a second way to fail: a plan is a plan whatever it opens with."""
+        handler = _Recorder()
+        result = await registry.execute(
+            "exit_plan",
+            {"plan": "- [ ] mend the canvas\n- [ ] hoist it"},
+            context(workspace, read_only=True, handler=handler),
+        )
+        assert not result.is_error
+        assert handler.last_request is not None
+        assert handler.last_request.title
 
 
 class TestHeadlessHandler:

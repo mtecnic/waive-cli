@@ -27,6 +27,8 @@ necessary.
 
 from __future__ import annotations
 
+from ramp.tool import readonly_shell
+
 IDENTITY_SECTION = """\
 You are ramp, a coding agent that works in a real codebase on the user's machine.
 
@@ -286,6 +288,30 @@ in `memory`.
 """
 
 
+def _read_only_shell_rules() -> str:
+    """What the planning shell actually allows, derived from the gate itself.
+
+    Restating the list in prose is how the previous version of this prompt came to
+    promise a shell it did not have: it said "run read-only commands as much as you
+    need" and named nothing, so the model discovered the allowlist by trial -- five
+    refusals in one recorded session, no plan at the end of it. The list is a
+    constant, so rendering it here stays frozen-prompt-safe.
+    """
+    gated = readonly_shell.GATED_PROGRAMS
+    interpreters = readonly_shell.VERSION_ONLY_INTERPRETERS
+    plain = sorted(set(readonly_shell.READ_ONLY_PROGRAMS) - set(gated) - set(interpreters))
+    return (
+        f"The shell is allow-listed while planning: {', '.join(plain)}. "
+        f"{', '.join(gated)} run only under a reading subcommand -- `git log`, "
+        "`pip show`, `uv pip list`, `tmux ls` -- never a writing one, and "
+        f"{', '.join(interpreters)} only with `--version` or `--help`. "
+        "`$(...)`, heredocs, `&` and redirects to anything but /dev/null are refused. "
+        "**The whole line is judged as one**, so a single unlisted part refuses every "
+        "part -- ask one question per call rather than chaining six, and if something "
+        "you need is not here, say so in the plan instead of hunting for a way round."
+    )
+
+
 def plan_mode_section(note_patterns: tuple[str, ...]) -> str:
     """The plan-mode prompt, rendered from the CONFIGURED note patterns.
 
@@ -299,6 +325,8 @@ def plan_mode_section(note_patterns: tuple[str, ...]) -> str:
 
 You are investigating, not changing the project. Read, search, fetch from the web and \
 run read-only commands as much as you need, then propose a plan.
+
+{_read_only_shell_rules()}
 
 You cannot edit project files or run commands that change state -- those tools refuse \
 in this mode, and that is deliberate. Your own bookkeeping is the exception: `memory` \

@@ -7,6 +7,37 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Fixed
+- Plan mode's read-only shell refused a whole command line for one unrecognised part,
+  and named only that part. A planning session that opened with
+  `ls -la app; cat *.md; which tmux; python3 --version; uv run …` -- four reads and one
+  unknown -- got back no output and one word of explanation, so it retried by deleting a
+  word at a time: nine turns, five refusals, no plan. The refusal now names every refused
+  segment *and* the ones that passed, so a single correction fixes the line. Across 40
+  sessions that had ever entered plan mode, exactly one reached `exit_plan`.
+- Programs that read under one subcommand and write under another are gated the way
+  `git` and `gh` already were, rather than refused whole: `pip`/`pip3`, `uv`, `npm`,
+  `tmux`, `screen` and `command`, plus `od`, `xxd` and the process/session readers
+  (`who`, `w`, `tty`, `pgrep`, `ss`, `lsof`, `getent`) a plan about a machine needs.
+  `pip show` now answers what `python3 -c "import x"` was being used to answer.
+- A refusal names the tool that does the job: the interpreter ban pointed at nothing, and
+  `python3 -c "import x; print(x.__version__)"` was the most-repeated refusal in the
+  store. `curl`/`wget` now point at `web_fetch`, `sed` at `read_file`.
+- `hg commit`, `hg push` and `svn commit` passed the plan-mode gate. Both sat on the
+  read-only list beside `git` under a comment claiming they were "subcommand-gated
+  below", and nothing gated them -- the comment was the design and the code was the bug.
+  Found while rendering the list into the prompt; the dispatch is a table now, so being
+  listed is being gated.
+- The plan-mode prompt said "run read-only commands as much as you need" and named
+  nothing, so the model discovered the allowlist by trial. It now renders the real list
+  from the gate itself, and says outright that the whole line is judged as one.
+- `exit_plan` required a `title` the plan already carried. The first session ever to
+  reach `exit_plan` on this machine wrote a finished 3,900-character plan opening
+  `# MuxTer -- tmux session browser TUI`, omitted the title, and was answered
+  `invalid arguments for exit_plan: title: Field required` -- twelve times, re-sending
+  the identical good plan until the iteration limit ended the run. `title` is optional
+  now and taken from the plan's own first heading.
+
 ### Added
 - Old tool output is sent as a one-line stub once a session passes
   `agent.demote_threshold`, naming what ran and how to get the full text back. A

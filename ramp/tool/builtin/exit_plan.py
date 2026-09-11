@@ -12,17 +12,24 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from ramp.agent.plan import PlanRequest, parse_steps, write_plan_file
+from ramp.agent.plan import PlanRequest, parse_steps, title_from_body, write_plan_file
 from ramp.permission.notes import is_plan_note, note_patterns
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
 
 class ExitPlanInput(BaseModel):
+    # Optional on purpose. A required field the body already carries is a wall the
+    # model cannot see: live, one wrote a finished plan headed `# MuxTer ...`, left
+    # `title` out, and re-sent the identical call twelve times against
+    # `title: Field required`. The heading is the title.
     title: str = Field(
-        min_length=3,
+        default="",
         max_length=100,
-        description="A short name for the plan, the way a commit subject names a change",
+        description=(
+            "A short name for the plan, the way a commit subject names a change. "
+            "Optional -- the plan's own first heading is used when it is omitted."
+        ),
     )
     plan: str = Field(
         min_length=20,
@@ -51,8 +58,8 @@ class ExitPlanTool(ToolBase[ExitPlanInput]):
     plan_only = True
 
     async def run(self, args: ExitPlanInput, context: ToolContext) -> ToolResult:
-        title = args.title.strip()
         body = args.plan.strip()
+        title = args.title.strip() or title_from_body(body)
 
         if context.plan_handler is None:
             # Defensive: the registry should never offer the tool without a handler.

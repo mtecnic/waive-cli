@@ -81,6 +81,30 @@ def parse_steps(body: str) -> list[tuple[str, bool]]:
     return checkboxes or numbered
 
 
+#: A markdown heading at the very top of a plan: `# MuxTer -- a tmux session browser`.
+_HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.+?)\s*$")
+
+
+def title_from_body(body: str, *, limit: int = 100) -> str:
+    """The plan's own first heading, for when the model did not pass a separate title.
+
+    It is the same fact in two places. Asked for both, a live model wrote a complete
+    3,900-character plan opening `# MuxTer -- tmux session browser TUI`, omitted the
+    title, and was told `title: Field required` -- twelve times, re-sending the same
+    good plan, until the iteration limit ended the session. Requiring a fact the body
+    already carries is a wall the model cannot see, so the heading is read instead.
+    """
+    opening = ""
+    for line in body.splitlines():
+        if not line.strip():
+            continue
+        if (match := _HEADING.match(line)) and len(text := match.group(1).strip()) >= 3:
+            return text[:limit].rstrip()
+        if not opening:
+            opening = line.strip().strip("#").strip()
+    return opening[:limit].rstrip() if len(opening) >= 3 else "Plan"
+
+
 def write_plan_file(workdir: Path, title: str, body: str) -> Path:
     """``PLAN.md`` in the workspace, written atomically. Returns the path."""
     path = Path(workdir) / PLAN_FILENAME
