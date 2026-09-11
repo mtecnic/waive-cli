@@ -229,6 +229,34 @@ class PermissionManager:
         with contextlib.suppress(Exception):
             await self._sink(event)
 
+    async def note_refusal(
+        self,
+        session_id: str | None,
+        tool_name: str,
+        action: str,
+        detail: str,
+        resource: str | None = None,
+    ) -> None:
+        """A tool refused a call on its own -- the plan gate, a protected path, the
+        read-only shell -- without ever asking the manager.
+
+        Those refusals were invisible to `ramp audit`, which is the instrument built to
+        answer "what is being refused": finding the plan-mode shell failure that had
+        been killing plan mode for a fortnight took a full-text scan of `messages`.
+
+        The code is `preset_deny` because it is the mode's policy refusing, and because
+        `permission_events.reason` carries a CHECK constraint and this schema has no
+        ALTER path -- a new code would insert on a fresh database and raise on every
+        existing one. What kind of refusal it was rides in `action` and `detail`.
+        """
+        await self._emit(
+            PermissionDecision(
+                allowed=False, policy="deny", reason=detail, reason_code="preset_deny"
+            ),
+            PermissionRequest(action=action, resource=resource, tool_name=tool_name),
+            session_id,
+        )
+
     async def note_block(self, session_id: str | None, tool_name: str, reason: str) -> None:
         """A pre-tool hook blocked a call. Recorded like a denial: until now a hook
         block was invisible in every record."""

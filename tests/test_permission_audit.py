@@ -236,6 +236,144 @@ class TestThroughTheRegistry:
         assert result.metadata["permission"]["reason"] == "non_interactive"
 
 
+class TestRefusalsTheToolRaisedItself:
+    """The audit could not see the failure mode that was killing plan mode.
+
+    A plan-gate refusal, a protected path, the read-only shell and the workspace
+    boundary all refuse by raising a ToolError, so none of them ever passed through
+    `check_request` and none reached `permission_events`. `ramp audit --denied` --
+    the instrument built to answer "what is being refused" -- showed nothing while
+    plan mode was refusing five commands a session; finding that took a full-text
+    scan of `messages` instead.
+    """
+
+    def _context(self, workspace: Path, manager: PermissionManager, **kwargs: object) -> ToolContext:
+        return ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=manager,
+            config=Config(),
+            file_state=FileStateCache(),
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    async def test_a_plan_mode_shell_refusal_is_recorded(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        m, sink = manager(PermissionConfig(mode="plan"), non_interactive=True)
+        registry = ToolRegistry()
+        registry.discover()
+        # Not `rm -rf build`: the risk classifier refuses that at the manager, before
+        # the shell gate is ever consulted. This one is refused by the gate itself.
+        result = await registry.execute(
+            "terminal",
+            {"command": "npm install"},
+            self._context(workspace, m, read_only=True),
+        )
+        assert result.is_error
+        assert len(sink.events) == 1
+        event = sink.events[0]
+        assert event.allowed is False
+        assert event.tool_name == "terminal"
+        assert "plan mode is active" in (event.detail or "")
+
+    async def test_a_plan_gate_refusal_is_recorded(self, tmp_path: Path) -> None:
+        """`write_file` never reaches its permission check in plan mode: the registry
+        refuses it first, which is exactly why it was invisible."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        m, sink = manager(PermissionConfig(mode="plan"), non_interactive=True)
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "write_file",
+            {"path": "app.py", "content": "x = 1"},
+            self._context(workspace, m, read_only=True),
+        )
+        assert result.is_error
+        # Two rows, and both are true: the preset allowed a write, and the plan gate
+        # refused this one. Only the second was ever visible in the tool result.
+        assert [e.allowed for e in sink.events] == [True, False]
+        assert "plan mode is active" in (sink.events[-1].detail or "")
+
+    async def test_a_decision_that_went_through_the_manager_is_recorded_once(
+        self, tmp_path: Path
+    ) -> None:
+        """The two paths must not double-count: a denial from `check_request` already
+        has a row, and carries `permission` metadata to say so."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        m, sink = manager(PermissionConfig(mode="safe"), non_interactive=True)
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "write_file", {"path": "out.txt", "content": "x"}, self._context(workspace, m)
+        )
+        assert result.is_error
+        assert len(sink.events) == 1
+        assert sink.events[0].reason == "non_interactive"
+
+    async def test_a_plain_failure_is_not_a_permission_event(self, tmp_path: Path) -> None:
+        """Only refusals. A crash, a bad path or a missing file is not the audit's job."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        m, sink = manager(PermissionConfig(mode="auto"))
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "read_file", {"path": "nope.txt"}, self._context(workspace, m)
+        )
+        assert result.is_error
+        assert [e for e in sink.events if not e.allowed] == []
+
+    async def test_the_recorded_detail_is_redacted(self, tmp_path: Path) -> None:
+        """The refusal text quotes what it refused, and a shell command can carry a key
+        on its argv. The sink masked the resource and not the detail; this row outlives
+        the session that made it."""
+        from ramp.cli.runtime import Runtime
+        from ramp.permission.manager import PermissionEvent
+
+        recorded: list[PermissionEvent] = []
+
+        class FakeStore:
+            async def record_permission_event(self, event, **kwargs):  # type: ignore[no-untyped-def]
+                recorded.append(event)
+
+        runtime = Runtime.__new__(Runtime)
+        runtime.store = FakeStore()  # type: ignore[assignment]
+        runtime._subagent_parent = {}  # type: ignore[attr-defined]
+        await runtime._record_permission(
+            PermissionEvent(
+                session_id="s1",
+                ts="now",
+                tool_name="terminal",
+                action="bash",
+                resource=None,
+                mode="plan",
+                allowed=False,
+                reason="preset_deny",
+                prompted=False,
+                detail="refused: curl -H 'Authorization: Bearer sk-ant-api03-SECRETVALUE123'",
+            )
+        )
+        assert recorded
+        assert "SECRETVALUE123" not in (recorded[0].detail or "")
+
+    async def test_the_error_kind_reaches_the_metadata(self, tmp_path: Path) -> None:
+        """The `tool.call` span read `error_kind` and nothing wrote it, so every failing
+        call recorded `error_kind: null` -- and the refusal audit above needs to tell a
+        denial from a crash without re-parsing the model-facing text."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        m, _ = manager(PermissionConfig(mode="auto"))
+        registry = ToolRegistry()
+        registry.discover()
+        result = await registry.execute(
+            "read_file", {"path": "nope.txt"}, self._context(workspace, m)
+        )
+        assert result.metadata["error_kind"] == "not_found"
+
+
 class TestRenderers:
     """Only the denials nobody saw a dialog for are shown; the prompted ones were."""
 

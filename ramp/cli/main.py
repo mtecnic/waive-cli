@@ -1151,6 +1151,70 @@ def trust_command(
     console.print(f"[green]✓[/] trusted {report.directory}")
 
 
+@app.command("friction")
+def friction_command(
+    since: Annotated[str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")] = "7d",
+    as_json: Annotated[bool, typer.Option("--json", help="One JSON object")] = False,
+) -> None:
+    """What the harness refused, broke or dead-ended on -- the cost of ramp, not of the model."""
+    _run(_friction(since, as_json))
+
+
+async def _friction(since: str, as_json: bool) -> None:
+    runtime = await Runtime.create()
+    try:
+        report = await runtime.store.friction_report(since=_since(since))
+    finally:
+        await runtime.aclose()
+
+    if as_json:
+        payload = asdict(report)
+        payload["error_rate"] = round(report.error_rate, 4)
+        payload["plan_conversion"] = round(report.plan_conversion, 4)
+        _emit_json(payload)
+        return
+
+    if not report.tool_calls:
+        console.print(f"[dim]no tool calls recorded in the last {since}[/]")
+        return
+
+    rate = report.error_rate * 100
+    console.print(
+        f"[bold]{report.sessions}[/] sessions · [bold]{report.tool_calls}[/] tool calls · "
+        f"[bold]{report.tool_errors}[/] failed ({rate:.1f}%)"
+    )
+    if report.dead_end_sessions:
+        console.print(
+            f"[yellow]{report.dead_end_sessions}[/] session(s) ended on a failed tool call "
+            "-- the model never got to answer"
+        )
+    if report.longest_error_run > 2:
+        console.print(
+            f"longest run of consecutive failures: [bold]{report.longest_error_run}[/] "
+            f"in {report.longest_error_run_session[:8]}"
+        )
+    if report.plan_sessions:
+        console.print(
+            f"plan mode: [bold]{report.plan_sessions}[/] session(s), "
+            f"{report.plans_proposed} plan(s) proposed, {report.plans_approved} approved"
+        )
+
+    for heading, rows in (
+        ("errors by kind", report.errors_by_kind),
+        ("most repeated refusals", report.top_refusals),
+    ):
+        if not rows:
+            continue
+        table = Table(show_header=True, header_style="bold", box=None, title=heading,
+                      title_justify="left", title_style="bold")
+        table.add_column(heading.split()[-1] if "kind" in heading else "refusal")
+        table.add_column("count", justify="right")
+        for key, count in rows:
+            table.add_row(key, str(count))
+        console.print()
+        console.print(table)
+
+
 @app.command("usage")
 def usage_command(
     since: Annotated[str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")] = "7d",

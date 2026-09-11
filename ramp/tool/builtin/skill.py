@@ -36,7 +36,8 @@ class SkillTool(ToolBase[SkillInput]):
     async def run(self, args: SkillInput, context: ToolContext) -> ToolResult:
         manager = context.skills
         if manager is None:
-            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no skill library in this context")
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no skill library in this context, and none will load -- proceed without a "
+                "skill rather than retrying.")
 
         if args.action == "list":
             return self._list(manager, args.query or "")

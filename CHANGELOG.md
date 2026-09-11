@@ -8,6 +8,28 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- Refusals a tool raised itself -- the plan gate, protected paths, the read-only shell,
+  the workspace boundary -- never reached `permission_events`, because they never passed
+  through the permission manager. `ramp audit --denied`, the instrument built to answer
+  "what is being refused", was blind to the failure mode that had been making plan mode
+  unusable; finding it took a full-text scan of `messages`.
+- The permission sink masked an event's `resource` and not its `detail`. That was
+  harmless while `detail` held a policy sentence; a tool-raised refusal quotes the
+  command it refused, and a command can carry a key on its argv.
+- Every `tool.call` telemetry span recorded `error_kind: null`. The span read
+  `metadata["error_kind"]` and nothing ever wrote it.
+- A refusal for a service that is not wired now says it will not become wired, and points
+  at what is still available. `no terminal is available in this context` stated a fact and
+  stopped, so the model's reasonable next move was to try again.
+- `search_files` refused a `context` above its ceiling instead of clamping to it -- the
+  second most common `invalid_arguments` error in the store, 19 of them, after the
+  ceiling had already been raised once for that exact reason. The output is bounded by
+  `max_result_chars` whatever the setting, so an over-ask is now honoured at the maximum.
+- `PLAN.md` opened with the same heading twice when the model headed its own plan, which
+  is the common case now that the title is read from it.
+- A plan the user declined left no record at all, so the only available measure of plan
+  mode counted approvals and called everything else silence. `add_plan` has defaulted to
+  `status="proposed"` since it was written; nothing ever passed it.
 - Plan mode's read-only shell refused a whole command line for one unrecognised part,
   and named only that part. A planning session that opened with
   `ls -la app; cat *.md; which tmux; python3 --version; uv run …` -- four reads and one
@@ -39,6 +61,20 @@ behind each entry and the reference it was modelled on.
   now and taken from the plan's own first heading.
 
 ### Added
+- `ramp friction` reports what the harness cost, as the complement to `ramp usage`'s
+  report of what the provider cost: tool-error rate, the errors ranked by kind, the most
+  repeated refusals with paths and filenames normalised so one rule does not rank as
+  forty rows, sessions that ended on a failed tool call, the longest run of consecutive
+  failures, and plan-mode conversion. Every number was already rows in the store; nothing
+  read them, which is why a plan-mode collapse sat there for a fortnight. On this
+  machine's store it immediately shows `invalid_arguments` as the largest error kind
+  (277 of 776) and a 26-call failure run.
+- Loop hygiene counts two things it could not see before: the same error from calls whose
+  arguments differ every time (twelve `exit_plan` refusals, a slightly different plan
+  each time, so no two signatures matched), and a run of consecutive failures whatever
+  the tool or the error (five plan-mode refusals of five different commands). Both are
+  advisory, per invariant 16, and both are suppressed when one call is simply repeating,
+  which the existing counters already report.
 - Old tool output is sent as a one-line stub once a session passes
   `agent.demote_threshold`, naming what ran and how to get the full text back. A
   message had two states, whole or hidden, so a result rode in every later request

@@ -33,7 +33,9 @@ class ProcessTool(ToolBase[ProcessInput]):
         session = context.terminal
         if session is None:
             raise ToolError(
-                ToolErrorKind.EXECUTION_ERROR, "no terminal is available in this context"
+                ToolErrorKind.EXECUTION_ERROR, "no terminal is available in this context, and none will be -- background "
+                "jobs need a terminal this session does not have. Work from what you "
+                "can read instead."
             )
         manager = session.manager
 

@@ -31,7 +31,8 @@ class SessionSearchTool(ToolBase[SessionSearchInput]):
     async def run(self, args: SessionSearchInput, context: ToolContext) -> ToolResult:
         store = context.session_store
         if store is None:
-            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "session history is not available")
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "session history is not available in this context and will not become "
+                "available -- work from what is in the conversation.")
 
         hits = await store.search(
             args.query,

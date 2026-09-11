@@ -10,6 +10,8 @@ against a system prompt that still describes plan mode.
 
 from __future__ import annotations
 
+import contextlib
+
 from pydantic import BaseModel, Field
 
 from ramp.agent.plan import PlanRequest, parse_steps, title_from_body, write_plan_file
@@ -82,6 +84,14 @@ class ExitPlanTool(ToolBase[ExitPlanInput]):
             write_plan_file(context.workdir, title, body)
 
         decision = await context.plan_handler(PlanRequest(title=title, body=body))
+
+        # Record the proposal whatever the answer. `land()` writes the approved row;
+        # without this one a declined plan left no trace at all, so the only available
+        # measure of plan mode counted approvals and called everything else silence.
+        store = context.session_store
+        if store is not None and not decision.approved:
+            with contextlib.suppress(Exception):
+                await store.add_plan(context.session_id, title=title, body=body)
 
         steps = len(parse_steps(body)) or 1
         if decision.approved:

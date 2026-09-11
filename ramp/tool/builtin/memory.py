@@ -37,7 +37,8 @@ class MemoryTool(ToolBase[MemoryInput]):
     async def run(self, args: MemoryInput, context: ToolContext) -> ToolResult:
         store = context.memory
         if store is None:
-            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "memory is not available here")
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "memory is not available here and will not become available -- say what you "
+                "would have remembered and carry on.")
         if args.scope not in SCOPES:
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS, f"scope must be one of {', '.join(SCOPES)}"

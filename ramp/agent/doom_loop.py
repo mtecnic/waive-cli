@@ -61,6 +61,14 @@ PREVIEW_CHARS = 500
 #: purpose -- see `record_resource`.
 RESOURCE_FETCH_LIMIT = 8
 
+#: Consecutive failing results -- any tool, any error -- before it is worth a word.
+#: Every counter above keys on a call signature, and the two runs that actually ended
+#: sessions had no two signatures alike: five plan-mode refusals of five *different*
+#: commands, and twelve `exit_plan` refusals each carrying a slightly different plan.
+#: Nothing fired for either. Higher than the repeat ladder because two or three errors
+#: in a row is ordinary exploration; five without a single success is a wall.
+CONSECUTIVE_ERROR_THRESHOLDS: tuple[int, ...] = (5, 9)
+
 
 def call_signature(name: str, arguments: dict[str, object]) -> str:
     """Stable identity for a tool call. Key order must not matter."""
@@ -129,6 +137,24 @@ class DoomLoopDetector:
     #: `progressed()` for the same reason the outcome runs do.
     _resource_fetches: dict[str, int] = field(default_factory=dict, init=False)
     _resource_announced: set[str] = field(default_factory=set, init=False)
+    #: A run keyed on the OUTCOME alone: the same error text from calls whose arguments
+    #: differ every time. `exit_plan` was refused twelve times with `title: Field
+    #: required` while the plan body changed on every attempt, so the action-keyed run
+    #: above never reached two.
+    _same_outcome: tuple[str, int] = field(default=("", 0), init=False)
+    _same_outcome_announced: set[int] = field(default_factory=set, init=False)
+    #: The distinct calls that produced the current run of one error. When there is only
+    #: one, the action-keyed counter above is already saying it, and a second advisory
+    #: for the same event is noise.
+    _same_outcome_actions: set[str] = field(default_factory=set, init=False)
+    #: Consecutive failing results, whatever the tool and whatever the error. Reset by
+    #: any success -- that, not a landed edit, is what proves the wall was got past.
+    _error_run: int = field(default=0, init=False)
+    _error_announced: set[int] = field(default_factory=set, init=False)
+    #: The distinct calls in the current run of failures. One call failing over and over
+    #: is the action-keyed counter's case; this one exists for the run where nothing
+    #: repeats and only the failing does.
+    _error_actions: set[str] = field(default_factory=set, init=False)
 
     def __post_init__(self) -> None:
         ordered = sorted({int(t) for t in self.thresholds if int(t) >= 2})
@@ -204,7 +230,43 @@ class DoomLoopDetector:
         last, count = self._outcome_runs.get(action, ("", 0))
         count = count + 1 if outcome == last else 1
         self._outcome_runs[action] = (outcome, count)
+        self._track_failure(action, outcome, is_error=is_error)
 
+        # Every counter is updated before any is consulted: an advisory that returned
+        # early would leave the others blind to the call that triggered it.
+        return (
+            self._outcome_advice(name, count, action, is_error=is_error)
+            or self._same_outcome_advice(name, is_error=is_error)
+            or self._consecutive_error_advice()
+        )
+
+    def _track_failure(self, action: str, outcome: str, *, is_error: bool) -> None:
+        """Advance, or clear, the two counters that do not key on the call.
+
+        A success clears both: whatever the model was hitting, it got past it. A landed
+        edit does not, which is why `progressed()` leaves them alone -- the same refusal
+        arriving after an edit is the evidence, not the noise.
+        """
+        if not is_error:
+            self._error_run = 0
+            self._error_announced.clear()
+            self._error_actions.clear()
+            self._same_outcome = ("", 0)
+            self._same_outcome_announced.clear()
+            self._same_outcome_actions.clear()
+            return
+        self._error_run += 1
+        self._error_actions.add(action)
+        seen, run = self._same_outcome
+        if outcome != seen:
+            self._same_outcome_announced.clear()
+            self._same_outcome_actions.clear()
+        self._same_outcome = (outcome, run + 1 if outcome == seen else 1)
+        self._same_outcome_actions.add(action)
+
+    def _outcome_advice(
+        self, name: str, count: int, action: str, *, is_error: bool
+    ) -> DoomReminder | None:
         ladder = self.thresholds if is_error else self.thresholds[1:]
         crossed = [t for t in ladder if count >= t]
         if not crossed:
@@ -228,6 +290,58 @@ class DoomLoopDetector:
                 "this call observes."
             )
         return DoomReminder(text=text, tool_name=name, repeat_count=count, kind="outcome")
+
+    def _same_outcome_advice(self, name: str, *, is_error: bool) -> DoomReminder | None:
+        """The same error, from calls that were never twice the same.
+
+        The live run: a finished plan re-sent twelve times against `title: Field
+        required`, every attempt a few characters different, so nothing that hashes the
+        arguments ever saw a repeat. What repeated was the answer.
+        """
+        if not is_error or len(self._same_outcome_actions) < 2:
+            # One call repeating one error is the action-keyed counter's job; saying it
+            # twice would double every reminder that counter already produces.
+            return None
+        _, count = self._same_outcome
+        crossed = [t for t in self.thresholds if count >= t]
+        if not crossed or crossed[-1] in self._same_outcome_announced:
+            return None
+        self._same_outcome_announced.add(crossed[-1])
+        return DoomReminder(
+            text=(
+                f"The last {count} tool calls all failed with the same error, even "
+                "though you changed the arguments each time. The arguments are not what "
+                "it is objecting to -- read the error text and change what it names, or "
+                "do something else."
+            ),
+            tool_name=name,
+            repeat_count=count,
+            kind="same_error",
+        )
+
+    def _consecutive_error_advice(self) -> DoomReminder | None:
+        """A run of failures with nothing succeeding in between.
+
+        The complement to every signature-keyed counter here: five plan-mode refusals of
+        five *different* commands tripped none of them, and the session ended with no
+        answer. What the run has in common is only that none of it worked.
+        """
+        if len(self._error_actions) < 2:
+            return None  # one call failing repeatedly is already covered, twice over
+        crossed = [t for t in CONSECUTIVE_ERROR_THRESHOLDS if self._error_run >= t]
+        if not crossed or crossed[-1] in self._error_announced:
+            return None
+        self._error_announced.add(crossed[-1])
+        return DoomReminder(
+            text=(
+                f"{self._error_run} tool calls in a row have failed, with nothing "
+                "succeeding in between. Whatever you are trying to do this way is being "
+                "refused or is broken: read the last few errors together, and if they "
+                "name a limit rather than a mistake, say so and work within it."
+            ),
+            repeat_count=self._error_run,
+            kind="consecutive_errors",
+        )
 
     def record_resource(self, name: str, resource: str | None) -> DoomReminder | None:
         """Count fetches per resource, regardless of arguments.

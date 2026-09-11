@@ -99,3 +99,21 @@ def test_by_session_keys_the_rows_on_the_run(
     assert result.exit_code == 0, result.output
     assert_output(output("telemetry-and-usage", "by-session"), result.output)
     assert "test/test" not in result.output, "the model is not the key under --by session"
+
+
+def test_friction_reports_nothing_when_nothing_failed(
+    scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The complement to `ramp usage`: what the harness cost rather than the provider.
+
+    A scripted turn fails nothing, so the report has nothing to report -- and says that
+    instead of printing an empty table, which is the difference between "nothing went
+    wrong" and "the query returned no rows"."""
+    ws = example_workspace("telemetry-and-usage")
+    _run_one_turn(scripted_cli, ws, monkeypatch)
+
+    monkeypatch.setenv("COLUMNS", "100")
+    result = CliRunner().invoke(app, argv(block("telemetry-and-usage", "friction")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("telemetry-and-usage", "friction"), result.output)

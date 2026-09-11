@@ -80,7 +80,8 @@ class TodoTool(ToolBase[TodoInput]):
     async def run(self, args: TodoInput, context: ToolContext) -> ToolResult:
         todos = context.todos
         if todos is None:
-            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no task list in this context")
+            raise ToolError(ToolErrorKind.EXECUTION_ERROR, "no task list in this context, and there will not be one -- keep track in "
+                "your reply instead and carry on with the work.")
 
         result = await self._run(args, todos)
         # Write-through on every mutation, so a resumed session gets its list back.

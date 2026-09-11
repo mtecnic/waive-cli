@@ -54,7 +54,15 @@ class ToolResult:
 
     @classmethod
     def error(cls, error: ToolError) -> ToolResult:
-        return cls(content=error.to_model_text(), is_error=True, metadata=dict(error.metadata))
+        # The kind travels in the metadata because that is where every consumer looks
+        # for it: the `tool.call` span read `error_kind` and nothing wrote it, so every
+        # failing call in the telemetry recorded `error_kind: null`, and the registry
+        # could not tell a refusal from a crash without re-parsing the model-facing text.
+        return cls(
+            content=error.to_model_text(),
+            is_error=True,
+            metadata={**error.metadata, "error_kind": error.kind.value},
+        )
 
     def truncated(self, limit: int) -> ToolResult:
         """Bound the model-facing content, telling the model what it lost.

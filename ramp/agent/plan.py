@@ -106,9 +106,19 @@ def title_from_body(body: str, *, limit: int = 100) -> str:
 
 
 def write_plan_file(workdir: Path, title: str, body: str) -> Path:
-    """``PLAN.md`` in the workspace, written atomically. Returns the path."""
+    """``PLAN.md`` in the workspace, written atomically. Returns the path.
+
+    The title is prepended only when the body does not already open with it. A model
+    that headed its own plan -- which is the common case, and now the source of the
+    title itself -- produced a PLAN.md whose first and third lines were the same
+    heading.
+    """
     path = Path(workdir) / PLAN_FILENAME
-    content = f"# {title.strip()}\n\n{body.strip()}\n"
+    body = body.strip()
+    title = title.strip()
+    heading = f"# {title}"
+    already = body.startswith(heading) or title_from_body(body) == title
+    content = f"{body}\n" if already else f"{heading}\n\n{body}\n"
     atomic_write_bytes(path, content.encode("utf-8"))
     return path
 

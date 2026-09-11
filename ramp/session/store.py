@@ -25,6 +25,13 @@ from typing import Any
 
 import aiosqlite
 
+from ramp.session.friction import (
+    FrictionReport,
+    error_kind,
+    longest_run,
+    rank,
+    refusal_key,
+)
 from ramp.session.message import ARCHIVE_VERSION, Message, Role
 from ramp.util.log import get_logger
 
@@ -489,6 +496,12 @@ class SearchHit:
     snippet: str
     created_at: datetime
     session_title: str | None = None
+
+
+def _count(row: Any) -> int:
+    """A COUNT(*) result. `fetchone()` is typed Optional and a count always has a row,
+    but "always" is what every crash on a renamed table said first."""
+    return int(row["n"]) if row is not None else 0
 
 
 class SessionStore:
@@ -1261,6 +1274,97 @@ class SessionStore:
             )
             for row in rows
         ]
+
+    async def friction_report(self, *, since: datetime | None = None) -> FrictionReport:
+        """What the harness refused, broke or dead-ended on, in one window.
+
+        The complement to `usage_rollup`: that one counts what the provider cost, this
+        one counts what ramp cost. Every number is rows that already existed -- the
+        plan-mode collapse of 2026-09-11 had been sitting in these tables for a
+        fortnight with nothing that would surface it.
+        """
+        where = "WHERE created_at >= ?" if since is not None else ""
+        stamp: tuple[Any, ...] = (since.isoformat(),) if since is not None else ()
+
+        async with self.db.execute(
+            f"SELECT COUNT(*) AS n FROM sessions {where}", stamp
+        ) as cursor:
+            sessions = _count(await cursor.fetchone())
+
+        # One pass over the window's tool results serves the totals, both rankings and
+        # the run length: they are the same rows, and asking four times would be four
+        # scans of the table that grows fastest.
+        async with self.db.execute(
+            # The head is read only for failures, and long enough that normalising a
+            # leading path still leaves the sentence behind it: at 120 characters a long
+            # path ate the phrase and the same refusal ranked as four different rows.
+            "SELECT session_id, is_error, "
+            "CASE WHEN is_error THEN substr(content, 1, 400) ELSE '' END AS head "
+            "FROM messages "
+            f"WHERE role = 'tool' {'AND created_at >= ?' if since is not None else ''} "
+            "ORDER BY session_id, id",
+            stamp,
+        ) as cursor:
+            tool_rows = list(await cursor.fetchall())
+
+        kinds: dict[str, int] = {}
+        refusals: dict[str, int] = {}
+        errors = 0
+        for row in tool_rows:
+            if not row["is_error"]:
+                continue
+            errors += 1
+            head = str(row["head"] or "")
+            kind = error_kind(head)
+            kinds[kind] = kinds.get(kind, 0) + 1
+            if kind == "permission_denied":
+                key = refusal_key(head)
+                refusals[key] = refusals.get(key, 0) + 1
+        run, run_session = longest_run(
+            (str(row["session_id"]), bool(row["is_error"])) for row in tool_rows
+        )
+
+        async with self.db.execute(
+            "SELECT COUNT(*) AS n FROM ("
+            "  SELECT m.role, m.is_error FROM messages m JOIN ("
+            "    SELECT session_id, MAX(id) AS last_id FROM messages GROUP BY session_id"
+            "  ) t ON m.session_id = t.session_id AND m.id = t.last_id"
+            f"  WHERE m.role = 'tool' AND m.is_error = 1 {'AND m.created_at >= ?' if since is not None else ''}"
+            ")",
+            stamp,
+        ) as cursor:
+            dead_ends = _count(await cursor.fetchone())
+
+        async with self.db.execute(
+            "SELECT COUNT(DISTINCT session_id) AS n FROM permission_events WHERE mode = 'plan'"
+            + (" AND ts >= ?" if since is not None else ""),
+            stamp,
+        ) as cursor:
+            plan_sessions = _count(await cursor.fetchone())
+
+        async with self.db.execute(
+            "SELECT COUNT(*) AS n, SUM(CASE WHEN status IN ('approved','done') THEN 1 ELSE 0 END)"
+            f" AS approved FROM plans {where}",
+            stamp,
+        ) as cursor:
+            totals = await cursor.fetchone()
+            proposed = _count(totals)
+            approved = int(totals["approved"] or 0) if totals is not None else 0
+
+        return FrictionReport(
+            since=since.isoformat() if since is not None else "all",
+            sessions=sessions,
+            tool_calls=len(tool_rows),
+            tool_errors=errors,
+            dead_end_sessions=dead_ends,
+            longest_error_run=run,
+            longest_error_run_session=run_session,
+            plan_sessions=plan_sessions,
+            plans_proposed=proposed,
+            plans_approved=approved,
+            errors_by_kind=rank(kinds),
+            top_refusals=rank(refusals),
+        )
 
     async def record_permission_event(
         self, event: Any, *, parent_session_id: str | None = None

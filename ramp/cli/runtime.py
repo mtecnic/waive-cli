@@ -641,6 +641,11 @@ class Runtime:
         parent = self._subagent_parent.get(event.session_id or "")
         if event.resource:
             event.resource = redact(event.resource)
+        # `detail` is masked too, and has to be: a refusal raised by a tool carries the
+        # refusal text, which quotes the command or path it refused. A shell command can
+        # carry a key on its argv, and this row outlives the session.
+        if event.detail:
+            event.detail = redact(event.detail)
         await self.store.record_permission_event(event, parent_session_id=parent)
         telemetry.event(
             "permission",

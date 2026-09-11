@@ -114,6 +114,28 @@ requests  failed  prompt  completion  cache read  cache write  reasoning  time
 total
 ```
 
+`ramp usage` counts what the provider cost. `ramp friction` counts what *ramp* cost --
+how many tool calls failed, what refused them, which sessions ended on a failure with
+nothing answered, and how far plan mode got. Every number is rows the store already had:
+the report exists because a plan-mode failure sat in these tables for a fortnight with
+nothing that would surface it.
+
+```bash run id=friction
+ramp friction --since all
+```
+
+One turn of scripted work fails nothing, and a report with nothing to report says so
+rather than printing an empty table:
+
+```text output id=friction
+no tool calls recorded in the last all
+```
+
+On a real store the first line is the totals, and the two tables below it rank the error
+kinds and the refusals -- with paths and filenames normalised, so one rule that refused
+forty different files ranks as one row rather than forty.
+
 Verified by `test_a_turn_is_written_to_the_jsonl_sink`,
 `test_usage_reports_the_completion_the_run_made`,
-`test_by_session_keys_the_rows_on_the_run`.
+`test_by_session_keys_the_rows_on_the_run`,
+`test_friction_reports_nothing_when_nothing_failed`.

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import importlib
 import json
 import time
@@ -241,7 +242,33 @@ class ToolRegistry:
             )
             if result.is_error:
                 span.fail(result.content[:200])
+            await self._audit_self_refusal(name, result, context)
             return result
+
+    async def _audit_self_refusal(
+        self, name: str, result: ToolResult, context: ToolContext
+    ) -> None:
+        """Record a refusal the tool raised without asking the manager.
+
+        The plan gate, the plan-only gate, protected paths, the read-only shell and the
+        workspace boundary all refuse by raising, so none of them reached the audit and
+        `ramp audit --denied` showed nothing while plan mode was being refused into
+        uselessness. A decision that went through `check_request` carries `permission`
+        metadata and was already recorded; this is everything else.
+        """
+        if not result.is_error or "permission" in result.metadata:
+            return
+        if result.metadata.get("error_kind") != ToolErrorKind.PERMISSION_DENIED.value:
+            return
+        tool = self._tools.get(name)
+        action = (tool.permission_action if tool is not None else None) or "tool"
+        with contextlib.suppress(Exception):
+            await context.permission.note_refusal(
+                context.session_id,
+                tool_name=name,
+                action=action,
+                detail=result.content[:500],
+            )
 
     async def _execute(
         self, name: str, raw_args: dict[str, Any], context: ToolContext

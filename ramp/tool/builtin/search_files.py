@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.file.search import OutputMode, render, search_content, search_files
 from ramp.tool.access import protection_for, resolve_readable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
+
+#: The most context lines honoured. Over-asking is clamped to this rather than refused.
+MAX_CONTEXT = 50
 
 
 class SearchInput(BaseModel):
@@ -29,7 +32,20 @@ class SearchInput(BaseModel):
     # le=50, not 10: the result is already bounded by max_result_chars, so a tight
     # ceiling here bought nothing but a failed round trip when a model over-asked
     # (observed live: context beyond the bound -> invalid_arguments -> retry).
-    context: int = Field(default=0, ge=0, le=50, description="Lines of context around matches")
+    #
+    # And raising it was not enough -- `context: Input should be less than or equal to
+    # 50` is still the second most common invalid_arguments error in the store, 19 of
+    # them. The ceiling's own argument finishes the job: if the output is bounded
+    # anyway, an over-ask costs nothing to honour and a refusal costs a round trip, so
+    # it is clamped rather than refused. The schema still declares the ceiling.
+    context: int = Field(
+        default=0, ge=0, description=f"Lines of context around matches (max {MAX_CONTEXT})"
+    )
+
+    @field_validator("context", mode="before")
+    @classmethod
+    def _clamp_context(cls, value: object) -> object:
+        return min(int(value), MAX_CONTEXT) if isinstance(value, int | float) else value
     case_insensitive: bool = Field(default=False)
     limit: int = Field(default=100, ge=1, le=500)
 

@@ -950,8 +950,63 @@ creates a way to fail -- and the loop repeated an *identical failing call* twelv
 without hygiene intervening, because the doom-loop advisory watches repeated calls and
 this was a repeated call that was already being answered with an error.
 
-**Still open, deliberately.** A plan-mode shell refusal is raised as a `ToolError` inside
-the tool, so it never reaches `PermissionManager` and never lands in `permission_events`
--- `ramp audit --denied` cannot see the failure mode that has been killing plan mode, and
-finding it took a full-text scan of `messages`. Routing it through the audit sink is the
-obvious next step and is not done here.
+## The instruments could not see it (2026-09-11)
+
+Fixing plan mode left a worse question: why did it take a user reading a transcript?
+Six things came out of that, and four of them are the same shape -- a mechanism that
+reads a number nobody writes.
+
+1. **A tool's own refusal never reached the audit.** The plan gate, the plan-only gate,
+   protected paths, the read-only shell and the workspace boundary all refuse by raising
+   a `ToolError`, so none passed through `check_request` and none landed in
+   `permission_events`. `ramp audit --denied` showed nothing while plan mode was being
+   refused into uselessness. `ToolRegistry.execute` now records them through
+   `PermissionManager.note_refusal`, once -- a decision that went through the manager
+   carries `permission` metadata and is skipped. The code is `preset_deny` rather than a
+   new one: `permission_events.reason` has a CHECK constraint and this schema has no
+   ALTER path, so a new code would insert on a fresh database and raise on every
+   existing one.
+2. **`tool.call` spans recorded `error_kind: null`, always.** The span read
+   `metadata["error_kind"]`; nothing wrote it. Same shape as the `provider.request`
+   span's `session: null` and `cache_read_tokens` reading zero -- three instruments in
+   one repository reading a key nobody sets.
+3. **Loop hygiene watched the wrong thing.** Every counter keys on a call signature, and
+   neither run that ended a session had two signatures alike: five refusals of five
+   different commands, and twelve `exit_plan` calls carrying a slightly different plan
+   each time. Two counters were added -- the same error from *differing* calls, and a
+   run of consecutive failures whatever the tool -- each suppressed when a single call is
+   repeating, because the existing counters already say that and saying it twice doubles
+   every reminder. Advisory, per invariant 16.
+4. **A refusal that states a fact and stops invites a retry.** `no terminal is available
+   in this context` does not say it will still be missing next turn.
+   `tests/test_refusal_dead_ends.py` drives each one and requires both permanence and a
+   direction. And `search_files` *refused* an over-large `context` rather than clamping
+   -- 19 in the store, after the ceiling had already been raised once for that reason.
+   Its own comment had the argument: the output is bounded anyway, so an over-ask costs
+   nothing to honour and a refusal costs a round trip.
+5. **`ramp friction`** (`ramp/session/friction.py`, `store.friction_report`). The
+   complement to `ramp usage`: that one counts what the provider cost, this one counts
+   what ramp cost -- error rate, errors by kind, the most repeated refusals with paths
+   and filenames normalised so one rule does not rank as forty rows, sessions that ended
+   on a failed tool call, the longest consecutive-failure run, and plan-mode conversion.
+   Every number was already rows. On this store it opens with `invalid_arguments` as the
+   largest error kind (277 of 776, ahead of `permission_denied`) and a 26-call failure
+   run -- the session that ended at `strings /usr/bin/node`.
+6. **A declined plan left no record**, so plan-mode conversion could not tell "never
+   proposed" from "proposed and not taken". `add_plan` has defaulted to
+   `status="proposed"` since it was written and nothing ever passed it.
+
+**One thing the audit change had to fix on the way in.** The sink masked the event's
+`resource` and not its `detail`, which was fine while `detail` held a policy sentence.
+A tool-raised refusal carries the refusal *text*, which quotes the command it refused,
+and a command can carry a key on its argv -- in a row that outlives the session. Both
+fields go through `redact` now.
+
+**Surveyed, and nothing to fix.** Three tools declare more than one required argument:
+`write_file` (path, content), `skill_write` (name, description, body) and `code_intel`
+(action, path, line, symbol -- `line` and `symbol` both, because a symbol is not unique
+in a file and models cannot count columns). None is derivable from a sibling the way
+`exit_plan`'s title was.
+
+The through-line: `evals/` measures whether the model can do the task, and nothing
+measured whether ramp let it. That asymmetry is why a fortnight passed.

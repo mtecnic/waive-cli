@@ -288,7 +288,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 19 top-level commands and 6 groups, 48 leaves in all.
+The CLI is 20 top-level commands and 6 groups, 49 leaves in all.
 
 | Command | What it does | Example |
 |---|---|---|
@@ -308,6 +308,7 @@ The CLI is 19 top-level commands and 6 groups, 48 leaves in all.
 | `ramp undo` | Roll the tree back to a checkpoint | `ramp undo --dry-run` |
 | `ramp audit` | Every permission decision a session caused | `ramp audit --denied` |
 | `ramp usage` | Tokens and requests per model, day or session | `ramp usage --since 7d --by model` |
+| `ramp friction` | What the harness refused, broke or dead-ended on | `ramp friction --since 7d` |
 | `ramp config` | Show the effective configuration | `ramp config --explain` |
 | `ramp profiles` | List the profiles that exist | `ramp profiles` |
 | `ramp trust` | Allow a project's `.ramp.yaml` to act | `ramp trust --show` |

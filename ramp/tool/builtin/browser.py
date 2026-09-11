@@ -106,7 +106,8 @@ class BrowserTool(ToolBase[BrowserInput]):
         if session is None:
             raise ToolError(
                 ToolErrorKind.SERVICE_UNAVAILABLE,
-                "no browser is available in this session",
+                "no browser is available in this session and one will not start here. If "
+                "the page matters, `web_fetch` reads it without a browser.",
             )
 
         if args.action in ("click", "type") and not args.role:

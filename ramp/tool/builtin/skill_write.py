@@ -48,7 +48,8 @@ class SkillWriteTool(ToolBase[SkillWriteInput]):
         directory = context.skills_dir
         if directory is None:
             raise ToolError(
-                ToolErrorKind.EXECUTION_ERROR, "no writable skill directory in this context"
+                ToolErrorKind.EXECUTION_ERROR, "no writable skill directory in this context, and none will appear -- say "
+                "what the skill would contain instead, and the user can add it."
             )
 
         name = args.name.strip().lower()

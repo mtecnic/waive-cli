@@ -616,6 +616,90 @@ class TestOutcomeFingerprint:
         assert fired == [3, 5, 8]
 
 
+class TestTheCountersThatDoNotKeyOnTheCall:
+    """Two live runs ended with nothing delivered, and every counter above was silent
+    for both, because all of them hash the arguments.
+
+    1. Five plan-mode refusals of five *different* shell commands: five signatures, no
+       repeats, no advisory, session over with no plan.
+    2. Twelve `exit_plan` calls answered `title: Field required`, each carrying a
+       slightly different plan body -- so twelve distinct action signatures for one
+       error that never changed a character.
+    """
+
+    def _detector(self):  # type: ignore[no-untyped-def]
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        return DoomLoopDetector(thresholds=(3, 5, 8))
+
+    def test_the_same_error_from_calls_that_never_repeat(self) -> None:
+        d = self._detector()
+        error = "[invalid_arguments] invalid arguments for exit_plan: title: Field required"
+        first = d.record_outcome("exit_plan", {"plan": "# A plan " + "x"}, error, is_error=True)
+        second = d.record_outcome("exit_plan", {"plan": "# A plan " + "xy"}, error, is_error=True)
+        third = d.record_outcome("exit_plan", {"plan": "# A plan " + "xyz"}, error, is_error=True)
+        assert first is None and second is None
+        assert third is not None
+        assert third.kind == "same_error"
+        assert third.repeat_count == 3
+        assert "changed the arguments" in third.text
+
+    def test_a_different_error_restarts_the_run(self) -> None:
+        """Two unrelated failures in a row are not a wall; they are a Tuesday."""
+        d = self._detector()
+        assert d.record_outcome("read_file", {"path": "a"}, "not found", is_error=True) is None
+        assert d.record_outcome("read_file", {"path": "b"}, "denied", is_error=True) is None
+        reminder = d.record_outcome("read_file", {"path": "c"}, "not found", is_error=True)
+        assert reminder is None or reminder.kind != "same_error"
+
+    def test_five_different_failures_in_a_row_advise(self) -> None:
+        """The plan-mode shape: every command different, every error different, nothing
+        succeeding. Only the run itself is evidence."""
+        d = self._detector()
+        commands = ["uv --version", "pip list", "tmux ls", "command -v uv", "python3 -c x"]
+        reminders = [
+            d.record_outcome("terminal", {"command": c}, f"[permission_denied] {c} refused", is_error=True)
+            for c in commands
+        ]
+        assert [r for r in reminders[:4] if r is not None and r.kind == "consecutive_errors"] == []
+        last = reminders[-1]
+        assert last is not None
+        assert last.kind == "consecutive_errors"
+        assert last.repeat_count == 5
+
+    def test_one_success_clears_the_run(self) -> None:
+        d = self._detector()
+        for index in range(4):
+            d.record_outcome("terminal", {"command": f"c{index}"}, f"err {index}", is_error=True)
+        d.record_outcome("terminal", {"command": "ls"}, "a.py", is_error=False)
+        for index in range(4):
+            reminder = d.record_outcome(
+                "terminal", {"command": f"d{index}"}, f"err2 {index}", is_error=True
+            )
+            assert reminder is None or reminder.kind != "consecutive_errors"
+
+    def test_an_edit_does_not_clear_it(self) -> None:
+        """`progressed()` clears the action window because a landed edit invalidates it.
+        A refusal arriving after the edit is evidence, not noise."""
+        d = self._detector()
+        for index in range(4):
+            d.record_outcome("terminal", {"command": f"c{index}"}, f"err {index}", is_error=True)
+            d.progressed()
+        reminder = d.record_outcome("terminal", {"command": "c9"}, "err 9", is_error=True)
+        assert reminder is not None
+        assert reminder.kind == "consecutive_errors"
+
+    def test_each_threshold_speaks_once(self) -> None:
+        d = self._detector()
+        fired = [
+            r.kind
+            for index in range(12)
+            if (r := d.record_outcome("terminal", {"command": f"c{index}"}, f"e{index}", is_error=True))
+            is not None
+        ]
+        assert fired.count("consecutive_errors") == 2  # at 5 and at 9, not nine times
+
+
 class TestOutcomeReminderSurvivesProgress:
     """The injection-gate split, end to end: outcome reminders are stored and published
     even when every round also landed an edit -- suppressing them on progress would
