@@ -1178,6 +1178,23 @@ transcript and left alone: the model emitted three `exit_plan` calls at once, so
 moment of approval also showed two red `exit_plan is only available while planning`
 refusals -- the gate working, at the worst possible moment to look broken.
 
+**A third, found by using the thing.** A turn stopped by the iteration ceiling explains
+itself into `TurnComplete.text` -- and a turn's text reaches the user as streamed deltas,
+so a sentence composed by the loop has none. Headless never prints that field; its
+summary line says `50 steps · 1209.3s · context 31%` and nothing more. A live run
+repairing a test suite was cut off mid-fix on 2026-09-14 and there was no way to tell
+from the output that it had been cut off at all. `[response was cut off by the token
+limit]` had the same shape, appended to streamed text and therefore invisible. Both are
+`StatusEvent`s now. The lesson generalises past these two: **text composed by the harness
+and put where model text goes is text nobody sees**, because the surfaces render the
+stream, not the field.
+
+Worth recording alongside it: `agent.max_extensions` does nothing headless without
+`agent.auto_extend`, since the loop resolves `not non_interactive or
+config.agent.auto_extend` and the schema default is False. A config here read
+`max_extensions: 10` under a comment saying "550 iterations before a turn hard-stops",
+and the real ceiling was 50.
+
 **Two smaller presentation gaps, one in each direction.** `HookFiredEvent` was published
 and rendered by neither human surface -- only the JSON stream, because `to_wire` is
 generic -- while the event's own docstring says "otherwise a hook rewriting files is

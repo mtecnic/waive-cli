@@ -418,6 +418,13 @@ class AgentLoop:
                         "Ask me to continue if this was close, narrow the task, or "
                         "rerun with --extend to allow more."
                     )
+                    # As STATUS, not just as the turn's text. A turn's text reaches the
+                    # user as streamed deltas, and this sentence is composed here -- it
+                    # has no deltas, headless never prints `TurnComplete.text`, and the
+                    # summary line says only "50 steps · 1209.3s". Live on 2026-09-14 a
+                    # run was cut off mid-repair and the user had no way to know: the
+                    # explanation was written and dropped.
+                    await actor.publish(ev.StatusEvent(final_text, "warning"))
                     break
                 # Silently. The model is never told a ceiling exists: told it had ten
                 # rounds left, it stopped working and spent them tidying up instead.
@@ -507,7 +514,17 @@ class AgentLoop:
             if not completion.tool_calls:
                 final_text = completion.text
                 if completion.truncated:
+                    # Same shape as the ceiling above: the model's words arrived as
+                    # deltas, this note did not, so appending it to the turn's text puts
+                    # it somewhere no renderer looks.
                     final_text += "\n\n[response was cut off by the token limit]"
+                    await actor.publish(
+                        ev.StatusEvent(
+                            "the response was cut off by the token limit; "
+                            "raise model.max_response_tokens or ask for less at once",
+                            "warning",
+                        )
+                    )
                 break
 
             stop_text = await self._execute_calls(

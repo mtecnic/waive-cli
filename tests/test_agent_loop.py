@@ -360,6 +360,39 @@ class TestIterationLimit:
             f"no local time in the stop message: {complete.text!r}"
         )
 
+        # And it must REACH the user. A turn's text arrives as streamed deltas; this
+        # sentence is composed by the loop and has none, headless never prints
+        # `TurnComplete.text`, and the summary line says only "4 steps · 0.1s". Live on
+        # 2026-09-14 a 50-iteration turn was cut off mid-repair and nothing said so --
+        # the explanation was written and dropped. Status is the one channel every
+        # renderer already reads.
+        status = [e for e in events if isinstance(e, ev.StatusEvent)]
+        assert any("Stopped after 4 iterations" in e.text for e in status), (
+            f"the ceiling was never announced: {[e.text for e in status]}"
+        )
+        assert all(e.level == "warning" for e in status if "Stopped after" in e.text)
+
+    async def test_a_truncated_response_says_so(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The same shape one branch over: the model's words arrive as deltas, and
+        `[response was cut off by the token limit]` is appended afterwards -- so it was
+        put somewhere no renderer looks."""
+        store, build, _workspace = harness
+        from tests.scripted import chunk
+
+        cut_off = (
+            chunk({"role": "assistant", "content": ""})
+            + chunk({"content": "half an ans"})
+            + chunk({}, finish="length")  # what the server says when it ran out of room
+            + "data: [DONE]\n\n"
+        ).encode()
+        provider = ScriptedProvider(cut_off)
+        events = await run_turn(store, build(provider), "write something long")
+
+        status = [e for e in events if isinstance(e, ev.StatusEvent)]
+        assert any("cut off by the token limit" in e.text for e in status), (
+            f"truncation was never announced: {[e.text for e in status]}"
+        )
+
     async def test_the_extension_line_carries_the_local_time(self, harness) -> None:  # type: ignore[no-untyped-def]
         """A long turn extends itself repeatedly and leaves one of these each time.
         Without a clock there is no lining a boundary up against anything else that was

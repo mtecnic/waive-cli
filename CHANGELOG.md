@@ -8,6 +8,14 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Fixed
+- A turn stopped by the iteration ceiling said so to nobody. The loop composes the
+  explanation -- "Stopped after N iterations without finishing... rerun with --extend to
+  allow more" -- and puts it in `TurnComplete.text`, but a turn's text reaches the user
+  as streamed deltas and this sentence has none: headless never prints that field and its
+  summary line says only `50 steps · 1209.3s · context 31%`. Measured 2026-09-14, a run
+  repairing a test suite was cut off mid-fix and nothing anywhere reported it. Both that
+  and `[response was cut off by the token limit]`, which had the same shape, are
+  published as `StatusEvent` now -- the one channel every renderer already reads.
 - Approving a plan in the TUI landed everything and then did nothing. `exit_plan` ends
   the turn it was called in, deliberately -- the model must stop sampling against a
   system prompt that still describes plan mode -- and headless has always sent an
