@@ -7,6 +7,16 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- A turn stopped by the iteration ceiling leaves a record. It left none anywhere: the
+  explanation went to an event, and the `turn` span's `outcome="iteration_limit"` went to
+  whatever telemetry sink was configured, which on a machine with none is nowhere. Asked
+  "how often does the ceiling stop a turn that was still working?", 618 recorded turns
+  could not answer -- the hits had to be fingerprinted from message shape, nineteen
+  candidates, too few to tune a limit with. The row is `hidden`, so the model's view is
+  unchanged: `notes.py` records what happened when the budget WAS shown, and that
+  decision stands.
+
 ### Fixed
 - A turn stopped by the iteration ceiling said so to nobody. The loop composes the
   explanation -- "Stopped after N iterations without finishing... rerun with --extend to

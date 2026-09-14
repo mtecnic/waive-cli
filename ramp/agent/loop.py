@@ -425,6 +425,11 @@ class AgentLoop:
                     # run was cut off mid-repair and the user had no way to know: the
                     # explanation was written and dropped.
                     await actor.publish(ev.StatusEvent(final_text, "warning"))
+                    # And durably, so the ceiling can be counted later. See
+                    # `notes.ceiling_notice`: this was recorded nowhere at all.
+                    await self.store.add_message(
+                        session_id, notes.ceiling_notice(stats.iterations)
+                    )
                     break
                 # Silently. The model is never told a ceiling exists: told it had ten
                 # rounds left, it stopped working and spent them tidying up instead.

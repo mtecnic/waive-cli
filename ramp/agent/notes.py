@@ -145,6 +145,35 @@ def doom_message(text: str) -> Message:
     )
 
 
+def ceiling_notice(iterations: int) -> Message:
+    """The stored record that a turn was cut off at its iteration ceiling.
+
+    It was recorded nowhere. The loop composed an explanation, published it as the
+    turn's text and moved on; the `turn` telemetry span carried
+    `outcome="iteration_limit"` to whatever sink was configured, and on a machine with
+    none that was the end of it. So "how often does the ceiling stop a turn that was
+    still working?" could not be answered from 618 recorded turns -- it had to be
+    fingerprinted from message shape, nineteen candidates, too few to conclude
+    anything. A limit nobody can audit is a limit nobody can tune.
+
+    **Hidden from the model**, which is the whole reason this is safe to add. The
+    docstring at the top of this module records what happened when the budget WAS shown:
+    warned it had ten rounds left, the model stopped working and spent them tidying up.
+    That decision stands. This row exists for the transcript and for whoever asks the
+    store how often the ceiling fires -- `hidden` keeps it out of `to_openai`, so the
+    model's view is exactly what it was.
+    """
+    return Message(
+        role=Role.USER,
+        synthetic=True,
+        hidden=True,
+        content=(
+            f"{PREFIX}\nThe previous turn was stopped after {iterations} iterations "
+            "because it reached its ceiling, not because the work was done."
+        ),
+    )
+
+
 def message(text: str) -> dict[str, Any]:
     """Wrap a note as the message to append."""
     return {"role": "user", "content": f"{PREFIX}\n{text}"}

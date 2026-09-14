@@ -1204,3 +1204,42 @@ compacting` twice, in yellow: nothing was wrong, there was simply nothing to com
 `CompactionOutcome.benign` separates "nothing to do" from "compaction failed", and only
 the second is said out loud -- the one it competes with marks a session whose context
 silently stopped being trimmed for 810 messages.
+
+## A limit nobody can audit (2026-09-14)
+
+Asked why a harness doing real work has iteration limits at all, the answer needed a
+number: of the turns the ceiling stopped, how many were still getting somewhere? The
+spec was to extend while the last block changed something and stop when it did not,
+with `max_extensions` demoted to a backstop.
+
+**The measurement said no, and the first version of the measurement was worthless.**
+Classifying a block as productive on "a successful mutation OR output that varied"
+scored 19 of 19 ceiling hits as still working -- which reads as a slam dunk until the
+same classifier scores 101 of 101 normally-ended turns the same way. It answered yes
+98% of the time regardless of input. Only the strict half discriminates, and it says:
+
+| group | mutated in the last 10 calls |
+|---|---|
+| stopped at the ceiling (19) | 47% |
+| ended on their own (101) | 50% |
+| every turn of 8+ iterations (173) | 47% |
+
+A turn cut off at the ceiling is indistinguishable from one that finished. So the
+extension logic is **not built** -- the count is an adequate proxy on this evidence, and
+the machinery would have been justified by a metric that could not tell two groups apart.
+
+**What the exercise actually found is that the question was nearly unanswerable.** A
+ceiling hit was recorded nowhere. The loop composed its explanation, published it as the
+turn's text -- which no renderer drew, since text arrives as deltas and this one has none
+-- and the `turn` span carried `outcome="iteration_limit"` to a sink this machine does
+not have. Nineteen candidates, fingerprinted from message shape, is not a basis for
+tuning anything. A limit nobody can audit is a limit nobody can tune, so the hit now
+stores a `notes.ceiling_notice` row the way a trim notice is stored, "paid once and
+admitted to".
+
+**And that row is `hidden`,** which is the only reason it is safe. `notes.py`'s own
+docstring records the measured decision it would otherwise overturn: told it had ten
+rounds left, the model stopped working and spent them tidying up. The row is for the
+store and the transcript; `to_openai_messages` drops it, and a test pins both halves,
+because the two requirements pull opposite ways and a later edit could satisfy either
+alone.

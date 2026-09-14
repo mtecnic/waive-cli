@@ -372,6 +372,38 @@ class TestIterationLimit:
         )
         assert all(e.level == "warning" for e in status if "Stopped after" in e.text)
 
+    async def test_the_ceiling_is_recorded_but_not_shown_to_the_model(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Two requirements that pull opposite ways.
+
+        It has to be recorded: "how often does the ceiling stop a turn that was still
+        working?" could not be answered from 618 recorded turns, because a ceiling hit
+        left no row anywhere -- the explanation went to an event and the telemetry span
+        went to a sink this machine does not have. Nineteen candidates fingerprinted
+        from message shape is not enough to tune a limit with.
+
+        And it must not reach the model: warned that its budget was nearly up, a model
+        stopped working and spent its last ten iterations tidying (see notes.py). That
+        decision stands, so the row is `hidden` -- in the store, out of `to_openai`.
+        """
+        from ramp.session.message import to_openai_messages
+
+        store, build, workspace = harness
+        for index in range(6):
+            (workspace / f"g{index}.txt").write_text("x\n", encoding="utf-8")
+        provider = ScriptedProvider(
+            *[tool_turn((f"c{i}", "read_file", {"path": f"g{i}.txt"})) for i in range(6)]
+        )
+        events = await run_turn(
+            store, build(provider, max_iterations=3, max_extensions=0), "read them"
+        )
+        session_id = next(e for e in events if isinstance(e, ev.TurnComplete)).session_id
+
+        stored = await store.get_messages(session_id)
+        notice = [m for m in stored if "reached its ceiling" in m.content]
+        assert notice, "the ceiling left no record at all"
+        assert all(m.hidden for m in notice), "the model must not be told its budget"
+        assert "reached its ceiling" not in str(to_openai_messages(stored))
+
     async def test_a_truncated_response_says_so(self, harness) -> None:  # type: ignore[no-untyped-def]
         """The same shape one branch over: the model's words arrive as deltas, and
         `[response was cut off by the token limit]` is appended afterwards -- so it was
