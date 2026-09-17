@@ -1001,9 +1001,16 @@ class AgentLoop:
             else:
                 results.append(outcome)
 
+        # A round that batched resets the run; a round that edited leaves it alone.
+        # Resetting on *anything* that was not one batchable call is the same blind spot
+        # the doom detector shipped with -- an interleaved edit clearing a window that
+        # was about to fire. Measured on a live turn: 327 rounds, 86% of them a single
+        # call, and this advisory never fired once, because `patch` sat between almost
+        # every pair of solo reads. Read-one, edit-one, read-one is exactly the pattern
+        # that costs the most and exactly the one the counter could not see.
         if len(calls) == 1 and calls[0].name in BATCHABLE:
             stats.solo_rounds += 1
-        else:
+        elif len(calls) > 1:
             stats.solo_rounds = 0
 
         # Survey accounting for the delegation advisory. Bump on successful survey

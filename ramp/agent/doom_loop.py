@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,6 +62,28 @@ PREVIEW_CHARS = 500
 #: purpose -- see `record_resource`.
 RESOURCE_FETCH_LIMIT = 8
 
+#: How often one exact result may recur in a turn before it is worth a word, counted
+#: across the whole turn rather than consecutively. The two counters above both need
+#: adjacency or an identical call, and a real turn had neither: it ran the suite 25
+#: times, got `1 failed, 41 passed` on seventeen of them, and spent ~200 iterations
+#: there. Eleven different command spellings and other results in between meant no run
+#: ever built.
+#:
+#: Five, which is `DEFAULT_THRESHOLDS`' middle rung and the one `_outcome_advice` already
+#: reserves for a repeated *success* -- not a number picked to fit the session that
+#: prompted this. Replayed against that turn: 3 fires eight times starting a quarter of
+#: the way in, 8 fires once at 91% through and is useless; 5 fires three times, first at
+#: 45%.
+REPEATED_OUTCOME_LIMIT = 5
+
+#: Tools whose output reflects the state of the world rather than which file was named.
+#: Two different files being empty is a coincidence; two different commands printing the
+#: same thing means they asked the same question and the answer has not moved. This is
+#: what keeps `read_file a.py` and `read_file b.py` both returning "[file is empty]" from
+#: reading as a loop -- a distinction a count of distinct calls cannot make, which the
+#: first version tried and a pinned test caught.
+TALLY_TOOLS = frozenset({"terminal", "diagnostics"})
+
 #: Consecutive failing results -- any tool, any error -- before it is worth a word.
 #: Every counter above keys on a call signature, and the two runs that actually ended
 #: sessions had no two signatures alike: five plan-mode refusals of five *different*
@@ -79,16 +102,42 @@ def call_signature(name: str, arguments: dict[str, object]) -> str:
     return hashlib.sha256(f"{name}\x00{payload}".encode()).hexdigest()[:16]
 
 
+#: Durations and clock times, which change on every run of the same command and are the
+#: one thing in an outcome that carries no information about whether anything moved.
+#: `1 failed, 41 passed in 2.03s` and `... in 1.98s` are the same answer.
+_VOLATILE = re.compile(
+    r"""
+      \b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m|min|mins)\b   # 2.03s, 90061ms, 3m
+    | \b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*               # ISO timestamps
+    | \b\d{2}:\d{2}:\d{2}\b                                      # clock times
+    | \b0x[0-9a-f]{6,}\b                                          # object addresses
+    """,
+    re.VERBOSE,
+)
+
+
 def outcome_signature(name: str, content: str) -> str:
     """Stable identity for what a call *returned*.
 
     First 2000 characters, deliberately: a spilled result's head is a pure sample of the
     output (INLINE_HEAD is larger), so two identical big outputs still hash identically,
-    while the per-spill path in the trailing summary never reaches the hash. No digit or
-    timestamp normalisation -- error text repeats byte-identically in practice, and
-    speculative normalisation would be guessing; add it only if live runs show near-misses.
+    while the per-spill path in the trailing summary never reaches the hash.
+
+    **Durations are normalised, and nothing else is.** This originally normalised
+    nothing, on the grounds that error text repeats byte-identically and speculative
+    normalisation would be guessing -- with a note to revisit if live runs showed
+    near-misses. They did, decisively: one turn ran the whole suite 25 times, said
+    `1 failed, 41 passed` on seventeen of them, and produced 22 distinct signatures,
+    because pytest prints `in 2.03s` and then `in 1.98s`. The counter that exists to
+    notice "the same call keeps returning the same thing" was structurally blind to the
+    most repeated operation in coding work.
+
+    Counts are deliberately NOT normalised. `1 failed` and `3 failed` must hash
+    differently: that difference is the progress signal, and flattening it would make
+    the detector fire while the model was succeeding.
     """
-    return hashlib.sha256(f"{name}\x00{content.strip()[:2000]}".encode()).hexdigest()[:16]
+    normalised = _VOLATILE.sub("<t>", content.strip()[:2000])
+    return hashlib.sha256(f"{name}\x00{normalised}".encode()).hexdigest()[:16]
 
 
 def _preview(arguments: dict[str, object], limit: int = PREVIEW_CHARS) -> str:
@@ -147,6 +196,12 @@ class DoomLoopDetector:
     #: one, the action-keyed counter above is already saying it, and a second advisory
     #: for the same event is noise.
     _same_outcome_actions: set[str] = field(default_factory=set, init=False)
+    #: Every outcome seen this turn and how often, with the distinct calls that produced
+    #: it. Neither adjacency nor a matching call is required -- that is the whole point;
+    #: both other counters need one or the other and missed a turn that answered itself
+    #: identically seventeen times.
+    _outcome_tally: dict[str, tuple[int, set[str]]] = field(default_factory=dict, init=False)
+    _tally_announced: set[str] = field(default_factory=set, init=False)
     #: Consecutive failing results, whatever the tool and whatever the error. Reset by
     #: any success -- that, not a landed edit, is what proves the wall was got past.
     _error_run: int = field(default=0, init=False)
@@ -234,10 +289,48 @@ class DoomLoopDetector:
 
         # Every counter is updated before any is consulted: an advisory that returned
         # early would leave the others blind to the call that triggered it.
+        if name in TALLY_TOOLS:
+            seen, actions = self._outcome_tally.get(outcome, (0, set()))
+            self._outcome_tally[outcome] = (seen + 1, actions | {action})
+
         return (
             self._outcome_advice(name, count, action, is_error=is_error)
             or self._same_outcome_advice(name, is_error=is_error)
             or self._consecutive_error_advice()
+            or self._repeated_outcome_advice(name, outcome)
+        )
+
+    def _repeated_outcome_advice(self, name: str, outcome: str) -> DoomReminder | None:
+        """One exact result, over and over, however it was asked for.
+
+        The case both other counters are built to miss. A turn ran its test suite 25
+        times behind eleven different command spellings, got the same verdict on
+        seventeen of them, and ground there for roughly 200 iterations: no identical
+        call, never twice in a row, nothing to count.
+
+        It deliberately does NOT require two distinct calls. That guard was the first
+        version's, on the theory that one command repeating is the action-keyed
+        counter's business -- but that counter resets the moment the same command
+        returns something different, which is exactly what edit-test-edit does. The
+        result that recurred eight times in the measured turn came from a single
+        command, non-consecutively, and fell through both. Firing twice about a genuinely
+        stuck result costs a sentence; missing it cost two hundred iterations.
+        """
+        count, actions = self._outcome_tally.get(outcome, (0, set()))
+        if count < REPEATED_OUTCOME_LIMIT or outcome in self._tally_announced:
+            return None
+        self._tally_announced.add(outcome)
+        source = "from different commands" if len(actions) > 1 else "from the same command"
+        return DoomReminder(
+            text=(
+                f"You have had the same result back {count} times this turn, {source}. "
+                "Whatever you are changing is not changing that answer -- read it once "
+                "more in full, and if it is telling you something you have been working "
+                "around, say so rather than trying again."
+            ),
+            tool_name=name,
+            repeat_count=count,
+            kind="repeated_outcome",
         )
 
     def _track_failure(self, action: str, outcome: str, *, is_error: bool) -> None:

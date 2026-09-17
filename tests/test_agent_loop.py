@@ -765,6 +765,70 @@ class TestTheCountersThatDoNotKeyOnTheCall:
         assert fired.count("consecutive_errors") == 2  # at 5 and at 9, not nine times
 
 
+class TestTheSameAnswerOverAndOver:
+    """A turn ran its test suite 25 times, got `1 failed, 41 passed` on seventeen of
+    them, and spent roughly 200 of its 327 rounds there. Nothing said a word.
+
+    Both existing counters were built to miss it. The action-keyed one resets whenever
+    that command returns something different, which is exactly what edit-test-edit does.
+    The same-error one needs the repeats to be adjacent, and they were spread across
+    eleven command spellings. What repeated was neither the call nor the sequence -- it
+    was the answer.
+    """
+
+    def _detector(self):  # type: ignore[no-untyped-def]
+        from ramp.agent.doom_loop import DoomLoopDetector
+
+        return DoomLoopDetector(thresholds=(3, 5, 8))
+
+    def test_one_command_answering_the_same_way_non_consecutively(self) -> None:
+        d = self._detector()
+        fired = None
+        for index in range(12):
+            # The verdict oscillates, which resets the action-keyed run every time.
+            content = "1 failed, 41 passed" if index % 2 == 0 else f"{index} failed, 30 passed"
+            rem = d.record_outcome("terminal", {"command": "pytest -q"}, content, is_error=True)
+            if rem is not None and rem.kind == "repeated_outcome":
+                fired = rem
+                break
+        assert fired is not None, "the same verdict, over and over, went unremarked"
+        assert "same result back" in fired.text
+
+    def test_durations_do_not_hide_a_repeat(self) -> None:
+        """`1 failed, 41 passed in 2.03s` and `... in 1.98s` are the same answer. Before
+        normalisation a suite of 25 runs produced 22 distinct signatures."""
+        d = self._detector()
+        fired = None
+        for index in range(12):
+            rem = d.record_outcome(
+                "terminal", {"command": f"pytest -q # {index}"},
+                f"1 failed, 41 passed in {2.0 + index / 100:.2f}s", is_error=True,
+            )
+            if rem is not None and rem.kind == "repeated_outcome":
+                fired = rem
+        assert fired is not None, "a duration in the output defeated the counter"
+
+    def test_a_changing_answer_is_never_reported(self) -> None:
+        """The counts themselves must NOT be normalised: `1 failed` and `3 failed` are
+        different answers, and flattening them would fire while the model was winning."""
+        d = self._detector()
+        for index in range(12):
+            rem = d.record_outcome(
+                "terminal", {"command": f"pytest -q # {index}"},
+                f"{12 - index} failed, {30 + index} passed in 2.0s", is_error=True,
+            )
+            assert rem is None or rem.kind != "repeated_outcome", f"fired while improving: {index}"
+
+    def test_it_speaks_once_per_answer(self) -> None:
+        d = self._detector()
+        kinds = [
+            r.kind
+            for index in range(20)
+            if (r := d.record_outcome("terminal", {"command": f"c{index}"}, "same", is_error=False))
+        ]
+        assert kinds.count("repeated_outcome") == 1
+
+
 class TestOutcomeReminderSurvivesProgress:
     """The injection-gate split, end to end: outcome reminders are stored and published
     even when every round also landed an edit -- suppressing them on progress would

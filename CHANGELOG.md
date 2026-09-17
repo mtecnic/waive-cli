@@ -8,6 +8,17 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- Loop hygiene notices two more shapes, both measured on one live turn that spent 327
+  rounds and 374 tool calls on seven test failures. An edit no longer resets the
+  batching advisory: 86% of that turn's rounds made a single tool call, each paying a
+  full ~100k-token prompt, and the advisory built for exactly that never fired once,
+  because `patch` sat between almost every pair of solo reads -- the same interleaving
+  blind spot the outcome detector shipped with. Replayed, it now fires 40 calls in
+  rather than never. And one exact result recurring across a turn is reported even when
+  the repeats are neither adjacent nor from the same command: that turn ran its suite 25
+  times, got `1 failed, 41 passed` on seventeen of them behind eleven command spellings,
+  and ground there for ~200 iterations with both existing counters structurally unable
+  to see it.
 - A turn stopped by the iteration ceiling leaves a record. It left none anywhere: the
   explanation went to an event, and the `turn` span's `outcome="iteration_limit"` went to
   whatever telemetry sink was configured, which on a machine with none is nowhere. Asked
@@ -18,6 +29,13 @@ behind each entry and the reference it was modelled on.
   decision stands.
 
 ### Fixed
+- The doom detector was blind to the most repeated operation in coding work. Its outcome
+  signature hashed raw output, and pytest prints `1 failed, 41 passed in 2.03s` -- so a
+  suite run 25 times with seventeen identical verdicts produced 22 distinct signatures
+  and never counted as a repeat. Durations, clock times and object addresses are
+  normalised now (22 signatures -> 13). Counts deliberately are not: `1 failed` and
+  `3 failed` must differ, or the detector would fire while the model was winning. The
+  module docstring had said to add this "only if live runs show near-misses"; they did.
 - A turn stopped by the iteration ceiling said so to nobody. The loop composes the
   explanation -- "Stopped after N iterations without finishing... rerun with --extend to
   allow more" -- and puts it in `TurnComplete.text`, but a turn's text reaches the user

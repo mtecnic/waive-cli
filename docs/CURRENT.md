@@ -1243,3 +1243,50 @@ rounds left, the model stopped working and spent them tidying up. The row is for
 store and the transcript; `to_openai_messages` drops it, and a test pins both halves,
 because the two requirements pull opposite ways and a later edit could satisfy either
 alone.
+
+## Why it took 327 rounds and not 30 (2026-09-17)
+
+`ramp continue` was handed seven failing tests in a small Textual project and fixed six
+of them -- in 327 rounds, 374 tool calls, 89 edits and 93 test runs. Asked why, the
+transcript answers precisely, and the answer is two harness defects rather than a
+weak model.
+
+**It was not thrashing.** 10 errors in 254 calls, 12% repeated calls. Tracking the
+whole-suite verdict over time shows it converging and then stopping dead:
+
+```
+13 18 6 5 5 4 3 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+                 \________ seventeen runs at the same verdict ________/
+```
+
+It reached one failure quickly and spent most of the turn not moving. Nothing said so.
+
+**The outcome detector could not see it, structurally.** `outcome_signature` hashed the
+raw result, and pytest prints its duration: 25 whole-suite runs, seventeen saying
+`1 failed, 41 passed`, produced **22 distinct signatures**. The counter that exists to
+notice "the same call keeps returning the same thing" was blind to the single most
+repeated operation in this kind of work. Durations, clock times and object addresses are
+normalised now; counts are not, because `1 failed` and `3 failed` differing is the
+progress signal itself. The docstring had reserved this change for "if live runs show
+near-misses" -- they did.
+
+Normalising was necessary and not sufficient. The repeats were also non-adjacent and
+spread over eleven command spellings, which defeats the action-keyed counter (it resets
+whenever that command returns something different -- exactly what edit-test-edit does)
+and the same-error counter (it needs adjacency). So a third view: a per-turn tally of
+outcomes, fired once at 5. Restricted to `terminal` and `diagnostics`, because two
+different files being empty is a coincidence while two different commands printing the
+same thing means they asked the same question -- a distinction a count of distinct calls
+cannot make, which the first version tried and a pinned test caught within a minute.
+
+**And the batching advisory never fired, in a turn that was 86% single-call.** 189 of
+220 rounds made exactly one tool call, each paying a full ~100k-token prompt. The
+counter reset on any round that was not one batchable call, so the `patch` between
+almost every pair of solo reads cleared it -- read-one, edit-one, read-one being both
+the dominant pattern and the expensive one. That is the same blind spot fixed in the
+doom detector earlier this month, applied to one counter and not its neighbour. A round
+that batches resets the run; a round that edits leaves it alone. Replayed against the
+same turn: first fires 40 calls in, having crossed the threshold fourteen times.
+
+Both fixes were validated by replaying the recorded session, not by reasoning about
+them -- which is also how the first version of each was caught being wrong.
