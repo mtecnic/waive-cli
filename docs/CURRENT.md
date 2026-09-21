@@ -1290,3 +1290,59 @@ same turn: first fires 40 calls in, having crossed the threshold fourteen times.
 
 Both fixes were validated by replaying the recorded session, not by reasoning about
 them -- which is also how the first version of each was caught being wrong.
+
+## The audit for "wired but not working" (2026-09-21)
+
+The three gate scripts answer three different questions -- does anything reference this
+(`deadcode`), is this logic written twice (`duplication`), does anything *call* this
+(`uncalled`) -- and all three were clean. So the sweep targeted the question none of
+them asks: **does the mechanism, which does run, actually achieve what it was built
+for?** The store is the instrument, because 458 recorded sessions and 24,586 messages
+answer that empirically where reading the source does not.
+
+Six mechanisms were checked against recorded history and cleared:
+
+| mechanism | evidence it works |
+|---|---|
+| Event rendering | all 11 `SessionEvent` subclasses handled in both the TUI and headless renderers |
+| Config schema | all 115 fields referenced from production code, none test-only |
+| Survey advisory (`SURVEY_LIMIT = 12`) | fires on 8.2% of turns (46 of 563), long tail past 30 -- the threshold sits at the knee of the distribution |
+| `prune_scratch` | cache holds 2.0 MB total; the age policy is keeping up |
+| `presentation.py` | all 37 metadata keys it reads are set by a real tool |
+| `usage_rollup`, `store.search` | both reached from `ramp usage` and the `session_search` tool |
+
+Two tables are empty for reasons that are not defects: `session_digests` because
+`memory.distill_on_end` is off by default and costs a completion per session, and
+`message_provider_state` because it holds signed thinking for native wires, and this
+machine runs only OpenAI-compatible endpoints.
+
+### What the sweep found
+
+**A pruner scoped to one session on a table read across all of them.** The shape is the
+one this repo has hit before -- a mechanism that is wired, runs, and cannot do its job --
+except that the previous fix is what created it. `prune_inbox` was originally written,
+documented as running, and called from nowhere; the repair called it, from inside
+`if self.config.archive.enabled:`, passing the session being opened. Both halves are
+wrong:
+
+- **Archiving is off by default**, so on a default install the pruner still never ran.
+  Retention is a property of the table, not of a feature that happens to mirror it to git.
+- **A session cannot prune itself.** Its rows are written during its own lifetime, so none
+  of them is seven days old while it is the current session, and sessions are opened once.
+  Measured here: **0 of 393 sessions** had inbox rows spanning more than seven days.
+
+So the table only grew: **13,309 of 13,795 rows (96.5%)** were settled and past the
+policy. The cost lands on `command_timings`, which joins `durable_inbox` to `sessions`
+by `workdir` -- across every session that ever ran there -- and whose docstring says in
+as many words that `prune_inbox` "trims settled rows past seven days, which is exactly
+the rolling window this wants anyway". That window did not exist; the query was reading
+timings up to five weeks old out of a table that never shrank.
+
+`prune_inbox`'s `session_id` is now optional and defaults to every session, and the call
+moved out from under the archive gate. `pending` and `executing` are still never touched
+at any age -- those are the rows `pending_entries` hands to recovery, and a crashed
+session may be resumed long after the window closes.
+
+The test pins the defect rather than the fix: it asserts that pruning *the session being
+opened* deletes nothing while another session's settled row is past the window, which is
+exactly the old behaviour, and that the stranded `pending` row survives the global sweep.

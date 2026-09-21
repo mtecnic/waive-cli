@@ -1502,18 +1502,33 @@ class SessionStore:
                     rows.append((command, elapsed, not killed))
         return rows
 
-    async def prune_inbox(self, session_id: str, keep_days: int = 7) -> int:
-        """Delete settled entries older than ``keep_days``.
+    async def prune_inbox(self, session_id: str | None = None, keep_days: int = 7) -> int:
+        """Delete settled entries older than ``keep_days``; every session by default.
 
         Without this the inbox grows forever; the prior implementation leaked every
         prompt row it ever admitted because nothing ever transitioned them.
+
+        **The default is every session because the table is read across sessions.**
+        This took a `session_id` and only ever pruned the one being opened, which
+        cannot work: a session's rows are all written within its own lifetime, so
+        nothing it owns is ever seven days old by the time it next opens -- and
+        sessions are opened once. Measured on a real store, 13,309 of 13,795 rows were
+        settled and past the policy, and not one session spanned long enough to prune
+        anything of its own. `command_timings` joins this table by *workdir*, across
+        every session that ever ran there, and documents itself as relying on this
+        window; a per-session pruner left it reading five-week-old timings.
+
+        `pending` and `executing` are never touched at any age: those are the rows
+        `pending_entries` hands to recovery, and a crashed session may be resumed long
+        after the window closes.
         """
         cutoff = datetime.fromtimestamp(time.time() - keep_days * 86400, UTC).isoformat()
-        cursor = await self.db.execute(
-            "DELETE FROM durable_inbox WHERE session_id = ? AND created_at < ?"
-            " AND status NOT IN (?, ?)",
-            (session_id, cutoff, InboxStatus.PENDING.value, InboxStatus.EXECUTING.value),
-        )
+        where = "created_at < ? AND status NOT IN (?, ?)"
+        params: list[object] = [cutoff, InboxStatus.PENDING.value, InboxStatus.EXECUTING.value]
+        if session_id is not None:
+            where = "session_id = ? AND " + where
+            params.insert(0, session_id)
+        cursor = await self.db.execute(f"DELETE FROM durable_inbox WHERE {where}", params)
         await self.db.commit()
         return cursor.rowcount or 0
 

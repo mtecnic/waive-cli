@@ -7,6 +7,18 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Fixed
+- `durable_inbox` retention reaches every session, and no longer depends on archiving
+  being on. `prune_inbox` took a `session_id` and was handed the session being opened --
+  which can never prune anything, because a session's rows are all written during its own
+  lifetime, so none of them is seven days old while it is the current one. Measured on
+  this machine's store: 13,309 of 13,795 rows were settled and past the policy, and not
+  one of 393 sessions spanned long enough to prune a row of its own. `command_timings`
+  joins that table by *workdir*, across every session that ever ran there, and documents
+  itself as relying on the seven-day window -- so it was reading five-week-old timings
+  from a table that only grew. The call also sat inside `if archive.enabled`, which is
+  off by default: retention is a property of the table, not of a feature.
+
 ### Added
 - Loop hygiene notices two more shapes, both measured on one live turn that spent 327
   rounds and 374 tool calls on seven test failures. An edit no longer resets the

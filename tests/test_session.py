@@ -275,6 +275,32 @@ class TestDurableInbox:
 
         assert len(await store.pending_entries(session.id)) == 1, "never prune live work"
 
+    async def test_pruning_reaches_every_session(self, store: SessionStore) -> None:
+        """The defect this exists for: retention scoped to one session prunes nothing.
+
+        `durable_inbox` is read across sessions -- `command_timings` joins it by
+        workdir -- but the pruner took a `session_id` and was handed the session being
+        opened. A session's own rows are written during its own lifetime, so none of
+        them is ever past the window while it is the current one. On a real store that
+        left 13,309 of 13,795 rows settled and past the policy.
+        """
+        old_session = await store.create_session()
+        settled = await store.record_tool_call(old_session.id, "c1", "f", {})
+        await store.complete_entry(settled, "done")
+        stranded = await store.record_tool_call(old_session.id, "c2", "f", {})
+
+        opening = await store.create_session()
+        assert await store.prune_inbox(opening.id, keep_days=0) == 0, (
+            "pruning the session being opened cannot reach another session's rows"
+        )
+        assert (await store.inbox_stats(old_session.id))["completed"] == 1
+
+        assert await store.prune_inbox(keep_days=0) == 1, "the default reaches them"
+        assert "completed" not in await store.inbox_stats(old_session.id)
+        assert [e.id for e in await store.pending_entries(old_session.id)] == [stranded], (
+            "recovery rows survive at any age -- a crash may be resumed past the window"
+        )
+
 
 class TestContextAccounting:
     def test_estimate_counts_tool_arguments(self) -> None:

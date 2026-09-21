@@ -1351,16 +1351,21 @@ class Runtime:
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
         self._started_sessions.append(session.id)
+        # Outside the archive gate, and for every session rather than this one.
+        # `prune_inbox` was written, documented as running, and called from nowhere --
+        # so durable_inbox held every tool call ramp had ever made, and the timings
+        # query scanned all of them. Wiring it *inside* `if archive.enabled` fixed the
+        # first half and re-made the second: archiving is off by default, so the only
+        # stores that tidied up were the ones that happened to mirror to git, and even
+        # there it pruned a single session's rows. Retention is a property of the
+        # table, not of a feature. Best-effort: a session that cannot tidy up is still
+        # a session.
+        with contextlib.suppress(Exception):
+            await self.store.prune_inbox()
+
         pending = -1
         if self.config.archive.enabled:
             pending = await self.store.pending_archive_count(self.config.profile)
-            # `prune_inbox` was written, documented as running, and called from
-            # nowhere -- so durable_inbox held every tool call ramp had ever made, and
-            # the timings query scanned all of them. Best-effort: a session that cannot
-            # tidy up is still a session.
-            with contextlib.suppress(Exception):
-                await self.store.prune_inbox(session.id)
-
             if self.config.archive.auto:
                 # Detached: `git init` and a push take seconds, and opening a session
                 # must not wait on either. This also flushes whatever an earlier crash
