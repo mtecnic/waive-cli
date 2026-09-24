@@ -993,7 +993,9 @@ class RampApp(App[None]):
 
         self.status.show(
             state="working" if self._busy else "ready",
-            model=self.model_ref or self.runtime.config.model.default or "",
+            # The route head, not `model.default`: that key is inert once `roles:` names
+            # main, and the bar spent weeks naming a model the box no longer served.
+            model=self.model_ref or self.runtime.config.model.primary("main") or "",
             context=self.last_context,
             modes=badges,
             elapsed=elapsed,

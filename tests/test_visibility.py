@@ -271,6 +271,42 @@ class TestSessionAnnouncement:
         assert ready.tools > 5
         assert isinstance(ready.skill_count, int)
 
+    async def test_it_names_the_model_a_roles_config_actually_runs(
+        self, runtime: Runtime
+    ) -> None:
+        """`SessionReady.model` read `model.default`, which `ramp scan --auto` never writes.
+
+        A config with only a `roles:` tree -- what every scan and every `providers add
+        --role` produces -- left this field empty, so the announce card said nothing
+        while the session ran perfectly well on the head of the chain. With a *stale*
+        `default:` alongside, it was worse than empty: it named a model no turn used.
+        """
+        runtime.config.model.default = "lan/stale-name"
+        runtime.config.model.roles = {"main": ["lan/actually-running"]}
+
+        assert runtime.describe_session("s1").model == "lan/actually-running"
+
+    async def test_a_roles_only_config_is_not_described_as_modelless(
+        self, runtime: Runtime
+    ) -> None:
+        runtime.config.model.default = None
+        runtime.config.model.roles = {"main": ["lan/only-route"]}
+
+        assert runtime.describe_session("s1").model == "lan/only-route"
+
+    async def test_the_stored_session_records_the_same_model(
+        self, runtime: Runtime
+    ) -> None:
+        """`ramp sessions`' column and the announce card must not disagree."""
+        runtime.config.model.default = "lan/stale-name"
+        runtime.config.model.roles = {"main": ["lan/actually-running"]}
+
+        session, actor, _ = await runtime.start_session()
+        try:
+            assert session.model == "lan/actually-running"
+        finally:
+            await actor.stop()
+
 
 class TestHookVisibility:
     async def test_a_blocked_call_is_announced(self, runtime: Runtime) -> None:

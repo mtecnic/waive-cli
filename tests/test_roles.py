@@ -160,6 +160,42 @@ class TestRoleResolution:
 
         assert resolve("mechanical") == "lan2/new"
 
+    def test_default_is_inert_once_roles_names_the_role(self) -> None:
+        """The defect four surfaces shipped: `model.default` shown as the live model.
+
+        `role_chain` has always ignored the pre-`roles` keys for a role `roles:` covers,
+        so a config carrying both dialects routes on `roles:` while the file's `default:`
+        sits there looking authoritative. Measured on a real config, the TUI status bar
+        rendered `unsloth--Qwen3.8-27B-NVFP4` -- a model that box had stopped serving --
+        while every turn ran `Qwen3.8-27B`.
+        """
+        model = ModelConfig(default="lan/stale", roles={"main": ["lan/fresh"]})
+
+        assert model.primary("main") == "lan/fresh"
+
+    def test_primary_is_the_head_of_the_chain_runtime_uses(self) -> None:
+        """One question, one answer: `_role_model` must not grow a second opinion."""
+        from ramp.cli.runtime import Runtime
+
+        config = Config(
+            model=ModelConfig(default="lan/stale", roles={"main": ["lan/fresh", "lan2/backup"]})
+        )
+        resolve = Runtime._role_model.__get__(_Fake(config))
+
+        for role in ("main", "subagent", "mechanical"):
+            assert resolve(role) == config.model.primary(role)
+
+    def test_a_legacy_only_config_still_routes_on_default(self) -> None:
+        """The other half: with no `roles:` block the old keys ARE the routing."""
+        model = ModelConfig(default="lan/big", fallback_chain=["lan2/small"])
+
+        assert model.primary("main") == "lan/big"
+        assert model.primary("mechanical") == "lan/big"
+
+    def test_primary_is_none_when_nothing_is_configured(self) -> None:
+        """A single-endpoint setup configures no model at all and resolves implicitly."""
+        assert ModelConfig().primary("main") is None
+
 
 class TestTheFallbackChainAimsAtTheRightModel:
     """It sent every endpoint the *primary's* model id, because `chain_for` kept only the

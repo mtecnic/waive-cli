@@ -197,6 +197,29 @@ class ModelConfig(BaseModel):
         chain = [primary, *self.fallback_chain] if primary else list(self.fallback_chain)
         return list(dict.fromkeys(ref for ref in chain if ref))
 
+    def primary(self, role: str) -> str | None:
+        """The ref ``role`` actually runs on. **The one place that question is answered.**
+
+        Every user-facing surface asked it for itself, and four of them asked
+        `model.default` -- the pre-`roles` key, which `role_chain` above makes inert the
+        moment `roles:` names that role. Measured on a real config: the TUI status bar
+        rendered `unsloth--Qwen3.8-27B-NVFP4` while every turn ran `Qwen3.8-27B`, and
+        `/model` marked as active a ref that appeared in no live chain. The name the user
+        was shown had not been served by that box for weeks.
+
+        The logic is one line and it already existed -- `Runtime._role_model`, at eight
+        call sites. This is that method's body, moved somewhere `ramp/tui/` can reach
+        without importing `ramp/cli/` (`docs/CURRENT.md` known debt 3: that dependency is
+        already bidirectional). It lives on `ModelConfig` rather than `Runtime` because
+        the TUI already holds a `Config` via `app.runtime.config` and needs no new import
+        at all.
+
+        Known debt 4 records model-ref splitting done four ways. Do not add a fifth: ask
+        here, or ask `role_chain` for the whole order.
+        """
+        chain = self.role_chain(role)
+        return chain[0] if chain else None
+
     @field_validator("roles")
     @classmethod
     def _validate_roles(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:

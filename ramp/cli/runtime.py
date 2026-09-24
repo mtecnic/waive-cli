@@ -411,9 +411,12 @@ class Runtime:
         -- a config key that silently stops being read is worse than one renamed loudly.
         The rest of the chain is not this method's business: `chain_for` reads the same
         role off the ResolvedModel when it builds the failover order.
+
+        The body moved to `ModelConfig.primary` so `ramp/tui/` could ask the same
+        question without importing `ramp/cli/`; this stays as the name eight call sites
+        already use.
         """
-        chain = self.config.model.role_chain(role)
-        return chain[0] if chain else None
+        return self.config.model.primary(role)
 
     def _rotation_pool(self) -> list[str]:
         """Refs concurrent subagents round-robin across. Computed once per process.
@@ -1317,16 +1320,18 @@ class Runtime:
             if session is None:
                 raise ValueError(f"no session {session_id!r}")
         else:
-            # `model.default` is the pre-`roles` key. A config written by `ramp scan
-            # --auto` or `ramp providers add --role` sets only `model.roles`, so
-            # consulting `default` alone recorded no model at all: `ramp sessions`
-            # showed an empty column and `ramp run --json` opened its stream with
-            # `"model": ""` while every turn ran on the head of the chain.
-            chain = self.config.model.role_chain("main")
+            # Through `_role_model`, which is `role_chain`'s head. This used to consult
+            # `model.default` -- the pre-`roles` key -- and a config written by `ramp
+            # scan --auto` or `ramp providers add --role` sets only `model.roles`, so it
+            # recorded no model at all: `ramp sessions` showed an empty column and `ramp
+            # run --json` opened its stream with `"model": ""` while every turn ran on
+            # the head of the chain. Adding the chain as a *last* resort fixed the empty
+            # case and left the wrong one: a stale `default` still outranked the routing
+            # that was actually in force.
             session = await self.store.create_session(
                 workdir=str(self.workdir),
                 profile=self.config.profile,
-                model=model_ref or self.config.model.default or (chain[0] if chain else None),
+                model=model_ref or self._role_model("main"),
             )
 
         loop = self.build_loop(session.id, model_ref)
@@ -1428,7 +1433,11 @@ class Runtime:
         """
         return SessionReady(
             session_id=session_id,
-            model=model_ref or self.config.model.default or "",
+            # `_role_model`, not `model.default`: the latter is inert once `roles:`
+            # names main, so this field was empty on every config `ramp scan --auto`
+            # writes -- the announce card and `SessionReady` said nothing while the
+            # session ran perfectly well on the chain head.
+            model=model_ref or self._role_model("main") or "",
             skill_count=len(self.skills.load()),
             memory_entries=len(
                 [line for line in self.memory.render().splitlines() if line.startswith("-")]

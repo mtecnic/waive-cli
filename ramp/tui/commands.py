@@ -87,10 +87,21 @@ async def _help(app: RampApp, rest: str) -> None:
     await app.write("\n".join(lines))
 
 
+def _active_ref(app: RampApp) -> str | None:
+    """The ref this session is actually running on.
+
+    `app.model_ref` is the session override `/model` sets; below it sits the route head,
+    **not** `model.default`. Reading that key here marked as active a ref appearing in no
+    live chain -- it is inert the moment `roles:` names main, and on a real config it
+    named a model the box had stopped serving weeks earlier.
+    """
+    return app.model_ref or app.runtime.config.model.primary("main")
+
+
 async def _model(app: RampApp, rest: str) -> None:
     if not rest:
         results = await app.runtime.providers.discover_all()
-        current = app.model_ref or app.runtime.config.model.default
+        current = _active_ref(app)
         lines = []
         for name, result in results.items():
             if not result.healthy:

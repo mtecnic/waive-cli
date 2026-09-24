@@ -78,6 +78,60 @@ class TestSwitchingActuallySwitches:
         assert runtime.config.model.default == before
 
 
+class TestTheUiNamesTheModelThatRuns:
+    """`model.default` is inert once `roles:` names main -- but it was what was shown.
+
+    Measured on a real config carrying both dialects: the status bar rendered
+    `unsloth--Qwen3.8-27B-NVFP4`, a model that box had stopped serving, while every turn
+    ran `Qwen3.8-27B`. `/model` marked the same dead ref `← active`. Four surfaces asked
+    `model.default`; the answer lives in `ModelConfig.primary`.
+    """
+
+    @staticmethod
+    def _both_dialects(runtime: Runtime) -> None:
+        runtime.config.model.default = "lan/stale-name"
+        runtime.config.model.roles = {"main": ["lan/actually-running"]}
+
+    async def test_the_status_bar_shows_the_route_head(self, runtime: Runtime) -> None:
+        self._both_dialects(runtime)
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.refresh_status()
+            await pilot.pause()
+
+            assert "actually-running" in app.status.last_text
+            assert "stale-name" not in app.status.last_text, (
+                "the bar named a model no turn would ever use"
+            )
+
+    async def test_the_active_marker_ignores_the_inert_default(
+        self, runtime: Runtime
+    ) -> None:
+        self._both_dialects(runtime)
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            from ramp.tui import commands
+
+            assert (
+                commands._active_ref(app) == "lan/actually-running"
+            ), "`/model` marked a ref that appears in no live chain"
+
+    async def test_an_explicit_switch_still_wins(self, runtime: Runtime) -> None:
+        """`/model` is still the session's override -- the fix must not outrank it."""
+        self._both_dialects(runtime)
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "model", "lan/chosen-by-hand")
+            await pilot.pause()
+            app.refresh_status()
+            await pilot.pause()
+
+            assert "chosen-by-hand" in app.status.last_text
+
+
 class TestBorrowingFromAnAddress:
     async def test_a_single_model_is_adopted_without_a_prompt(
         self, runtime: Runtime, monkeypatch: pytest.MonkeyPatch
