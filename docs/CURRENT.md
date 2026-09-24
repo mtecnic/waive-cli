@@ -110,9 +110,16 @@ they structurally cannot see.
 6. **`delete` permission action is unreachable** — declared in all four presets,
    emitted by no tool.
 7. **`skills.index_budget` is read by nobody** outside its declaration and help text.
-8. **Superseded-but-honoured config keys (4)**: `model.fallback_chain`,
-   `model.subagent`, `model.compaction_model`, `agent.doom_threshold` — each kept so
-   old configs keep routing; each a second way to say something.
+8. **Superseded config keys (4)**: `model.fallback_chain`, `model.subagent`,
+   `model.compaction_model`, `agent.doom_threshold` — each a second way to say
+   something. "Honoured so old configs keep routing" was only ever half true for the
+   three `model.*` ones: `role_chain` honours them when `roles:` does **not** cover that
+   role, and ignores them entirely when it does. A config carrying both dialects
+   therefore had inert keys that looked authoritative — measured, naming two models that
+   existed on no box. `ModelConfig.inert_legacy_keys` now names them in `ramp models` and
+   `ramp config --explain`, and `ramp config migrate` writes the explicit tree and
+   removes them. `agent.doom_threshold` is different and this does not apply to it:
+   `AgentConfig.doom_chain` reads it unconditionally whenever it is set.
 9. **Two front ends, ten concepts implemented twice** (`/undo` vs `ramp undo`,
    `/tools` vs `ramp tools`, …) with independent presentation above a shared core.
 10. **Size concentration**: `cli/main.py` 1,793 LOC, `tui/app.py` 1,258,
@@ -1346,3 +1353,46 @@ session may be resumed long after the window closes.
 The test pins the defect rather than the fix: it asserts that pruning *the session being
 opened* deletes nothing while another session's settled row is past the window, which is
 exactly the old behaviour, and that the stranded `pending` row survives the global sweep.
+
+## Two dialects, and the dead one was on screen (2026-09-24)
+
+Asked to audit how models are chosen and saved, the measurable answer was that the
+harness reported a model it was not using. `ModelConfig.role_chain` has always ignored
+the pre-`roles` keys for a role `roles:` covers, so a config carrying both dialects
+routes on one and displays the other. On this machine the status bar rendered
+`unsloth--Qwen3.8-27B-NVFP4` — gone from that box for weeks — while every turn ran
+`Qwen3.8-27B`, and `/model` marked the same dead ref `← active`.
+
+**The fix was an unfinished rollout, not a new mechanism.** `Runtime._role_model` was
+already correct and already used at eight sites; four surfaces asked `model.default` for
+themselves. Its body moved to `ModelConfig.primary` so `ramp/tui/` can ask without
+importing `ramp/cli/`, and `_role_model` delegates. `start_session` had been *half*
+fixed already — a chain fallback added as a last resort, curing the empty case and
+leaving the wrong one, with a comment above it describing the repair while the code below
+kept the bug.
+
+**Naming inert config needed its own vocabulary.** `assign.stale_refs` asks whether a
+live route still works, and `_all_refs` feeds it from `role_chain` alone — deliberately,
+because reporting a superseded ref as a broken route was a false alarm and "a diagnostic
+that reports non-problems teaches you to skim it". Right, and half-finished: a superseded
+key is not a stale route, it is dead ink, and the remedy is deletion rather than repair.
+`inert_legacy_keys` judges **per key, not per role** — `model.default` can be dead for
+`main` while still routing `mechanical` — and is silent when `roles:` is absent, because
+then the old keys *are* the routing.
+
+**`remove_key` found a shipped bug in `set_scalar`.** Every writer located a key by
+matching `^(\s+)key:` anywhere in the section body, and `model.roles` has children named
+`subagent` and `mechanical` — the same names `model.subagent` and `model.mechanical` use.
+So a write aimed at the section-level key landed on the nested one. Removing them deleted
+two entire role chains out of the real config (caught, restored from a backup taken for
+exactly this reason); `set_scalar` left `subagent: lan/x` standing above its own list
+items, which is not valid YAML. Both now go through `_direct_child`, which matches only at
+the section's own indent. The latent half had been there the whole time and no current
+call site happened to collide.
+
+`ramp config migrate` writes the tree derived from `role_chain` — byte-for-byte the
+routing already in force, because a migration that changed which model ran would be a
+much worse thing — prints the exact lines it will remove, and asks. It judges what to
+remove from **what the file names**, not what the model sets, so `compaction_model: null`
+goes with its dialect rather than being left under a comment explaining its relationship
+to a `default:` that is no longer there.

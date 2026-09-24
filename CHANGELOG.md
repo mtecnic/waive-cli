@@ -7,7 +7,30 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- `ramp config migrate` writes an explicit `roles:` tree and removes the keys it
+  supersedes, after printing the exact lines it will delete and asking. The tree is
+  derived through `role_chain`, so it is byte-for-byte the routing already in force -- a
+  migration that changed which model ran would be a much worse thing than one that writes
+  down what was already true. `ramp models` and `ramp config --explain` now name inert
+  keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
+
 ### Fixed
+- The UI named a model that was not running. `config.model.default` is inert the moment
+  `model.roles` covers a role, and four surfaces displayed it anyway: measured here, the
+  TUI status bar rendered `unsloth--Qwen3.8-27B-NVFP4` -- gone from that box for weeks --
+  while every turn ran `Qwen3.8-27B`, `/model` marked the same dead ref `← active`, and
+  `SessionReady.model` was empty on every config `ramp scan --auto` writes. The correct
+  helper already existed and was already right at eight call sites; its body moved to
+  `ModelConfig.primary` so `ramp/tui/` can ask without importing `ramp/cli/`.
+- **`set_scalar` could corrupt a config.** Every writer in `config/write.py` found a key
+  by matching `^(\s+)key:` anywhere in the section body, and `model.roles` has children
+  named `subagent` and `mechanical` -- the same names `model.subagent` and
+  `model.mechanical` use. A write aimed at the section-level key landed on the nested one,
+  leaving `subagent: lan/x` standing above its own list items, which is not valid YAML.
+  Latent until a remove operation existed, which then deleted two whole role chains out of
+  a real config. Both now match only at the section's own indent.
+
 - `durable_inbox` retention reaches every session, and no longer depends on archiving
   being on. `prune_inbox` took a `session_id` and was handed the session being opened --
   which can never prune anything, because a session's rows are all written during its own

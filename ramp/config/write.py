@@ -20,6 +20,8 @@ three specific ones are not:
 ``set_scalar``   a scalar directly under a top-level section     (a toggle)
 ``set_block``    a nested mapping under a section key            (``model.roles``)
 ``merge_list``   append to a top-level list of mappings          (``providers``)
+``key_lines``    what removing a key would take out              (a preview)
+``remove_key``   delete a key and its value from a section       (``model.default``)
 
 `set_block` and `merge_list` exist because a scan writes a role tree and an endpoint
 list, and neither is a scalar. They share `set_scalar`'s contract exactly: everything
@@ -82,12 +84,10 @@ def set_scalar(path: Path, section: str, key: str, value: Any) -> None:
         )
         return
 
-    pattern = re.compile(rf"^(\s+){re.escape(key)}\s*:")
-    for i in range(section_at + 1, end):
-        match = pattern.match(lines[i])
-        if match:
-            lines[i] = f"{match.group(1)}{rendered}"
-            break
+    found = _direct_child(lines, section_at, end, key)
+    if found is not None:
+        at, indent = found
+        lines[at] = f"{indent}{rendered}"
     else:
         # Insert after the last non-blank line of the section, so a trailing blank
         # separating it from the next section survives.
@@ -117,6 +117,95 @@ def _locate(lines: list[str], section: str) -> tuple[int | None, int]:
         if line.strip() and not line[0].isspace():
             return section_at, i
     return section_at, len(lines)
+
+
+def _indent_len(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _key_span(
+    lines: list[str], section_at: int, end: int, key: str
+) -> tuple[int, int] | None:
+    """The half-open line range ``section.key`` occupies, comment block included.
+
+    A key's value is not always one line -- `model.fallback_chain` is a list -- so the
+    span runs to the first line indented no further than the key itself. A blank line
+    belongs to the key only when indented content follows it; otherwise it is the
+    separator before whatever comes next and must survive.
+
+    The contiguous `#` block directly above at the same indent is part of the span,
+    because it is what documents the key. Removing `model.default` and leaving "provider
+    /model. The short name works" behind would be worse than leaving both.
+    """
+    found = _direct_child(lines, section_at, end, key)
+    if found is None:
+        return None
+    at, indent_text = found
+    indent = len(indent_text)
+
+    stop = at + 1
+    while stop < end:
+        line = lines[stop]
+        if not line.strip():
+            following = next((j for j in range(stop + 1, end) if lines[j].strip()), None)
+            if following is None or _indent_len(lines[following]) <= indent:
+                break
+            stop += 1
+            continue
+        if _indent_len(line) <= indent:
+            break
+        stop += 1
+
+    start = at
+    while (
+        start - 1 > section_at
+        and lines[start - 1].strip().startswith("#")
+        and _indent_len(lines[start - 1]) == indent
+    ):
+        start -= 1
+    return start, stop
+
+
+def key_lines(path: Path, section: str, key: str) -> list[str]:
+    """Exactly what `remove_key` would delete, without deleting it.
+
+    Removal is the one operation here a user cannot eyeball afterwards -- the lines are
+    gone -- so the caller shows this first and asks. Empty when the key is not there.
+    """
+    if not path.exists():
+        return []
+    lines = _read(path).splitlines()
+    section_at, end = _locate(lines, section)
+    if section_at is None:
+        return []
+    span = _key_span(lines, section_at, end, key)
+    return [] if span is None else lines[span[0] : span[1]]
+
+
+def remove_key(path: Path, section: str, key: str) -> bool:
+    """Delete ``section.key`` and its value. Returns whether anything was removed.
+
+    Absent is not an error: a migration that removes four keys should not fail on the
+    three a given file never had. Everything outside the span survives byte-for-byte,
+    which is the same contract the three writers above keep -- and the reason this is a
+    line edit rather than a YAML round-trip.
+    """
+    if not path.exists():
+        return False
+    original = _read(path)
+    lines = original.splitlines()
+    section_at, end = _locate(lines, section)
+    if section_at is None:
+        return False
+    span = _key_span(lines, section_at, end, key)
+    if span is None:
+        return False
+    start, stop = span
+    del lines[start:stop]
+    trailer = "\n" if original.endswith("\n") else ""
+    atomic_write_bytes(path, ("\n".join(lines) + trailer).encode())
+    log.info("removed %s.%s from %s", section, key, path)
+    return True
 
 
 def _read(path: Path) -> str:
@@ -282,6 +371,28 @@ def _field_listed(field: str, value: Any, body: str) -> bool:
         rf"{re.escape(str(value))}[\"\']?\s*(?:$|[\s,}}])"
     )
     return re.search(pattern, body, re.MULTILINE) is not None
+
+
+def _direct_child(
+    lines: list[str], section_at: int, end: int, key: str
+) -> tuple[int, str] | None:
+    """Where ``key`` sits as a *direct* child of the section, with its indent.
+
+    The indent test is the whole point. Matching `^(\\s+)key\\s*:` anywhere in the body
+    finds nested keys too, and `model.roles` has children named `subagent` and
+    `mechanical` -- the very names `model.subagent` and `model.mechanical` use. Without
+    this, `set_scalar(path, "model", "subagent", ...)` rewrote the `roles:` child and
+    left `subagent: lan/x` standing above its own list items, which is not valid YAML;
+    removing the same key deleted an entire role's chain. Measured by deleting two roles
+    out of a real config.
+    """
+    body = len(_indent_of(lines, section_at, end))
+    pattern = re.compile(rf"^(\s+){re.escape(key)}\s*:")
+    for i in range(section_at + 1, end):
+        match = pattern.match(lines[i])
+        if match is not None and len(match.group(1)) == body:
+            return i, match.group(1)
+    return None
 
 
 def _indent_of(lines: list[str], section_at: int, end: int) -> str:

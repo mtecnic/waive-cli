@@ -89,6 +89,24 @@ def _default_role_effort() -> dict[str, EffortLevel]:
     return {"subagent": "low"}
 
 
+#: Which roles each pre-`roles` key can reach through `ModelConfig.role_chain`'s
+#: derivation. Consulted only to answer "is this key still read anywhere", so it lists
+#: the roles a key *can* feed, not the one it wins for.
+_LEGACY_SOURCES: dict[str, tuple[str, ...]] = {
+    "default": ("main", "subagent", "mechanical"),
+    "fallback_chain": ("main", "subagent", "mechanical"),
+    "subagent": ("subagent",),
+    "mechanical": ("mechanical",),
+    "compaction_model": ("mechanical",),
+}
+
+#: The same keys as a flat tuple. `ramp config migrate` works from what the *file*
+#: names rather than what the model *sets*, so that `compaction_model: null` -- a key
+#: doing nothing, under a comment explaining how it relates to a `default:` the
+#: migration just removed -- goes with the rest of its dialect.
+LEGACY_KEYS: tuple[str, ...] = tuple(_LEGACY_SOURCES)
+
+
 class ModelConfig(BaseModel):
     default: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
@@ -219,6 +237,40 @@ class ModelConfig(BaseModel):
         """
         chain = self.role_chain(role)
         return chain[0] if chain else None
+
+    def inert_legacy_keys(self) -> list[str]:
+        """Legacy keys that are set and can no longer route anything, as complaints.
+
+        Not the same question as `assign.stale_refs`, and the difference is the whole
+        point. That one asks "does this route still work?"; `_all_refs` feeds it from
+        `role_chain` alone, deliberately, because reporting a superseded ref as a broken
+        route was a false alarm and "a diagnostic that reports non-problems teaches you
+        to skim it". Correct -- and it left the other half unsaid. A superseded key is
+        not a stale route, it is **dead ink**, and the remedy is not "fix this ref" but
+        "these lines do nothing". On a real config the two inert keys named
+        `unsloth--Qwen3.8-27B-NVFP4` and `qwen3.6-27b`, neither of which existed on any
+        box any more, and nothing anywhere said so.
+
+        Judged **per key, not per role**, because `model.default` can be dead for `main`
+        while still routing `mechanical`. A key is only reported once every role whose
+        legacy derivation could read it has an explicit `roles:` entry -- partially-read
+        is still read, and complaining about it would be the false alarm again. With no
+        `roles:` block at all this is empty: then the legacy keys *are* the routing.
+        """
+        findings: list[str] = []
+        for key, roles in _LEGACY_SOURCES.items():
+            if not getattr(self, key):
+                continue
+            still_routing = [role for role in roles if not self.roles.get(role)]
+            if still_routing:
+                continue
+            covers = (
+                f"model.roles.{roles[0]}"
+                if len(roles) == 1
+                else "model.roles covers every role that reads it"
+            )
+            findings.append(f"model.{key} -- {covers}")
+        return findings
 
     @field_validator("roles")
     @classmethod

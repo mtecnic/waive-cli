@@ -33,7 +33,7 @@ from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS, Runtime
 from ramp.cli.wizard import Wizard
 from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
-from ramp.config.schema import Config, ProviderConfig
+from ramp.config.schema import LEGACY_KEYS, Config, ProviderConfig
 from ramp.config.write import ConfigWriteError, merge_list, set_block
 from ramp.provider.assign import (
     MIN_USABLE_CONTEXT,
@@ -902,6 +902,24 @@ def _same_host(left: str, right: str) -> bool:
     return (a.hostname, a.port or 80) == (b.hostname, b.port or 80)
 
 
+def _print_inert_keys(config: Config) -> None:
+    """Name the keys the file still carries that no longer decide anything.
+
+    Deliberately a different block from "configured but not served", with a different
+    verb and no red ✗: that one means a route is broken, this one means the lines are
+    dead ink and the remedy is deletion, not repair. Conflating them is what kept both
+    unsaid -- `_all_refs` walks `role_chain` on purpose, so a superseded ref was never a
+    candidate for the staleness check, and nothing else ever looked.
+    """
+    findings = config.model.inert_legacy_keys()
+    if not findings:
+        return
+    console.print("\n[yellow]set but never read:[/]")
+    for finding in findings:
+        console.print(f"  [dim]·[/] {finding}")
+    console.print("  [dim]`ramp config migrate` writes the tree and removes them[/]")
+
+
 def _all_refs(config: Config) -> list[str]:
     """Every model ref actually in force -- the routes, not the file's whole contents.
 
@@ -1002,6 +1020,11 @@ async def _models(show_roles: bool) -> None:
                 "\n[dim]derived from model.default/subagent/mechanical -- "
                 "`ramp scan --auto` writes an explicit tree[/]"
             )
+
+        # Before `stale_refs` below, which ends the function with `Exit(1)` -- anything
+        # printed after it is unreachable on exactly the configs that need this. And
+        # advisory only: dead ink is not a reason to fail the command (invariant 16).
+        _print_inert_keys(config)
 
         # Validate every ref against what its endpoint actually serves. A fallback is
         # only exercised once the primary has already failed, so a ref naming a model
@@ -1393,14 +1416,24 @@ async def _audit(session: str | None, denied: bool, as_json: bool) -> None:
         await runtime.aclose()
 
 
-@app.command(name="config")
+config_app = typer.Typer(
+    help="The effective configuration, and the one edit that cannot be eyeballed after.",
+    invoke_without_command=True,
+)
+app.add_typer(config_app, name="config")
+
+
+@config_app.callback()
 def config_command(
+    ctx: typer.Context,
     show_path: Annotated[bool, typer.Option("--path", help="Print the config file path")] = False,
     explain: Annotated[
         bool, typer.Option("--explain", help="Describe every setting, not just the set ones")
     ] = False,
 ) -> None:
     """Show the effective configuration."""
+    if ctx.invoked_subcommand is not None:
+        return
 
     if show_path:
         console.print(str(global_config_path()))
@@ -1423,11 +1456,68 @@ def config_command(
                 setting.description,
             )
         console.print(table)
+        _print_inert_keys(config)
         console.print(f"\n[dim]green = changed from the default · file: {global_config_path()}[/]")
         return
 
     console.print(f"[dim]profile: {config.profile}[/]")
     console.print(_config_yaml(config))
+
+
+@config_app.command("migrate")
+def config_migrate(
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Write without asking")] = False,
+) -> None:
+    """Write an explicit `roles:` tree and remove the keys it supersedes."""
+    from ramp.config.write import ConfigWriteError, key_lines, remove_key, set_block
+
+    config = load_config()
+    path = global_config_path()
+
+    # Derived through `role_chain`, so the tree written is byte-for-byte the routing
+    # already in force -- a migration that changed which model ran would be a different
+    # and much worse thing than one that writes down what was already true.
+    chains = {role: config.model.role_chain(role) for role in ROLES}
+    chains = {role: refs for role, refs in chains.items() if refs}
+    if not chains:
+        console.print("[yellow]nothing to migrate[/] — no model is configured at all")
+        console.print("[dim]`ramp scan --auto` finds what this machine can reach[/]")
+        raise typer.Exit(1)
+
+    # What the file names, not what the model sets: a key present as `null` is still
+    # part of the superseded dialect, and its comment still explains a key being removed.
+    doomed = [key for key in LEGACY_KEYS if key_lines(path, "model", key)]
+    if not doomed and config.model.roles:
+        console.print("[green]already migrated[/] — `model.roles` is the only dialect here")
+        return
+
+    console.print(f"[dim]{path}[/]\n")
+    console.print("[bold]roles to write[/] [dim](the routing already in force)[/]")
+    for role, refs in chains.items():
+        console.print(f"  [green]{role:11}[/] {refs[0]}")
+        for backup in refs[1:]:
+            console.print(f"  {'':11} [dim]↳ {backup}[/]")
+
+    removals = {key: key_lines(path, "model", key) for key in doomed}
+    if removals:
+        console.print("\n[bold]lines to remove[/]")
+        for lines in removals.values():
+            for line in lines:
+                console.print(f"  [red]-[/] [dim]{line}[/]")
+
+    if not yes and not typer.confirm("\nwrite this?", default=False):
+        console.print("[dim]not written[/]")
+        return
+
+    try:
+        set_block(path, "model", "roles", chains)
+        for key in removals:
+            remove_key(path, "model", key)
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        raise typer.Exit(1) from exc
+
+    console.print(f"[green]✓[/] migrated · {len(removals)} key(s) removed")
 
 
 def _config_yaml(config: Config) -> str:

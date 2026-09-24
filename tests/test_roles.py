@@ -503,3 +503,70 @@ class TestASessionRecordsWhatWillRunIt:
             assert session.model == "test/asked-for"
         finally:
             await runtime.aclose()
+
+
+class TestInertLegacyKeys:
+    """Dead ink: keys the file still names that no longer decide anything.
+
+    Distinct from `assign.stale_refs`, which asks whether a *live route* still works and
+    is fed from `role_chain` alone on purpose. Neither one could see the two keys a real
+    config carried -- naming `unsloth--Qwen3.8-27B-NVFP4` and `qwen3.6-27b`, gone from
+    every box -- because they are not routes at all.
+    """
+
+    def test_a_covered_default_is_named(self) -> None:
+        model = ModelConfig(
+            default="lan/stale",
+            roles={"main": ["a/b"], "subagent": ["a/b"], "mechanical": ["a/b"]},
+        )
+
+        [finding] = model.inert_legacy_keys()
+        assert "model.default" in finding
+
+    def test_a_legacy_only_config_is_silent(self) -> None:
+        """With no `roles:` block the old keys ARE the routing -- the false alarm to avoid."""
+        assert ModelConfig(default="lan/big", fallback_chain=["lan2/small"]).inert_legacy_keys() == []
+
+    def test_a_key_still_routing_one_role_is_not_reported(self) -> None:
+        """`model.default` can be dead for main and alive for mechanical at the same time."""
+        model = ModelConfig(default="lan/big", roles={"main": ["a/b"]})
+
+        assert model.inert_legacy_keys() == []
+        assert model.primary("mechanical") == "lan/big", "still routing, so still live"
+
+    def test_a_single_role_key_is_judged_on_its_own_role(self) -> None:
+        model = ModelConfig(default="a/b", subagent="c/d", roles={"subagent": ["e/f"]})
+
+        [finding] = model.inert_legacy_keys()
+        assert "model.subagent" in finding
+        assert "model.default" not in finding, "default still routes main and mechanical"
+
+    def test_compaction_model_is_named_beside_mechanical(self) -> None:
+        model = ModelConfig(
+            mechanical="a/b", compaction_model="c/d", roles={"mechanical": ["e/f"]}
+        )
+
+        named = " ".join(model.inert_legacy_keys())
+        assert "model.mechanical" in named
+        assert "model.compaction_model" in named
+
+    def test_an_unset_key_is_never_reported(self) -> None:
+        model = ModelConfig(roles={"main": ["a/b"], "subagent": ["a/b"], "mechanical": ["a/b"]})
+
+        assert model.inert_legacy_keys() == []
+
+    def test_the_real_shape_reports_both_dialects(self) -> None:
+        """The measured config: two inert keys, both naming models that no longer exist."""
+        model = ModelConfig(
+            default="lan/unsloth--Qwen3.8-27B-NVFP4",
+            fallback_chain=["lan2/qwen3.6-27b"],
+            roles={
+                "main": ["lan/Qwen3.8-27B"],
+                "subagent": ["lan2/qwen3.6-35b"],
+                "mechanical": ["lan39/awq"],
+            },
+        )
+
+        named = " ".join(model.inert_legacy_keys())
+        assert "model.default" in named and "model.fallback_chain" in named
+        assert model.primary("main") == "lan/Qwen3.8-27B"

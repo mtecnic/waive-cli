@@ -231,3 +231,94 @@ class TestKeyedListing:
         finally:
             await registry.aclose()
         assert calls == ["http://192.0.2.24:8000"]
+
+
+BOTH_DIALECTS_HOME = """\
+# my config -- comments must survive
+model:
+  # the old key, left behind
+  default: lan/gone-from-this-box
+  fallback_chain:
+    - lan/also-gone
+  roles:
+    main:
+      - lan/qwen
+    subagent:
+      - lan/qwen
+    mechanical:
+      - lan/qwen
+
+providers:
+  - {name: lan, url: "http://192.0.2.24:8000"}   # the LAN box
+"""
+
+
+class TestMigratingOffTheOldDialect:
+    """Two dialects in one file, and the dead one looked authoritative.
+
+    `role_chain` ignores the pre-`roles` keys once `roles:` names the role, so on a real
+    config `model.default` named `unsloth--Qwen3.8-27B-NVFP4` -- gone from every box --
+    while turns ran `Qwen3.8-27B`. Nothing reported it: `stale_refs` is fed from
+    `role_chain` on purpose, so a superseded ref was never even a candidate.
+    """
+
+    @pytest.fixture
+    def home(self, isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        (isolated_home / "config.yaml").write_text(BOTH_DIALECTS_HOME, encoding="utf-8")
+        return isolated_home
+
+    def test_migrate_removes_the_dead_keys_and_keeps_the_comments(self, home: Path) -> None:
+        result = CliRunner().invoke(app, ["config", "migrate", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        text = (home / "config.yaml").read_text(encoding="utf-8")
+        assert "default:" not in text
+        assert "fallback_chain" not in text
+        assert "# my config -- comments must survive" in text
+        assert "# the LAN box" in text
+
+    def test_routing_is_identical_afterwards(self, home: Path) -> None:
+        """A migration that changed which model ran would be a much worse thing."""
+        before = yaml.safe_load((home / "config.yaml").read_text())["model"]["roles"]
+
+        CliRunner().invoke(app, ["config", "migrate", "--yes"])
+
+        after = yaml.safe_load((home / "config.yaml").read_text())["model"]["roles"]
+        assert after == before
+
+    def test_declining_writes_nothing(self, home: Path) -> None:
+        original = (home / "config.yaml").read_text(encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["config", "migrate"], input="n\n")
+
+        assert result.exit_code == 0
+        assert (home / "config.yaml").read_text(encoding="utf-8") == original
+
+    def test_it_says_so_when_there_is_nothing_to_do(self, home: Path) -> None:
+        CliRunner().invoke(app, ["config", "migrate", "--yes"])
+
+        result = CliRunner().invoke(app, ["config", "migrate", "--yes"])
+
+        assert result.exit_code == 0
+        assert "already migrated" in result.output
+
+    def test_explain_names_the_inert_keys_without_failing(self, home: Path) -> None:
+        """Advisory, never a veto (invariant 16): dead ink is not a broken command."""
+        result = CliRunner().invoke(app, ["config", "--explain"])
+
+        assert result.exit_code == 0, result.output
+        assert "set but never read" in result.output
+        assert "model.default" in result.output
+
+    def test_a_legacy_only_config_is_not_nagged(self, isolated_home: Path) -> None:
+        """With no `roles:` block those keys ARE the routing -- the false alarm to avoid."""
+        (isolated_home / "config.yaml").write_text(
+            "model:\n  default: lan/qwen\n\nproviders:\n"
+            '  - {name: lan, url: "http://192.0.2.24:8000"}\n',
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(app, ["config", "--explain"])
+
+        assert result.exit_code == 0
+        assert "set but never read" not in result.output

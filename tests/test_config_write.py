@@ -17,7 +17,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ramp.config.write import ConfigWriteError, merge_list, set_block, set_scalar
+from ramp.config.write import (
+    ConfigWriteError,
+    key_lines,
+    merge_list,
+    remove_key,
+    set_block,
+    set_scalar,
+)
 
 SAMPLE = """\
 # ramp configuration -- hand written
@@ -209,3 +216,179 @@ class TestTheyComposeWithSetScalar:
         config = Config(**yaml.safe_load(config_file.read_text()))
         assert config.model.role_chain("subagent") == ["lan39/mid", "lan2/small"]
         assert {p.name for p in config.providers} == {"lan", "lan2", "lan39"}
+
+
+BOTH_DIALECTS = """\
+model:
+  # provider/model. The short name works; ramp resolves it to the full id.
+  default: lan/stale-name
+  # Tried in order if the primary is down or rate-limited.
+  fallback_chain:
+    - lan2/also-stale
+  roles:
+    main:
+      - lan/actually-running
+  reasoning: hybrid
+
+providers:
+  - name: lan
+    url: http://192.0.2.24:8000
+"""
+
+
+class TestRemoveKey:
+    """Removing a key is the one edit a user cannot eyeball afterwards."""
+
+    def test_a_scalar_goes_with_the_comment_that_documents_it(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+
+        assert remove_key(path, "model", "default") is True
+
+        text = path.read_text()
+        assert "default:" not in text
+        assert "The short name works" not in text, "an orphan comment is worse than both"
+        assert "reasoning: hybrid" in text
+        assert "url: http://192.0.2.24:8000" in text
+
+    def test_a_multi_line_value_goes_whole(self, tmp_path: Path) -> None:
+        """`fallback_chain` is a list: stopping at the key line would strand its items."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+
+        assert remove_key(path, "model", "fallback_chain") is True
+
+        text = path.read_text()
+        assert "fallback_chain" not in text
+        assert "lan2/also-stale" not in text
+        assert "lan/actually-running" in text, "the next key must survive"
+
+    def test_everything_outside_the_span_survives_byte_for_byte(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+        removed = key_lines(path, "model", "default")
+
+        remove_key(path, "model", "default")
+
+        expected = [ln for ln in BOTH_DIALECTS.splitlines() if ln not in removed]
+        assert path.read_text().splitlines() == expected
+
+    def test_the_roles_block_is_not_disturbed(self, tmp_path: Path) -> None:
+        """The nested mapping is more indented than the keys around it."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+
+        remove_key(path, "model", "default")
+        remove_key(path, "model", "fallback_chain")
+
+        loaded = yaml.safe_load(path.read_text())
+        assert loaded["model"]["roles"] == {"main": ["lan/actually-running"]}
+        assert loaded["model"]["reasoning"] == "hybrid"
+        assert "default" not in loaded["model"]
+
+    def test_an_absent_key_is_not_an_error(self, tmp_path: Path) -> None:
+        """A migration removing four keys must not fail on the three a file never had."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+
+        assert remove_key(path, "model", "subagent") is False
+        assert path.read_text() == BOTH_DIALECTS
+
+    def test_an_absent_section_and_an_absent_file_are_both_quiet(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+        assert remove_key(path, "telemetry", "enabled") is False
+        assert remove_key(tmp_path / "nothing.yaml", "model", "default") is False
+
+    def test_key_lines_previews_without_touching_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_DIALECTS)
+
+        preview = key_lines(path, "model", "fallback_chain")
+
+        assert path.read_text() == BOTH_DIALECTS
+        assert any("fallback_chain" in line for line in preview)
+        assert any("lan2/also-stale" in line for line in preview)
+        assert key_lines(path, "model", "subagent") == []
+
+    def test_a_key_named_like_another_is_not_matched(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text("model:\n  default_effort: high\n  reasoning: hybrid\n")
+
+        assert remove_key(path, "model", "default") is False
+        assert "default_effort: high" in path.read_text()
+
+    def test_the_blank_line_before_the_next_section_survives(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text("model:\n  default: lan/x\n\nproviders:\n  - name: lan\n")
+
+        remove_key(path, "model", "default")
+
+        assert path.read_text() == "model:\n\nproviders:\n  - name: lan\n"
+
+
+NESTED_NAMES = """\
+model:
+  roles:
+    main:
+      - lan/a
+    subagent:
+      - lan/b
+    mechanical:
+      - lan/c
+  reasoning: hybrid
+"""
+
+
+class TestASectionKeyIsNotItsNestedNamesake:
+    """`model.roles` has children called `subagent` and `mechanical`.
+
+    Those are exactly the names `model.subagent` and `model.mechanical` use, and every
+    writer here found a key by matching `^(\\s+)key:` anywhere in the section body. So a
+    write aimed at the section-level key landed on the nested one. Measured: a migration
+    removing `model.subagent` and `model.mechanical` deleted two entire role chains out
+    of a real config, and `set_scalar` left `subagent: lan/x` standing above its own
+    list items -- not valid YAML at all.
+    """
+
+    def test_set_scalar_does_not_overwrite_a_nested_key(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(NESTED_NAMES)
+
+        set_scalar(path, "model", "subagent", "lan/x")
+
+        loaded = yaml.safe_load(path.read_text())
+        assert loaded["model"]["roles"]["subagent"] == ["lan/b"], "the role chain survived"
+        assert loaded["model"]["subagent"] == "lan/x"
+
+    def test_remove_key_does_not_delete_a_nested_role(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(NESTED_NAMES)
+
+        assert remove_key(path, "model", "mechanical") is False
+        assert path.read_text() == NESTED_NAMES
+
+        loaded = yaml.safe_load(path.read_text())
+        assert set(loaded["model"]["roles"]) == {"main", "subagent", "mechanical"}
+
+    def test_key_lines_previews_nothing_for_a_nested_namesake(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(NESTED_NAMES)
+
+        assert key_lines(path, "model", "subagent") == []
+
+    def test_the_real_section_level_key_is_still_found(self, tmp_path: Path) -> None:
+        """The fix must not make the writers blind to the key they are actually for."""
+        path = tmp_path / "config.yaml"
+        path.write_text(NESTED_NAMES.replace("  reasoning:", "  subagent: lan/top\n  reasoning:"))
+
+        assert key_lines(path, "model", "subagent") == ["  subagent: lan/top"]
+        assert remove_key(path, "model", "subagent") is True
+
+        loaded = yaml.safe_load(path.read_text())
+        assert "subagent" not in loaded["model"]
+        assert loaded["model"]["roles"]["subagent"] == ["lan/b"]
