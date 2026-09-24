@@ -72,14 +72,19 @@ ramp sessions
 ```
 
 ```text output id=sessions
-id        updated      messages  title
+id        updated      messages  model      title
 …
 ```
 
 One row per session, newest first. The elided row is the run above: an eight-character
 session id, the local time it was last written, `2` messages -- the prompt and the
-answer -- and an em dash where no title has been generated yet. The test matches that
-shape rather than the timestamp, which is not something an assertion may read.
+answer -- the model it ran on, and an em dash where no title has been generated yet. The
+test matches that shape rather than the timestamp, which is not something an assertion
+may read.
+
+The `model` column reads `Session.model`, which has been recorded since sessions existed
+and was shown nowhere: "which model wrote this?" could only be answered by resuming the
+session and looking at the status bar.
 
 ## What to expect
 

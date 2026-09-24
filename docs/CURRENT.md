@@ -1396,3 +1396,18 @@ much worse thing — prints the exact lines it will remove, and asks. It judges 
 remove from **what the file names**, not what the model sets, so `compaction_model: null`
 goes with its dialect rather than being left under a comment explaining its relationship
 to a `default:` that is no longer there.
+
+### Showing which model is answering (2026-09-24)
+
+Four places could have said it and none did: the TUI session card listed tools, skills,
+memories, hooks and the archive; the headless line gave the session id and the workdir;
+`ramp sessions` had a `model` column's worth of data in `Session.model` and no column.
+So the only way to learn which model wrote a past session was to resume it and read the
+status bar -- the same status bar that, until this week, named the wrong one.
+
+Subagent sessions were worse: `create_session` was called without `model=` in
+`subagent_runner`, so every subagent row was blank, and subagents are most of the rows.
+The runtime already knew the answer -- `self._role_model("subagent")` is two lines above.
+
+Verified by render rather than by assertion, per the house rule: the card's first row
+comes back out of the saved SVG as `◈ lan/Qwen3.8-27B   ◆ 20 tools   ≡ 4 skills`.

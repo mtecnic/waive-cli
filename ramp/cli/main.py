@@ -315,7 +315,8 @@ async def _run_agent(
         session, actor, agent_loop = await runtime.start_session(session_id, model)
         if not quiet:
             mode = " · plan mode" if plan_mode else ""
-            human.print(f"[dim]session {session.id} · {runtime.workdir}{mode}[/]")
+            named = session.model or "unassigned"
+            human.print(f"[dim]session {session.id} · {named} · {runtime.workdir}{mode}[/]")
             if expansion.included:
                 human.print(f"[dim]included: {', '.join(expansion.included)}[/]")
             if expansion.images:
@@ -1073,6 +1074,9 @@ async def _sessions(limit: int, search: str | None) -> None:
         table.add_column("id")
         table.add_column("updated")
         table.add_column("messages", justify="right")
+        # `Session.model` has been recorded since sessions existed and was never shown,
+        # so "which model wrote this?" could only be answered by resuming the session.
+        table.add_column("model")
         table.add_column("title")
         for item in sessions:
             count = await runtime.store.count_messages(item.id)
@@ -1080,6 +1084,7 @@ async def _sessions(limit: int, search: str | None) -> None:
                 item.id[:8],
                 item.updated_at.strftime("%m-%d %H:%M"),
                 str(count),
+                item.model or "[dim]—[/]",
                 item.title or "[dim]—[/]",
             )
         console.print(table)

@@ -23,10 +23,13 @@ from ramp.tui.widgets import Notice
 from tests.examples.corpus import argv, assert_output, block, blocks, output, readme_of
 from tests.scripted import text_turn
 
-#: `id  updated  messages  title` as `ramp sessions` prints one row of it. The
+#: `id  updated  messages  model  title` as `ramp sessions` prints one row of it. The
 #: timestamp is matched by shape only -- an assertion that read the clock would be
-#: true for as long as nobody ran the suite across a minute boundary.
-tui_basics_session_row = re.compile(r"^\s*[0-9a-f]{8}\s+\d\d-\d\d \d\d:\d\d\s+2\s+—", re.M)
+#: true for as long as nobody ran the suite across a minute boundary. The model is the
+#: example's own `test/test` ref, and the em dash after it is the absent title.
+tui_basics_session_row = re.compile(
+    r"^\s*[0-9a-f]{8}\s+\d\d-\d\d \d\d:\d\d\s+2\s+\S+\s+—", re.M
+)
 
 #: Commands that only read state. Everything left out either starts a turn or probes
 #: an endpoint, and this example is hermetic.
@@ -88,7 +91,7 @@ def test_a_headless_prompt_is_listed_as_a_session(
     assert_output(output("tui-basics", "sessions"), listed.output)
     assert tui_basics_session_row.search(listed.output), (
         "the elided row the README describes -- 8-character id, timestamp, 2 messages, "
-        f"em dash for the missing title -- is not in:\n{listed.output}"
+        f"the model it ran on, em dash for the missing title -- is not in:\n{listed.output}"
     )
 
 

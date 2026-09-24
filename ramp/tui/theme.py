@@ -62,6 +62,7 @@ RAMP_THEME: Final[Theme] = Theme(
 # so they would render as boxes. A test pins this set.
 MARKS: Final[dict[str, str]] = {
     "code": "◆",
+    "model": "◈",
     "ops": "⚙",
     "workflow": "▸",
     "integration": "▪",

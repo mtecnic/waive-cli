@@ -8,6 +8,11 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- The model in use is visible. It was absent from the TUI session card, the headless
+  `session … · workdir` line and `ramp sessions` -- which has stored `Session.model`
+  since sessions existed, so "which model wrote this?" could only be answered by
+  resuming and reading the status bar. Subagent sessions recorded no model at all, and
+  they are most of the rows. The card leads with it, `unassigned` where there is none.
 - `ramp config migrate` writes an explicit `roles:` tree and removes the keys it
   supersedes, after printing the exact lines it will delete and asking. The tree is
   derived through `role_chain`, so it is byte-for-byte the routing already in force -- a

@@ -307,6 +307,55 @@ class TestSessionAnnouncement:
         finally:
             await actor.stop()
 
+    async def test_the_card_names_the_model(self, runtime: Runtime) -> None:
+        """It listed tools, skills, memories, hooks and the archive -- never the model.
+
+        "What am I even talking to" is the one thing a session cannot be read without,
+        and the card was silent about it while naming five things that matter less.
+        """
+        from ramp.tui.widgets import SessionCard
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", model="lan/Qwen3.8-27B", tools=9))
+            await pilot.pause()
+
+            assert "lan/Qwen3.8-27B" in list(app.query(SessionCard))[-1].card_text
+
+    async def test_the_card_says_so_when_no_model_is_assigned(
+        self, runtime: Runtime
+    ) -> None:
+        """Silence and "unassigned" look the same on screen; only one is actionable."""
+        from ramp.tui.widgets import SessionCard
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(ev.SessionReady("s", model="", tools=9))
+            await pilot.pause()
+
+            assert "unassigned" in list(app.query(SessionCard))[-1].card_text
+
+    async def test_a_subagent_session_records_which_model_ran_it(
+        self, runtime: Runtime
+    ) -> None:
+        """Subagents are most of the rows in `ramp sessions`, and every one was blank."""
+        runtime.config.model.roles = {
+            "main": ["lan/big"],
+            "subagent": ["lan2/small"],
+        }
+        session = await runtime.store.create_session(
+            workdir=str(runtime.workdir),
+            profile=runtime.config.profile,
+            title="subagent",
+            model=runtime._role_model("subagent"),
+        )
+
+        stored = await runtime.store.get_session(session.id)
+        assert stored is not None
+        assert stored.model == "lan2/small"
+
 
 class TestHookVisibility:
     async def test_a_blocked_call_is_announced(self, runtime: Runtime) -> None:

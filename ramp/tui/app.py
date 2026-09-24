@@ -1264,7 +1264,11 @@ class RampApp(App[None]):
         is where the list belongs.
         """
         spec = modes.spec_for(self.mode)
+        # First, because it is the one fact a session cannot be read without. The card
+        # listed tools, skills, memories, hooks and the archive, and never once said
+        # which model was about to answer.
         loaded = [
+            f"{mark('model')} {ready.model or 'unassigned'}",
             f"{mark('code')} {ready.tools} tools",
             f"{mark('list')} {ready.skill_count} skills",
         ]

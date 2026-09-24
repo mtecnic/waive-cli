@@ -847,6 +847,11 @@ class Runtime:
                 workdir=str(self.workdir),
                 profile=self.config.profile,
                 title="subagent",
+                # The role it actually runs on. Omitted here, every subagent row in
+                # `ramp sessions` showed an empty model -- and subagents are most of the
+                # rows -- so the one listing that could answer "which model wrote this?"
+                # could not answer it for the sessions that did the work.
+                model=self._role_model("subagent"),
             )
 
             tree: Worktree | None = None
