@@ -484,9 +484,17 @@ class TestProviderRegistry:
         await registry.aclose()
 
     async def test_no_providers_gives_an_actionable_message(self, tmp_path: Path) -> None:
+        """One answer, and not the inert key.
+
+        This used to say "run 'ramp discover <host:port>' or set model.default" -- which
+        names a key `role_chain` ignores the moment `roles:` exists, so a new user could
+        follow the advice and still have nothing routed. Three places answered this
+        question three ways; they all now name `ramp setup`.
+        """
         registry = ProviderRegistry(Config(), tmp_path)
-        with pytest.raises(LLMError, match="ramp discover"):
+        with pytest.raises(LLMError, match="ramp setup") as caught:
             await registry.resolve()
+        assert "model.default" not in str(caught.value)
         await registry.aclose()
 
     async def test_unlisted_model_is_still_attempted(self, tmp_path: Path) -> None:

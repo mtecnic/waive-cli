@@ -8,6 +8,16 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp setup` — the first command to run, and a thin alias for `ramp scan --auto`,
+  which already *was* the onboarding flow and could not be guessed. `ramp init` sounds
+  like setup and is not: it writes a project instruction file by asking the model, so it
+  needs a working model already. Four places answered "nothing is configured" in three
+  different ways, one naming `model.default` — inert the moment `roles:` exists, so a new
+  user could follow the advice and still have nothing routed. They all name `ramp setup`
+  now. Bare `ramp` says it too, guarded so a broken config cannot break `ramp --help`.
+- `ramp discover` prints the command that saves what it found
+  (`ramp providers add <name> --url …`) instead of YAML to paste into a file by hand.
+  No `--save` flag: `providers add` already probes and writes.
 - The model in use is visible. It was absent from the TUI session card, the headless
   `session … · workdir` line and `ramp sessions` -- which has stored `Session.model`
   since sessions existed, so "which model wrote this?" could only be answered by

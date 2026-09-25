@@ -30,7 +30,7 @@ but the harness is tuned for hardware you own.
 ./scripts/install.sh                      # builds .venv, puts `ramp` on your PATH
 ./scripts/install.sh --browser            # + chromium for the browser tool (~150 MB, once)
 
-ramp scan --auto                          # find every server here, assign the roles
+ramp setup                                # find every server here, assign the roles
 ramp run "add a --verbose flag and a test for it"
 ramp run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
 ramp tui                                  # interactive
@@ -288,7 +288,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 19 top-level commands and 7 groups, 49 leaves in all.
+The CLI is 20 top-level commands and 7 groups, 50 leaves in all.
 
 | Command | What it does | Example |
 |---|---|---|
@@ -299,6 +299,7 @@ The CLI is 19 top-level commands and 7 groups, 49 leaves in all.
 | `ramp watch` | Run the agent whenever files change | `ramp watch "src/**/*.py" --prompt "keep the docs in step"` |
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |
+| `ramp setup` | Find the models here and assign the roles — run this first | `ramp setup` |
 | `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save` |
 | `ramp discover` | Probe one endpoint and list its models | `ramp discover 192.0.2.10:8000` |
 | `ramp models` | List models and which role each one runs | `ramp models --roles` |

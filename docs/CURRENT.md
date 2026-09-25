@@ -1411,3 +1411,26 @@ The runtime already knew the answer -- `self._role_model("subagent")` is two lin
 
 Verified by render rather than by assertion, per the house rule: the card's first row
 comes back out of the saved SVG as `◈ lan/Qwen3.8-27B   ◆ 20 tools   ≡ 4 skills`.
+
+### One answer to "what do I run first" (2026-09-25)
+
+The onboarding flow existed and was well built — `ramp scan --auto` ranks what it found,
+makes that ranking the default at every wizard prompt, and writes both the provider list
+and the role tree. Nobody could find it. `ramp init` sounds like setup and is not: it
+writes a *project instruction file* by asking the model, so it needs a working model
+already. And four surfaces answered the empty state three different ways, one of them
+pointing at `model.default` — a key `role_chain` ignores the moment `roles:` exists, so
+following that advice could leave nothing routed.
+
+So `ramp setup` is an alias and nothing more: the same coroutine with the same arguments,
+including `save=False`, because that flag only gates the "neither flag given" branch and
+passing it would make the alias quietly different from the command it aliases. The
+`examples/first-run` test asserts `ramp setup --yes` writes the **byte-identical** file
+`ramp scan --auto --yes` writes — which is what makes "it is an alias" a checkable claim
+rather than a comment.
+
+Adding the example's `run` block exposed a gap in the corpus itself: a `run` block that
+no test executes is not caught by anything. The README describes `run` as "executed
+through `CliRunner`", but the execution is written by hand in each topic's test module,
+so an unreferenced id is simply dead documentation. Worth a corpus rule; noted rather
+than built here.

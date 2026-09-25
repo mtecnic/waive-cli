@@ -133,6 +133,23 @@ def main(
         raise typer.Exit
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
+        _hint_if_unconfigured()
+
+
+def _hint_if_unconfigured() -> None:
+    """One line after the help when there is nothing to talk to.
+
+    Bare `ramp` is what someone types first, and the help lists nineteen commands
+    without saying which to run. Guarded because a config that cannot be parsed must
+    still leave `ramp --help` working -- the one command someone reaches for when
+    something is already wrong.
+    """
+    try:
+        configured = bool(load_config().providers)
+    except Exception:  # a broken config is not a reason to break --help
+        return
+    if not configured:
+        console.print("[yellow]no providers configured yet.[/] Run `ramp setup` first.")
 
 
 @app.command()
@@ -604,7 +621,11 @@ async def _discover(address: str, refresh: bool) -> None:
     for info in result.models:
         table.add_row(info.id, f"{info.context_window:,}" if info.context_window else "[dim]?[/]")
     console.print(table)
-    console.print(f"\n[dim]add to config:  providers: [{{name: local, url: {result.address}}}][/]")
+    # The command, not the YAML. This printed a snippet to copy into the file by hand
+    # while `ramp providers add` existed and does the probe and the write itself -- so
+    # the shortest path ran through a text editor for no reason. Not a `--save` flag
+    # here: that would be a second writer for what `providers add` already does.
+    console.print(f"\n[dim]save it:  ramp providers add local --url {result.address}[/]")
 
 
 @app.command()
@@ -637,6 +658,27 @@ def scan(
     /24 that is well under a second, which is why `--deep` is available but rarely needed.
     """
     _run(_scan(hosts, ports, deep, force, bench, auto, save, yes))
+
+
+@app.command(name="setup")
+def setup_command(
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
+) -> None:
+    """Find the models on this network and assign the roles -- run this first."""
+    # An alias for `ramp scan --auto`, which already *is* the onboarding flow: the
+    # wizard in `cli/wizard.py` ranks what it found, makes that ranking the default at
+    # every prompt, and writes the provider list and the role tree. Nothing new happens
+    # here, deliberately -- the same coroutine with the same arguments, so there is one
+    # implementation rather than two to keep in step. `save` stays False because it only
+    # gates the "neither flag given" branch; with `auto` set it changes nothing, and
+    # passing it would make this quietly different from the command it aliases.
+    #
+    # It exists because the flow could not be found. `ramp init` sounds like setup and
+    # is not -- it writes a project instruction file *by asking the model*, so it needs
+    # a working model already. Meanwhile three places told an unconfigured user three
+    # different things, one naming `model.default`, a key that goes inert the moment
+    # `roles:` exists. A first command has to be guessable.
+    _run(_scan(None, None, False, False, True, True, False, yes))
 
 
 def _scan_progress() -> Callable[[str, int, int], None]:
@@ -986,7 +1028,7 @@ async def _models(show_roles: bool) -> None:
     try:
         results = await runtime.providers.discover_all()
         if not results:
-            console.print("[yellow]no providers configured.[/] Run `ramp scan --auto`.")
+            console.print("[yellow]no providers configured.[/] Run `ramp setup`.")
             raise typer.Exit(1)
 
         config = runtime.config
@@ -2142,7 +2184,10 @@ def providers_list() -> None:
 
     config = load_config()
     if not config.providers:
-        console.print("[dim]no providers configured; `ramp scan` or `ramp providers add`[/]")
+        console.print(
+            "[dim]no providers configured; `ramp setup` finds them, or "
+            "`ramp providers add` if you know the address[/]"
+        )
         return
     table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
     table.add_column("name")

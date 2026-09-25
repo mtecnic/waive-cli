@@ -54,6 +54,23 @@ class FirstRunDiscovery:
         return None
 
 
+def test_setup_writes_the_very_same_file(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ramp setup` is an alias, and this is what makes that claim checkable.
+
+    The README tells a first-time reader to run `ramp setup` and then explains
+    `ramp scan --auto --yes`, so the two had better produce the same configuration. An
+    alias that drifted would leave the page describing a flow nobody runs.
+    """
+    monkeypatch.setattr("ramp.cli.main.AutoDiscovery", FirstRunDiscovery)
+
+    result = CliRunner().invoke(app, argv(block("first-run", "setup")))
+
+    assert result.exit_code == 0, result.output
+    assert (isolated_home / "config.yaml").read_bytes() == SHIPPED_CONFIG.read_bytes()
+
+
 def test_scan_auto_writes_the_configuration_this_example_ships(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

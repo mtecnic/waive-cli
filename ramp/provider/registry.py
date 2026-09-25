@@ -296,7 +296,10 @@ class ProviderRegistry:
         if not self._endpoints:
             raise LLMError(
                 LLMErrorKind.PROVIDER_ERROR,
-                "no providers configured -- run 'ramp discover <host:port>' or set model.default",
+                # Not `model.default`: that key is inert the moment `roles:` exists, so
+                # the error told a new user to set something that may do nothing.
+                "no providers configured -- run `ramp setup`, or "
+                "`ramp providers add <name> --url <host:port>` if you know the address",
             )
         name, endpoint = next(iter(self._endpoints.items()))
         models = await self.models_for(name)

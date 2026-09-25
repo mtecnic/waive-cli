@@ -8,10 +8,15 @@ tested-by: tests/examples/test_first_run.py
 
 ## What
 
-Going from an empty `~/.ramp` to an answered prompt. `ramp scan` finds the
-OpenAI-compatible servers on the network, `--auto` ranks them and assigns the three
-roles, and `--yes` writes the result to `~/.ramp/config.yaml` without asking. After
-that, `ramp run` has somewhere to send a request.
+Going from an empty `~/.ramp` to an answered prompt. **`ramp setup` is the command to
+run first** -- it finds the OpenAI-compatible servers on the network, ranks them, assigns
+the three roles and writes `~/.ramp/config.yaml`. It is an alias for `ramp scan --auto`,
+which is spelled out below because the flags explain what is happening: `scan` finds,
+`--auto` ranks and assigns, `--yes` writes without asking. After either, `ramp run` has
+somewhere to send a request.
+
+(`ramp init` is a different thing despite the name: it writes a project instruction file
+*by asking the model*, so it needs a working model already.)
 
 Scanning is staged, which is why it is quick: the kernel's neighbour table names the
 hosts worth probing, a TCP connect eliminates the dead ports, and only the survivors
@@ -29,6 +34,14 @@ Nothing answers on it; substitute the address of your own server.
   the whole configuration: three roles pointing at the one endpoint that was found.
 
 ## Run
+
+`ramp setup` takes no flags but `--yes`, and does exactly what the longer form does:
+
+```bash run id=setup
+ramp setup --yes
+```
+
+The same run, spelled out, is what the rest of this page describes:
 
 ```bash run id=scan
 ramp scan --auto --yes
