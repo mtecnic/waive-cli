@@ -100,6 +100,49 @@ lan   http://192.0.2.10:8000  openai  unset
 lan2  http://192.0.2.11:8000  openai  unset
 ```
 
+Removing one takes it out of the file **and** out of any role that pointed at it. The
+refs are stripped, never re-ranked: deleting an endpoint is not a request for new
+routing. A provider is only ever removed by name, and the command asks first unless
+`--yes` is given -- there is no undo for an edit to a file you hand-wrote.
+
+```bash run id=remove
+ramp providers remove lan2 --yes
+```
+
+```text output id=remove
+…
+removing lan2 http://192.0.2.11:8000
+  -   - name: lan2
+  -     url: http://192.0.2.11:8000
+  main loses a ref — now lan/Qwen3.8-27B-NVFP4
+  subagent loses a ref — now lan/Qwen3.8-27B-NVFP4
+  mechanical loses a ref — now lan/Qwen3.8-27B-NVFP4
+✓ removed lan2 · 3 role(s) updated
+```
+
+All three roles are listed, not just `subagent`: `add-role` made `lan2` that role's
+primary, and every other role carried it as a fallback, because a role's chain is the
+whole reachable set behind its primary. The elided first line is the config path.
+
+`ramp scan --prune` offers the same removal for every configured endpoint that did not
+answer the scan, one confirmation for all of them. It is opt-in and defaults to no,
+because **a host that is merely switched off looks exactly like one that is gone** --
+and hosted providers are never offered at all, since a LAN scan cannot reach them and
+would otherwise propose deleting a working API key.
+
+```bash doc reason=network
+ramp scan --prune
+```
+
+A box that changed address is re-pointed by naming it again. `merge_list` still refuses
+to do this behind a scan's back -- a name written against one url while roles resolve
+against another is how every ref once landed on the wrong port -- but naming both halves
+yourself is a different act.
+
+```bash doc reason=network
+ramp providers add lan --url http://192.0.2.12:8000
+```
+
 The same listing over the hosted configuration shows all four wires and the two ways
 a credential is referenced -- an environment variable, the OS keyring. Bedrock is the
 fourth wire and references nothing: it signs each request instead of carrying a key.

@@ -288,7 +288,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 20 top-level commands and 7 groups, 50 leaves in all.
+The CLI is 20 top-level commands and 7 groups, 51 leaves in all.
 
 | Command | What it does | Example |
 |---|---|---|
@@ -300,7 +300,7 @@ The CLI is 20 top-level commands and 7 groups, 50 leaves in all.
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |
 | `ramp setup` | Find the models here and assign the roles — run this first | `ramp setup` |
-| `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save` |
+| `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save`, `ramp scan --prune` |
 | `ramp discover` | Probe one endpoint and list its models | `ramp discover 192.0.2.10:8000` |
 | `ramp models` | List models and which role each one runs | `ramp models --roles` |
 | `ramp tools` | List the tools available to the agent | `ramp tools` |
@@ -321,6 +321,7 @@ The CLI is 20 top-level commands and 7 groups, 50 leaves in all.
 | **`ramp providers`** | |
 | `ramp providers list` | Every provider, with where its key comes from and never the key |
 | `ramp providers add` | Add a provider and probe it; a preset name is the whole command |
+| `ramp providers remove` | Remove a provider, and drop it from any role that pointed at it |
 | **`ramp mcp`** | |
 | `ramp mcp add` | Register a tool server: a command to run, or a URL to reach |
 | `ramp mcp list` | List registered servers and probe each one |

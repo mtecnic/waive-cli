@@ -1463,3 +1463,45 @@ beside that definition. Re-exporting `assign.ROLES` from the new home was flagge
 immediately ("ROLES <-- and they disagree"), correctly: a second name for one thing is
 what the gate is for. `ROLES` now has one definition in the leaf and six importers point
 at it; `ROLE_DETAIL` stays in `assign.py`, where the ranking it describes lives.
+
+### Removing things, and the cascade that found (2026-09-27)
+
+`ramp/config/write.py` could only add. `merge_list` appends by design — an operator's
+entries may carry an `api_key` or a `timeout` a scan knows nothing about, so rewriting
+the list from what was discovered would silently drop them — and there was no removal
+primitive at all. The consequence, measured: a config carrying three endpoints whose
+hosts were gone, with `scan --save` able only to append, `providers add` refusing the
+name, and hand-editing YAML the single remedy.
+
+`remove_list_entry` handles both styles because both are in the wild: the flow mapping
+`merge_list` itself writes, and the block form a hand-written config uses. Identity is
+url-then-name, matching `_already_listed`, because removal and merge disagreeing would
+make an endpoint un-removable and re-addable at once.
+
+**Re-pointing was refused for the right reason at the wrong caller.** `merge_list` raises
+"already names a different url", and must: a scan writing a name against one url while
+roles resolve against another is how every ref once landed on the wrong port, and
+`ramp scan --save` goes straight through that guard. But `providers add lan --url <new>`
+names both halves — someone saying "the box moved" — and refusing it left no way to
+record that. Only the explicit path changed; `test_merge_list_still_refuses_to_repoint_a_name`
+pins the other.
+
+**Two bugs came out of running it rather than reading it.**
+
+*Pruning offered to delete a hosted provider.* A LAN scan cannot reach openrouter.ai, so
+every hosted endpoint is "silent" by construction — the first real run proposed removing
+a configured OpenRouter key, which is not a dead endpoint but one this command has no
+business having an opinion about. `assign.candidates` gates on `is_local_address` for the
+same reason; so does this now.
+
+*Emptying a section made the config unloadable.* `set_block` with an empty mapping writes
+`roles:` with no body, and `remove_list_entry` taking the last provider left `providers:`
+bare. YAML reads either as `None`, and pydantic rejects the file outright. The failure
+cascaded: `providers:` emptied, then `model:` emptied behind it once its only child was
+the role tree — so a prune meant to tidy three dead entries could leave nothing readable
+at all. `_drop_empty_section` removes a section whose body is gone, and leaves comments
+where they are: a comment is ignored by YAML at any indent, so an orphan is untidy rather
+than broken, and deleting a note somebody wrote is the more expensive mistake.
+
+Both were invisible in the source and obvious the moment the command ran against a real
+file — the same lesson the TUI screenshots keep teaching.

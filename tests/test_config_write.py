@@ -20,8 +20,10 @@ import yaml
 from ramp.config.write import (
     ConfigWriteError,
     key_lines,
+    list_entry_lines,
     merge_list,
     remove_key,
+    remove_list_entry,
     set_block,
     set_scalar,
 )
@@ -323,12 +325,21 @@ class TestRemoveKey:
         assert "default_effort: high" in path.read_text()
 
     def test_the_blank_line_before_the_next_section_survives(self, tmp_path: Path) -> None:
+        """The separator is not the removed key's, so it stays.
+
+        Asserted on a section that still has a key left, because a section emptied by the
+        removal is itself removed -- see `TestAnEmptiedSectionGoesToo`.
+        """
         path = tmp_path / "config.yaml"
-        path.write_text("model:\n  default: lan/x\n\nproviders:\n  - name: lan\n")
+        path.write_text(
+            "model:\n  default: lan/x\n  reasoning: hybrid\n\nproviders:\n  - name: lan\n"
+        )
 
         remove_key(path, "model", "default")
 
-        assert path.read_text() == "model:\n\nproviders:\n  - name: lan\n"
+        assert path.read_text() == (
+            "model:\n  reasoning: hybrid\n\nproviders:\n  - name: lan\n"
+        )
 
 
 NESTED_NAMES = """\
@@ -392,3 +403,219 @@ class TestASectionKeyIsNotItsNestedNamesake:
         loaded = yaml.safe_load(path.read_text())
         assert "subagent" not in loaded["model"]
         assert loaded["model"]["roles"]["subagent"] == ["lan/b"]
+
+
+BOTH_STYLES = """\
+# my config -- this comment must survive
+providers:
+  - name: lan
+    url: http://192.0.2.24:8000
+    timeout: 300
+  # the little one
+  - {name: lan2, url: "http://192.0.2.30:8000"}
+  - {name: lan23, url: "http://192.0.2.23:8001"}   # switched off in March
+
+model:
+  roles:
+    main:
+      - lan/qwen
+"""
+
+
+class TestRemoveListEntry:
+    """`merge_list` could only append, so a dead provider was permanent.
+
+    A real config accumulated three endpoints whose hosts were gone, and the only
+    remedy was hand-editing YAML: `ramp scan --save` appends, `providers add` refuses a
+    name that already maps elsewhere, and nothing anywhere could delete.
+    """
+
+    def test_a_block_style_entry_goes_whole(self, tmp_path: Path) -> None:
+        """Stopping at the dash would strand `url:` and `timeout:` under the next item."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        assert remove_list_entry(path, "providers", name="lan") is True
+
+        loaded = yaml.safe_load(path.read_text())
+        assert [p["name"] for p in loaded["providers"]] == ["lan2", "lan23"]
+        assert "timeout" not in path.read_text()
+
+    def test_a_flow_style_entry_goes_whole(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        assert remove_list_entry(path, "providers", name="lan23") is True
+
+        loaded = yaml.safe_load(path.read_text())
+        assert [p["name"] for p in loaded["providers"]] == ["lan", "lan2"]
+        assert "switched off in March" not in path.read_text()
+
+    def test_the_comment_above_an_entry_goes_with_it(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        remove_list_entry(path, "providers", name="lan2")
+
+        text = path.read_text()
+        assert "the little one" not in text, "a comment describing a removed provider"
+        assert "# my config -- this comment must survive" in text
+
+    def test_everything_else_survives_byte_for_byte(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+        removed = list_entry_lines(path, "providers", name="lan")
+
+        remove_list_entry(path, "providers", name="lan")
+
+        expected = [ln for ln in BOTH_STYLES.splitlines() if ln not in removed]
+        assert path.read_text().splitlines() == expected
+
+    def test_a_name_that_prefixes_another_is_not_matched(self, tmp_path: Path) -> None:
+        """`lan` must not take `lan2` and `lan23` with it."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        remove_list_entry(path, "providers", name="lan")
+
+        names = [p["name"] for p in yaml.safe_load(path.read_text())["providers"]]
+        assert names == ["lan2", "lan23"]
+
+    def test_it_can_be_addressed_by_url(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        assert remove_list_entry(path, "providers", url="http://192.0.2.30:8000") is True
+
+        names = [p["name"] for p in yaml.safe_load(path.read_text())["providers"]]
+        assert names == ["lan", "lan23"]
+
+    def test_a_missing_entry_is_false_not_an_error(self, tmp_path: Path) -> None:
+        """A prune removing several must not fail on one that has already gone."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        assert remove_list_entry(path, "providers", name="nowhere") is False
+        assert path.read_text() == BOTH_STYLES
+
+    def test_a_missing_section_or_file_is_quiet(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+        assert remove_list_entry(path, "hooks", name="lan") is False
+        assert remove_list_entry(tmp_path / "gone.yaml", "providers", name="lan") is False
+
+    def test_it_refuses_to_guess_with_no_identity(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        with pytest.raises(ConfigWriteError):
+            remove_list_entry(path, "providers")
+
+    def test_the_model_section_after_the_list_is_untouched(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+
+        remove_list_entry(path, "providers", name="lan23")
+
+        loaded = yaml.safe_load(path.read_text())
+        assert loaded["model"]["roles"]["main"] == ["lan/qwen"]
+
+    def test_removal_and_merge_agree_on_identity(self, tmp_path: Path) -> None:
+        """Same rule both ways, or an endpoint is un-removable and re-addable at once."""
+        path = tmp_path / "config.yaml"
+        path.write_text(BOTH_STYLES)
+        entry = {"name": "lan2", "url": "http://192.0.2.30:8000"}
+
+        remove_list_entry(path, "providers", url=entry["url"])
+        merge_list(path, "providers", [entry])
+
+        names = [p["name"] for p in yaml.safe_load(path.read_text())["providers"]]
+        assert names.count("lan2") == 1
+
+
+class TestMergeListStillGuardsTheScanPath:
+    def test_merge_list_still_refuses_to_repoint_a_name(self, tmp_path: Path) -> None:
+        """The guard a real bug produced, and the reason it must survive the CLI change.
+
+        `ramp providers add NAME --url NEW` now re-points, because that command names
+        both halves and is someone saying "the box moved". `ramp scan --save` calls
+        `merge_list` directly with whatever it discovered, and a scan silently moving a
+        name it did not choose is how every role ref once resolved to the wrong port.
+        Only the explicit path changed; this one still refuses.
+        """
+        path = tmp_path / "config.yaml"
+        path.write_text('providers:\n  - {name: lan, url: "http://192.0.2.24:8000"}\n')
+
+        with pytest.raises(ConfigWriteError, match="already names a different url"):
+            merge_list(path, "providers", [{"name": "lan", "url": "http://192.0.2.99:8000"}])
+
+        assert "192.0.2.24" in path.read_text(), "the file was left alone"
+
+
+class TestAnEmptiedSectionGoesToo:
+    """The cascade a prune uncovered: an empty `key:` reads as `None` and fails validation.
+
+    `Config.providers` wants a list and `Config.model` wants a mapping, so a bare
+    `providers:` or `model:` makes the whole file unloadable — *"Input should be a valid
+    dictionary"*. A tidy-up that leaves a config nothing can read is worse than the mess
+    it removed. Found by pruning a two-provider file where both were silent: `providers:`
+    emptied, and then `model:` emptied behind it once its only child was the role tree.
+    """
+
+    def test_removing_the_last_list_item_removes_the_key(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text('providers:\n  - {name: lan, url: "http://192.0.2.24:8000"}\n')
+
+        remove_list_entry(path, "providers", name="lan")
+
+        assert "providers:" not in path.read_text()
+        assert yaml.safe_load(path.read_text()) in (None, {})
+
+    def test_removing_the_last_key_removes_the_section(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text("model:\n  default: lan/x\n")
+
+        remove_key(path, "model", "default")
+
+        assert "model:" not in path.read_text()
+
+    def test_a_section_with_something_left_survives(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text("model:\n  default: lan/x\n  reasoning: hybrid\n")
+
+        remove_key(path, "model", "default")
+
+        assert yaml.safe_load(path.read_text()) == {"model": {"reasoning": "hybrid"}}
+
+    def test_a_comment_left_behind_is_not_deleted(self, tmp_path: Path) -> None:
+        """A comment is ignored by YAML at any indent, so an orphan is untidy not broken
+        -- and deleting a note somebody wrote is the more expensive mistake."""
+        path = tmp_path / "config.yaml"
+        path.write_text("# keep me\nproviders:\n  - {name: lan, url: \"http://192.0.2.24:8000\"}\n")
+
+        remove_list_entry(path, "providers", name="lan")
+
+        assert "# keep me" in path.read_text()
+
+    def test_the_result_always_loads(self, tmp_path: Path) -> None:
+        """The property that actually matters, asserted through the real loader."""
+        import os
+
+        from ramp.config.loader import load_config
+
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            "model:\n  roles:\n    main:\n      - lan/qwen\n\n"
+            'providers:\n  - {name: lan, url: "http://192.0.2.24:8000"}\n'
+        )
+        os.environ["RAMP_HOME"] = str(home)
+        try:
+            remove_list_entry(home / "config.yaml", "providers", name="lan")
+            remove_key(home / "config.yaml", "model", "roles")
+            config = load_config()
+        finally:
+            del os.environ["RAMP_HOME"]
+
+        assert config.providers == []
+        assert config.model.roles == {}

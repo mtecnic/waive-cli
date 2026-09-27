@@ -143,6 +143,26 @@ def test_the_listing_says_where_the_key_is_and_never_what_it_is(providers_home: 
     assert_output(output("providers", "list"), result.output)
 
 
+
+def test_removing_a_provider_takes_its_role_refs_with_it(
+    providers_home: Path, providers_probe: object
+) -> None:
+    """The README's own line. `merge_list` could only append, so this was impossible.
+
+    A real config accumulated three endpoints whose hosts were gone and the only remedy
+    was hand-editing YAML.
+    """
+    CliRunner().invoke(app, argv(block("providers", "add-lan")))
+    CliRunner().invoke(app, argv(block("providers", "add-role")))
+
+    result = CliRunner().invoke(app, argv(block("providers", "remove")))
+
+    assert result.exit_code == 0, result.output
+    assert_output(output("providers", "remove"), result.output)
+    text = (providers_home / "config.yaml").read_text(encoding="utf-8")
+    assert "192.0.2.11" not in text
+    assert "lan2/" not in text, "the role ref went with the provider"
+
 def test_the_hosted_listing_names_every_wire(
     providers_home: Path, providers_key_env: str
 ) -> None:

@@ -9,13 +9,19 @@ model already. The flow that does the job, `ramp scan --auto`, could not be gues
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
-from ramp.cli.main import app
+from ramp.cli.main import _scan, app
+
+#: Where `yes` sits in `_scan`'s positional arguments, read at import -- before any test
+#: monkeypatches `_scan` and `inspect` would answer for the stub instead. The assertion
+#: below used `[-1]`, and adding `prune` moved it silently onto the wrong flag.
+YES_AT = list(inspect.signature(_scan).parameters).index("yes")
 
 
 class TestSetupIsScanAuto:
@@ -53,8 +59,8 @@ class TestSetupIsScanAuto:
         CliRunner().invoke(app, ["setup"])
         CliRunner().invoke(app, ["setup", "--yes"])
 
-        assert recorded[0][-1] is False
-        assert recorded[1][-1] is True
+        assert recorded[0][YES_AT] is False
+        assert recorded[1][YES_AT] is True
 
     def test_help_names_it_as_the_first_thing_to_run(self) -> None:
         result = CliRunner().invoke(app, ["setup", "--help"])

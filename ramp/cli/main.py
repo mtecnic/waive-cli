@@ -649,6 +649,9 @@ def scan(
     save: Annotated[
         bool, typer.Option("--save", help="Add discovered endpoints to config")
     ] = False,
+    prune: Annotated[
+        bool, typer.Option("--prune", help="Offer to drop configured providers that did not answer")
+    ] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
 ) -> None:
     """Find OpenAI-compatible servers on this network.
@@ -657,7 +660,7 @@ def scan(
     eliminates the dead ports, and only the survivors are asked for /v1/models. Across a
     /24 that is well under a second, which is why `--deep` is available but rarely needed.
     """
-    _run(_scan(hosts, ports, deep, force, bench, auto, save, yes))
+    _run(_scan(hosts, ports, deep, force, bench, auto, save, yes, prune))
 
 
 @app.command(name="setup")
@@ -678,7 +681,7 @@ def setup_command(
     # a working model already. Meanwhile three places told an unconfigured user three
     # different things, one naming `model.default`, a key that goes inert the moment
     # `roles:` exists. A first command has to be guessable.
-    _run(_scan(None, None, False, False, True, True, False, yes))
+    _run(_scan(None, None, False, False, True, True, False, yes, False))
 
 
 def _scan_progress() -> Callable[[str, int, int], None]:
@@ -710,6 +713,7 @@ async def _scan(
     auto: bool,
     save: bool,
     yes: bool,
+    prune: bool = False,
 ) -> None:
     configure_logging()
     config = load_config()
@@ -763,8 +767,15 @@ async def _scan(
         for complaint in complaints:
             console.print(f"  [red]✗[/] {complaint}")
 
+    if prune:
+        _offer_prune(config, live, yes)
+
     if not (auto or save):
-        console.print("\n[dim]--auto assigns roles and saves; --save adds endpoints only[/]")
+        if not prune:
+            console.print(
+                "\n[dim]--auto assigns roles and saves; --save adds endpoints only; "
+                "--prune drops what no longer answers[/]"
+            )
         return
 
     interactive = auto and not yes and sys.stdin.isatty()
@@ -943,6 +954,94 @@ def _same_host(left: str, right: str) -> bool:
 
     a, b = urlparse(left), urlparse(right)
     return (a.hostname, a.port or 80) == (b.hostname, b.port or 80)
+
+
+def _write_roles(path: Path, chains: dict[str, list[str]]) -> None:
+    """Persist a role tree, removing the key outright when nothing is left.
+
+    `set_block` with an empty mapping writes `roles:` with no body, which YAML reads as
+    `None` and pydantic then rejects -- `model.roles Input should be a valid dictionary`.
+    So a prune that removed every local provider left a config that would not load at
+    all, which is a far worse outcome than the one it was fixing. An *absent* `roles:`
+    is a valid state: `role_chain` falls through to the pre-`roles` keys, and with those
+    unset too `ProviderRegistry.resolve` picks implicitly from the first configured
+    provider, which is the documented single-endpoint path.
+    """
+    from ramp.config.write import remove_key, set_block
+
+    if chains:
+        set_block(path, "model", "roles", chains)
+    else:
+        remove_key(path, "model", "roles")
+
+
+def _offer_prune(config: Config, live: list[Any], assume_yes: bool) -> None:
+    """Offer to drop configured providers that did not answer this scan.
+
+    **A powered-off box looks exactly like a decommissioned one**, which is why this is
+    opt-in, names every provider it would remove, and defaults to no. The convenience is
+    real -- a config here had accumulated three dead endpoints, and `scan --save` can
+    only add -- but deleting a laptop that happened to be asleep is not a trade anyone
+    agreed to.
+
+    Roles are repaired by stripping refs, never re-ranked, the same restraint
+    `providers remove` and `_repair_roles` both apply.
+    """
+    from ramp.config.write import ConfigWriteError, remove_list_entry
+
+    answered = {r.address for r in live}
+    dead = [
+        provider
+        for provider in config.providers
+        # Local only. A LAN scan cannot reach api.openai.com or openrouter.ai, so every
+        # hosted provider is "silent" by construction -- the first run of this offered to
+        # delete a configured OpenRouter key, which is not a dead endpoint, it is one this
+        # command has no business having an opinion about. `assign.candidates` gates on
+        # the same predicate for the same reason.
+        if is_local_address(provider.url)
+        and not any(_same_host(provider.url, address) for address in answered)
+    ]
+    if not dead:
+        console.print("\n[dim]every configured provider answered; nothing to prune[/]")
+        return
+
+    console.print("\n[bold]configured but silent this scan[/]")
+    for provider in dead:
+        console.print(f"  [yellow]{provider.name:12}[/] [dim]{provider.url}[/]")
+    console.print(
+        "  [dim]a host that is merely switched off looks the same as one that is gone[/]"
+    )
+
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            console.print("[yellow]not pruned[/] — pass --yes to prune without asking")
+            return
+        if not typer.confirm(f"remove {len(dead)} provider(s)?", default=False):
+            console.print("[dim]not pruned[/]")
+            return
+
+    path = global_config_path()
+    names = {provider.name for provider in dead}
+    chains = {
+        role: [
+            ref
+            for ref in config.model.role_chain(role)
+            if ref.partition("/")[0] not in names
+        ]
+        for role in ROLES
+    }
+    try:
+        removed = [p.name for p in dead if remove_list_entry(path, "providers", name=p.name)]
+        if any(chains[role] != list(config.model.role_chain(role)) for role in ROLES):
+            _write_roles(path, {r: refs for r, refs in chains.items() if refs})
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        return
+
+    console.print(f"[green]✓[/] pruned {', '.join(removed) or 'nothing'}")
+    for role, refs in chains.items():
+        if not refs:
+            console.print(f"  [yellow]{role} has no models left[/] — run `ramp setup`")
 
 
 def _print_inert_keys(config: Config) -> None:
@@ -2199,6 +2298,82 @@ def providers_list() -> None:
     console.print(table)
 
 
+@providers_app.command("remove")
+def providers_remove(
+    name: Annotated[str, typer.Argument(help="The provider to remove")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before removing")] = False,
+) -> None:
+    """Remove a provider, and drop it from any role that pointed at it."""
+    _run(_providers_remove(name, yes))
+
+
+async def _providers_remove(name: str, assume_yes: bool) -> None:
+    from ramp.config.write import (
+        ConfigWriteError,
+        list_entry_lines,
+        remove_list_entry,
+    )
+
+    config = load_config()
+    path = global_config_path()
+    provider = next((p for p in config.providers if p.name == name), None)
+    if provider is None:
+        known = ", ".join(p.name for p in config.providers) or "none"
+        console.print(f"[red]no provider {name!r}[/] [dim](configured: {known})[/]")
+        raise typer.Exit(1)
+
+    doomed = list_entry_lines(path, "providers", name=name)
+    # Strip the refs, never re-rank. The user asked to delete one endpoint; calling
+    # `assign.suggest` again would silently second-guess routing they chose on purpose,
+    # which is the same restraint `_repair_roles` shows when it repairs in memory.
+    chains = {
+        role: [ref for ref in config.model.role_chain(role) if not ref.startswith(f"{name}/")]
+        for role in ROLES
+    }
+    losing = {
+        role: refs
+        for role, refs in chains.items()
+        if refs != list(config.model.role_chain(role))
+    }
+    emptied = [role for role, refs in chains.items() if not refs]
+
+    console.print(f"[dim]{path}[/]\n")
+    console.print(f"[bold]removing {name}[/] [dim]{provider.url}[/]")
+    for line in doomed:
+        console.print(f"  [red]-[/] [dim]{line}[/]")
+    for role, refs in losing.items():
+        head = refs[0] if refs else "[red]nothing left[/]"
+        console.print(f"  [yellow]{role}[/] loses a ref — now {head}")
+
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            # Refuse rather than delete: this edits a file a person hand-wrote and
+            # commented, and there is no undo for it.
+            console.print("[yellow]not removed[/] — pass --yes to remove without asking")
+            raise typer.Exit(1)
+        if not typer.confirm(f"remove {name} ({provider.url})?", default=False):
+            console.print("[dim]not removed[/]")
+            return
+
+    try:
+        removed = remove_list_entry(path, "providers", name=name)
+        if losing:
+            _write_roles(path, {r: refs for r, refs in chains.items() if refs})
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        raise typer.Exit(1) from exc
+
+    if not removed:
+        console.print(f"[yellow]{name} was not in {path}[/]")
+        return
+    console.print(f"[green]✓[/] removed {name}" + (f" · {len(losing)} role(s) updated" if losing else ""))
+    for role in emptied:
+        console.print(
+            f"  [yellow]{role} has no models left[/] — `ramp setup`, or "
+            f"`ramp providers add <name> --url <host:port> --role {role} --model <id>`"
+        )
+
+
 @providers_app.command("add")
 def providers_add(
     name: Annotated[str, typer.Argument(help="A preset (openrouter, openai, anthropic, gemini, deepseek, groq, mistral, together) or a name of your own")],
@@ -2316,6 +2491,18 @@ async def _providers_add(
         name, entry = same.name, {"name": same.name, "url": same.url, "api_key": same.api_key, "api": same.api}
         ref = same.api_key
     else:
+        if same is not None and same.name == name:
+            # The name is taken by a *different* url: the box moved. `merge_list` raises
+            # here on purpose -- writing the name against one url while roles resolve
+            # against another is how a scan once pointed every ref at the wrong port --
+            # but "rename one of them" was the only way out, so a machine that changed
+            # address could not be re-pointed at all without hand-editing YAML. Remove
+            # then merge, which is the same write in two steps and keeps that guard for
+            # every case it was built for.
+            from ramp.config.write import remove_list_entry
+
+            console.print(f"[yellow]{name} moves[/] {same.url} → {url}")
+            remove_list_entry(path, "providers", name=name)
         try:
             merge_list(path, "providers", [entry])
         except ConfigWriteError as exc:

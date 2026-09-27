@@ -8,6 +8,16 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp providers remove <name>`, and `ramp scan --prune` to offer the same for every
+  configured endpoint that did not answer. Nothing could delete before: `merge_list`
+  appends by design, so a config here accumulated three endpoints whose hosts were gone
+  and the only remedy was hand-editing YAML. Role refs are stripped, never re-ranked —
+  deleting an endpoint is not a request for new routing. Both confirm by default and
+  refuse rather than delete when there is no tty and no `--yes`. Pruning skips hosted
+  providers: a LAN scan cannot reach openrouter.ai, and the first run offered to delete
+  a working API key.
+- `ramp providers add <name> --url <new>` re-points a box that moved. `merge_list` still
+  refuses to do that behind a scan's back, which is the case its guard was built for.
 - `/keep [role]` saves the model the session is already using as that role's primary,
   and only that role. `/model lan/X` proved a box good in seconds and evaporated on
   restart; the only way to keep it was `/models`, which walked all three roles, so
@@ -40,6 +50,11 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- A tidy-up could leave a config that would not load. An emptied `providers:` or `model:`
+  key reads as `None`, and both fields want a list or a mapping, so pydantic rejects the
+  whole file — *"Input should be a valid dictionary"*. Removing the last entry now takes
+  the section with it. Found by pruning a two-provider file where both were silent:
+  `providers:` emptied, then `model:` emptied behind it.
 - The UI named a model that was not running. `config.model.default` is inert the moment
   `model.roles` covers a role, and four surfaces displayed it anyway: measured here, the
   TUI status bar rendered `unsloth--Qwen3.8-27B-NVFP4` -- gone from that box for weeks --

@@ -22,6 +22,8 @@ three specific ones are not:
 ``merge_list``   append to a top-level list of mappings          (``providers``)
 ``key_lines``    what removing a key would take out              (a preview)
 ``remove_key``   delete a key and its value from a section       (``model.default``)
+``list_entry_lines``   what removing a list item would take out  (a preview)
+``remove_list_entry``  delete one mapping from a top-level list  (a provider)
 
 `set_block` and `merge_list` exist because a scan writes a role tree and an endpoint
 list, and neither is a scalar. They share `set_scalar`'s contract exactly: everything
@@ -166,6 +168,32 @@ def _key_span(
     return start, stop
 
 
+def _drop_empty_section(lines: list[str], section: str) -> None:
+    """Remove a section header whose body no longer holds anything, in place.
+
+    A bare `model:` or `providers:` with no body reads as `None`, and both fields want a
+    mapping or a list, so pydantic rejects the whole file: *"Input should be a valid
+    dictionary"*. Removing the last thing inside a section therefore has to remove the
+    section, or a tidy-up leaves a config that will not load at all -- much worse than
+    whatever it was tidying. Found by pruning a two-provider file where both were
+    silent: `providers:` emptied, then `model:` emptied behind it when its only child
+    was the role tree.
+
+    Comments in the body are left where they are. A comment is ignored by YAML at any
+    indentation, so an orphaned one is untidy rather than broken, and deleting a note
+    somebody wrote is the more expensive mistake.
+    """
+    section_at, end = _locate(lines, section)
+    if section_at is None:
+        return
+    body = lines[section_at + 1 : end]
+    if any(line.strip() and not line.strip().startswith("#") for line in body):
+        return
+    del lines[section_at]
+    while section_at < len(lines) and not lines[section_at].strip():
+        del lines[section_at]
+
+
 def key_lines(path: Path, section: str, key: str) -> list[str]:
     """Exactly what `remove_key` would delete, without deleting it.
 
@@ -202,6 +230,7 @@ def remove_key(path: Path, section: str, key: str) -> bool:
         return False
     start, stop = span
     del lines[start:stop]
+    _drop_empty_section(lines, section)
     trailer = "\n" if original.endswith("\n") else ""
     atomic_write_bytes(path, ("\n".join(lines) + trailer).encode())
     log.info("removed %s.%s from %s", section, key, path)
@@ -341,6 +370,110 @@ def merge_list(path: Path, key: str, entries: list[dict[str, Any]]) -> None:
     lines[insert_at:insert_at] = rendered
     atomic_write_bytes(path, ("\n".join(lines) + "\n").encode())
     log.info("added %d %s entries to %s", len(fresh), key, path)
+
+
+def _entry_spans(lines: list[str], section_at: int, end: int) -> list[tuple[int, int]]:
+    """Each list item's half-open line range, in order.
+
+    An item runs from its ``- `` line to the line before the next item at the same
+    indent. Two styles have to be handled because both are in the wild: the flow
+    mapping `merge_list` itself writes (``- {name: lan, url: "..."}``, one line) and the
+    block form a hand-written config uses (``- name: lan`` followed by indented keys).
+    Anything indented further than the dash belongs to the item, which covers both
+    without knowing which it is looking at.
+
+    The contiguous `#` block directly above an item goes with it, for the reason
+    `_key_span` gives: a comment describing a provider that is no longer there is worse
+    than leaving both.
+    """
+    starts: list[tuple[int, int]] = []
+    for i in range(section_at + 1, end):
+        stripped = lines[i].lstrip()
+        if stripped.startswith("- "):
+            starts.append((i, _indent_len(lines[i])))
+    spans: list[tuple[int, int]] = []
+    for position, (at, indent) in enumerate(starts):
+        stop = starts[position + 1][0] if position + 1 < len(starts) else end
+        while stop > at + 1 and not lines[stop - 1].strip():
+            stop -= 1
+        start = at
+        while (
+            start - 1 > section_at
+            and lines[start - 1].strip().startswith("#")
+            and _indent_len(lines[start - 1]) == indent
+        ):
+            start -= 1
+        spans.append((start, stop))
+    return spans
+
+
+def _matching_span(
+    lines: list[str], section_at: int, end: int, name: str | None, url: str | None
+) -> tuple[int, int] | None:
+    """The one item identified by ``url`` or ``name``, or None.
+
+    Identity is the url first and the name second, exactly as `_already_listed` orders
+    it -- removal and merge have to agree about what "the same entry" means, or an
+    endpoint could be un-removable and re-addable at the same time.
+    """
+    for start, stop in _entry_spans(lines, section_at, end):
+        body = "\n".join(lines[start:stop])
+        if url is not None and _field_listed("url", url, body):
+            return start, stop
+        if url is None and name is not None and _field_listed("name", name, body):
+            return start, stop
+    return None
+
+
+def list_entry_lines(
+    path: Path, key: str, *, name: str | None = None, url: str | None = None
+) -> list[str]:
+    """Exactly what `remove_list_entry` would delete, without deleting it."""
+    if not path.exists():
+        return []
+    lines = _read(path).splitlines()
+    section_at, end = _locate(lines, key)
+    if section_at is None:
+        return []
+    span = _matching_span(lines, section_at, end, name, url)
+    return [] if span is None else lines[span[0] : span[1]]
+
+
+def remove_list_entry(
+    path: Path, key: str, *, name: str | None = None, url: str | None = None
+) -> bool:
+    """Remove one mapping from a top-level list. Returns whether anything was removed.
+
+    The counterpart `merge_list` never had. Nothing here could delete anything, so a
+    provider whose host had been switched off was permanent: `ramp scan --save` only
+    appends, and a real config accumulated three dead endpoints whose only remedy was
+    hand-editing YAML.
+
+    Not-found is a normal `False` rather than an error, so a prune removing several can
+    report what it did without failing on a name that had already gone.
+    """
+    if name is None and url is None:
+        raise ConfigWriteError("remove_list_entry needs a name or a url")
+    if not path.exists():
+        return False
+    original = _read(path)
+    lines = original.splitlines()
+    section_at, end = _locate(lines, key)
+    if section_at is None:
+        return False
+    span = _matching_span(lines, section_at, end, name, url)
+    if span is None:
+        return False
+    start, stop = span
+    del lines[start:stop]
+
+    # Removing the last item takes the key with it -- see `_drop_empty_section`.
+    _drop_empty_section(lines, key)
+
+    trailer = "\n" if original.endswith("\n") else ""
+    atomic_write_bytes(path, ("\n".join(lines) + trailer).encode())
+    log.info("removed %s entry %s from %s", key, name or url, path)
+    return True
 
 
 def _already_listed(entry: dict[str, Any], body: str) -> bool:
