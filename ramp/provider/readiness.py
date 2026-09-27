@@ -23,7 +23,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from ramp.provider.assign import ROLES, stale_refs
+from ramp.config.schema import ROLES
+from ramp.provider.assign import stale_refs
 from ramp.provider.cache import DiscoveryResult
 
 

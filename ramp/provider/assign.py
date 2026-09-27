@@ -46,6 +46,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from ramp.config.schema import ROLES
 from ramp.provider.cache import DiscoveryResult
 from ramp.provider.hosts import is_local_address
 
@@ -76,8 +77,6 @@ SPEED_BAND = 0.10
 #: belong in one pool. A module constant, not a config key: a knob nobody can set well
 #: is worse than a constant with provenance.
 PREFILL_SPREAD_FRACTION = 0.5
-
-ROLES = ("main", "subagent", "mechanical")
 
 #: What each role is for, in one line, for anything that has to ask a person to choose.
 #: Here rather than in a UI module because both the CLI wizard and the TUI picker ask the

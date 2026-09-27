@@ -329,6 +329,12 @@ class RampApp(App[None]):
         self.theme = "ramp"
         self.runtime = runtime
         self.model_ref = model_ref
+        #: Providers borrowed this session by `/model <address>`. `ProviderRegistry.adopt`
+        #: writes no config on purpose -- a model borrowed from someone else's box must
+        #: not become this machine's default -- so `/keep` needs to know which providers
+        #: exist only in this process and would have to be written before a role can
+        #: name one.
+        self.adopted: dict[str, str] = {}
         self.actor: SessionActor | None = None
         self.loop: AgentLoop | None = None
         self.session_id: str | None = None

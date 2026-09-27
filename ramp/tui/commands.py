@@ -120,7 +120,13 @@ async def _model(app: RampApp, rest: str) -> None:
         return
 
     _use_model(app, rest)
-    await app.write(f"[$ramp-success]model set to {rest}[/] [$ramp-faint](next turn)[/]")
+    # "this session only" was said by the address branch and not this one, so switching
+    # by ref looked permanent: it reports success, survives the rest of the session, and
+    # is gone after a restart with nothing having warned you.
+    await app.write(
+        f"[$ramp-success]model set to {rest}[/] "
+        f"[$ramp-faint](next turn, this session only — /keep saves it)[/]"
+    )
     app.refresh_status()
 
 
@@ -189,26 +195,104 @@ async def _model_from_address(app: RampApp, address: str) -> None:
         return
 
     name, url = next((n, u) for ref, n, u in choices if ref == picked)
-    app.runtime.providers.adopt(name, normalise_address(url))
+    normalised = normalise_address(url)
+    app.runtime.providers.adopt(name, normalised)
+    # Remembered because `adopt` deliberately writes no config, so the provider exists
+    # for this process only. `/keep` has to write the provider entry too, or it would
+    # save a role ref naming a provider that will not exist after a restart.
+    app.adopted[name] = normalised
     _use_model(app, picked)
     await app.write_block([
         f"[$ramp-success]borrowed {picked}[/] [$ramp-faint](next turn)[/]",
-        f"  [$ramp-faint]{url} — this session only; restart or /model to go back[/]",
+        f"  [$ramp-faint]{url} — this session only; /keep saves it, restart forgets it[/]",
     ])
     app.refresh_status()
 
 
+async def _keep(app: RampApp, rest: str) -> None:
+    """Persist the model this session is already using as one role's primary.
+
+    The gap this fills: `/model lan/X` proves a box good in thirty seconds and then
+    evaporates on restart, and the only way to keep it was `/models`, which walks all
+    three roles and makes you re-confirm the two you were happy with. Keeping a choice
+    you have already made should not cost two more decisions.
+
+    Only the named role moves; the other two come through `chains_with_primary`
+    untouched. A provider borrowed by `/model <address>` is written as well, because
+    `adopt` keeps it in memory only and a role ref naming a provider the config has never
+    heard of would resolve to nothing on the next start.
+    """
+    from ramp.config.loader import global_config_path
+    from ramp.config.schema import ROLES, ProviderConfig
+    from ramp.config.write import ConfigWriteError, merge_list, set_block
+
+    role = rest.strip().lower() or "main"
+    if role not in ROLES:
+        await app.write(
+            f"[$ramp-error]no role {role!r}[/] [$ramp-faint]— {', '.join(ROLES)}[/]"
+        )
+        return
+
+    ref = _active_ref(app)
+    if not ref:
+        await app.write("[$ramp-warning]nothing to keep[/] [$ramp-faint]— no model is set[/]")
+        return
+    config = app.runtime.config
+    if ref == config.model.primary(role):
+        await app.write(
+            f"[$ramp-faint]{ref} is already {role}'s primary — nothing written[/]"
+        )
+        return
+
+    path = global_config_path()
+    provider, _, _ = ref.partition("/")
+    borrowed = app.adopted.get(provider)
+    try:
+        # The provider first: a role naming a provider that is not in the file is worse
+        # than no role at all, and this is the half that can fail on a name collision.
+        if borrowed is not None and not any(p.name == provider for p in config.providers):
+            merge_list(path, "providers", [{"name": provider, "url": borrowed}])
+        set_block(path, "model", "roles", config.model.chains_with_primary(role, ref))
+    except ConfigWriteError as exc:
+        await app.write(f"[$ramp-error]could not write config:[/] {exc}")
+        return
+
+    config.model.roles = config.model.chains_with_primary(role, ref)
+    if borrowed is not None:
+        config.providers.append(ProviderConfig(name=provider, url=borrowed))
+        app.adopted.pop(provider, None)
+
+    lines = [f"[$ramp-success]kept {ref}[/] [$ramp-faint]as {role}[/]"]
+    if borrowed is not None:
+        lines.append(f"  [$ramp-faint]provider {provider} written too — {borrowed}[/]")
+    lines.append(f"[$ramp-faint]  {path}[/]")
+    await app.write_block(lines)
+    app.refresh_status()
+
+
 async def _models(app: RampApp, rest: str) -> None:
-    """Walk the roles, letting the user pick a model for each, and persist the result.
+    """Pick a model for each role -- or for one named role -- and persist the result.
 
     Writes the file *and* mutates the loaded config, following `/archive`: a setting that
     needs a restart to take effect is one people assume did not work.
+
+    The role argument exists because this was all-or-nothing: wanting to move `mechanical`
+    onto a different box meant re-confirming `main` and `subagent` on the way past, and
+    re-confirming a choice is how a wrong one gets made.
     """
     from ramp.config.loader import global_config_path
+    from ramp.config.schema import ROLES
     from ramp.config.write import ConfigWriteError, set_block
-    from ramp.provider.assign import ROLE_DETAIL, ROLES
+    from ramp.provider.assign import ROLE_DETAIL
 
-    del rest
+    wanted = rest.strip().lower()
+    if wanted and wanted not in ROLES:
+        await app.write(
+            f"[$ramp-error]no role {wanted!r}[/] [$ramp-faint]— {', '.join(ROLES)}[/]"
+        )
+        return
+    asking = (wanted,) if wanted else ROLES
+
     results = await app.runtime.providers.discover_all()
     # dict.fromkeys: an endpoint can serve two ids with the same short name, and a
     # duplicated ref is at best a confusing double row (it crashed the picker outright
@@ -226,14 +310,12 @@ async def _models(app: RampApp, rest: str) -> None:
         return
 
     config = app.runtime.config
-    chosen: dict[str, list[str]] = {}
-    for role in ROLES:
-        chain = config.model.role_chain(role)
-        current = chain[0] if chain else ""
+    chosen: dict[str, list[str]] = {name: list(config.model.role_chain(name)) for name in ROLES}
+    for role in asking:
         picked = await app._pick_model(
             role,
             refs,
-            current=current,
+            current=config.model.primary(role) or "",
             detail=ROLE_DETAIL[role],
         )
         if not picked:
@@ -242,6 +324,7 @@ async def _models(app: RampApp, rest: str) -> None:
         # The rest of the chain is every other model, so a role always has somewhere to
         # fail over to. Order follows the picker's, which follows discovery's.
         chosen[role] = [picked, *(r for r in refs if r != picked)]
+    chosen = {name: refs_ for name, refs_ in chosen.items() if refs_}
 
     try:
         set_block(global_config_path(), "model", "roles", chosen)
@@ -254,10 +337,12 @@ async def _models(app: RampApp, rest: str) -> None:
     # Both places, exactly as /model learned the hard way: the loop captured its
     # model_ref as a string at mount, so updating only the config re-routed nothing --
     # the very next turn still hit the old endpoint the user had just deselected.
-    new_main = chosen["main"][0]
-    app.model_ref = new_main
+    new_main = chosen.get("main", [""])[0]
+    if new_main:
+        app.model_ref = new_main
     if app.loop is not None:
-        app.loop.model_ref = new_main
+        if new_main:
+            app.loop.model_ref = new_main
         # Compaction captured the old mechanical ref at loop build; rebuild it so
         # summaries also move to the newly chosen box.
         app.loop.compaction = app.runtime._build_compaction()
@@ -265,7 +350,11 @@ async def _models(app: RampApp, rest: str) -> None:
     await app.write_block(
         ["[$ramp-success]roles saved[/]"]
         + [f"  {role:11} {chain[0]}" for role, chain in chosen.items()]
-        + [f"[$ramp-faint]  live now — the next turn runs on {new_main}[/]"]
+        + [
+            f"[$ramp-faint]  live now — the next turn runs on {new_main}[/]"
+            if new_main
+            else "[$ramp-faint]  live now[/]"
+        ]
     )
     app.refresh_status()
 
@@ -1000,11 +1089,22 @@ for _command in (
     Command("help", "Show this list", _help, aliases=("?",)),
     Command(
         "model",
-        "List models, switch, or borrow one from an address",
+        "List models, or switch for this session only",
         _model,
         usage="/model [ref | host[:port]]",
     ),
-    Command("models", "Assign a model to each role", _models, usage="/models"),
+    Command(
+        "models",
+        "Assign a model to each role, saved to the config file",
+        _models,
+        usage="/models [role]",
+    ),
+    Command(
+        "keep",
+        "Save the model this session is using as a role's primary",
+        _keep,
+        usage="/keep [role]",
+    ),
     Command(
         "think",
         "Show or change how the model thinks",

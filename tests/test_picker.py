@@ -161,7 +161,25 @@ class TestTheSlashCommand:
 
         command = COMMANDS.find("models")
         assert command is not None
-        assert command.usage == "/models"
+        assert command.usage == "/models [role]"
+
+    def test_the_two_model_commands_say_which_one_persists(self) -> None:
+        """One letter apart, opposite effects, and neither summary said so.
+
+        `/model lan/X` reports success, lasts the session and is gone after a restart;
+        `/models` writes the file. A user who liked an ad-hoc pick had no way to know
+        which of the two would keep it.
+        """
+        from ramp.tui.commands import COMMANDS
+
+        one = COMMANDS.find("model")
+        many = COMMANDS.find("models")
+        keep = COMMANDS.find("keep")
+        assert one is not None and many is not None and keep is not None
+
+        assert "this session only" in one.summary
+        assert "saved" in many.summary
+        assert "Save" in keep.summary
 
     def test_every_role_has_a_description_for_the_picker(self) -> None:
         """The detail line is the human-facing half of the ranking in provider/assign.
@@ -171,7 +189,8 @@ class TestTheSlashCommand:
         TUI's private copy had already gone stale on `mechanical`, still describing it as
         wanting speed after the ranking was fixed to require it hold main's window.
         """
-        from ramp.provider.assign import ROLE_DETAIL, ROLES
+        from ramp.config.schema import ROLES
+        from ramp.provider.assign import ROLE_DETAIL
 
         assert set(ROLE_DETAIL) == set(ROLES)
 
@@ -323,3 +342,165 @@ class TestModelsTakesEffectLive:
             )
             assert app.model_ref == "lanNEW/fresh-model"
             assert runtime.config.model.roles["main"][0] == "lanNEW/fresh-model"
+
+
+class TestKeepingAnAdHocPick:
+    """`/model lan/X` proves a box good in seconds and evaporates on restart.
+
+    The only way to keep it was `/models`, which walked all three roles -- so keeping a
+    choice you had already made cost two more decisions, on roles you were happy with.
+    Re-confirming a choice is how a wrong one gets made.
+    """
+
+    @pytest.fixture
+    def config_file(self, isolated_home: Path) -> Path:
+        path = isolated_home / "config.yaml"
+        path.write_text(
+            "# hand-written, comments must survive\n"
+            "model:\n"
+            "  roles:\n"
+            "    main:\n"
+            "      - lan/old-main\n"
+            "    subagent:\n"
+            "      - lan/old-sub\n"
+            "    mechanical:\n"
+            "      - lan/old-mech\n"
+            "\nproviders:\n"
+            '  - {name: lan, url: "http://192.0.2.24:8000"}\n',
+            encoding="utf-8",
+        )
+        return path
+
+    async def _keep(self, runtime: Runtime, ref: str, rest: str = "") -> RampApp:
+        from ramp.tui.commands import dispatch
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "model", ref)
+            await pilot.pause()
+            await dispatch(app, "keep", rest)
+            await pilot.pause()
+        return app
+
+    async def test_it_writes_only_the_named_role(
+        self, runtime: Runtime, config_file: Path
+    ) -> None:
+        import yaml
+
+        runtime.config.model.roles = {
+            "main": ["lan/old-main"],
+            "subagent": ["lan/old-sub"],
+            "mechanical": ["lan/old-mech"],
+        }
+
+        await self._keep(runtime, "lan/chosen", rest="mechanical")
+
+        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
+        assert roles["mechanical"][0] == "lan/chosen"
+        assert roles["main"] == ["lan/old-main"], "main was not being changed"
+        assert roles["subagent"] == ["lan/old-sub"]
+
+    async def test_it_defaults_to_main(self, runtime: Runtime, config_file: Path) -> None:
+        import yaml
+
+        runtime.config.model.roles = {"main": ["lan/old-main"]}
+
+        await self._keep(runtime, "lan/chosen")
+
+        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
+        assert roles["main"][0] == "lan/chosen"
+
+    async def test_the_old_primary_stays_as_a_fallback(
+        self, runtime: Runtime, config_file: Path
+    ) -> None:
+        """Promoting a ref must not throw away the chain behind it."""
+        import yaml
+
+        runtime.config.model.roles = {"main": ["lan/old-main", "lan2/backup"]}
+
+        await self._keep(runtime, "lan/chosen")
+
+        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
+        assert roles["main"] == ["lan/chosen", "lan/old-main", "lan2/backup"]
+
+    async def test_the_comments_survive(self, runtime: Runtime, config_file: Path) -> None:
+        runtime.config.model.roles = {"main": ["lan/old-main"]}
+
+        await self._keep(runtime, "lan/chosen")
+
+        assert "# hand-written, comments must survive" in config_file.read_text()
+
+    async def test_keeping_what_is_already_primary_writes_nothing(
+        self, runtime: Runtime, config_file: Path
+    ) -> None:
+        runtime.config.model.roles = {"main": ["lan/old-main"]}
+        before = config_file.read_text()
+
+        await self._keep(runtime, "lan/old-main")
+
+        assert config_file.read_text() == before
+
+    async def test_an_unknown_role_is_refused(
+        self, runtime: Runtime, config_file: Path
+    ) -> None:
+        from ramp.tui.commands import dispatch
+
+        before = config_file.read_text()
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "model", "lan/chosen")
+            await pilot.pause()
+            await dispatch(app, "keep", "orchestrator")
+            await pilot.pause()
+
+        assert config_file.read_text() == before
+
+    async def test_a_borrowed_provider_is_written_too(
+        self, runtime: Runtime, config_file: Path
+    ) -> None:
+        """`adopt` writes no config, so the role ref would name a provider that is gone.
+
+        A borrowed model lives in this process only -- deliberately, so a colleague's box
+        cannot quietly become the machine's default. Keeping one therefore has to write
+        the endpoint as well, or the saved ref resolves to nothing on the next start.
+        """
+        import yaml
+
+        from ramp.tui.commands import dispatch
+
+        runtime.config.model.roles = {"main": ["lan/old-main"]}
+        runtime.providers.adopt("borrowed", "http://192.0.2.77:8000")
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.adopted["borrowed"] = "http://192.0.2.77:8000"
+            await dispatch(app, "model", "borrowed/their-model")
+            await pilot.pause()
+            await dispatch(app, "keep", "")
+            await pilot.pause()
+
+        written = yaml.safe_load(config_file.read_text())
+        names = {p["name"]: p["url"] for p in written["providers"]}
+        assert names["borrowed"] == "http://192.0.2.77:8000"
+        assert written["model"]["roles"]["main"][0] == "borrowed/their-model"
+
+
+class TestModelsCanFixOneRole:
+    async def test_an_unknown_role_is_refused(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await dispatch(app, "models", "orchestrator")
+            await pilot.pause()
+
+            from ramp.tui.widgets import Notice
+
+            said = "\n".join(
+                w.notice_text for w in app.transcript.children if isinstance(w, Notice)
+            )
+            assert "no role" in said

@@ -972,7 +972,7 @@ def _all_refs(config: Config) -> list[str]:
     you to skim it. Going through `role_chain` -- the same derivation the router uses --
     means this check and the routing can never disagree about what counts.
     """
-    from ramp.provider.assign import ROLES
+    from ramp.config.schema import ROLES
 
     refs: list[str] = []
     for role in ROLES:
@@ -2330,12 +2330,8 @@ async def _providers_add(
 
     if role is not None and model is not None:
         config = load_config()
-        chains = {r: list(config.model.role_chain(r)) for r in ROLES}
         target = f"{name}/{model}"
-        chains[role] = [target] + [r for r in chains[role] if r != target]
-        # A role with no chain of its own falls back to main's; writing it empty
-        # would pin it to nothing.
-        chains = {r: refs for r, refs in chains.items() if refs}
+        chains = config.model.chains_with_primary(role, target)
         try:
             set_block(path, "model", "roles", chains)
         except ConfigWriteError as exc:

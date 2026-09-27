@@ -8,6 +8,15 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `/keep [role]` saves the model the session is already using as that role's primary,
+  and only that role. `/model lan/X` proved a box good in seconds and evaporated on
+  restart; the only way to keep it was `/models`, which walked all three roles, so
+  keeping a choice already made cost two more decisions on roles you were happy with.
+  A provider borrowed by `/model <address>` is written too — `adopt` keeps it in memory
+  on purpose, so the saved ref would otherwise name a provider that no longer exists.
+- `/models [role]` fixes one role instead of re-confirming three.
+- `/model <ref>` says "this session only" — the address form always did, the ref form
+  never did, so switching by ref looked permanent and silently was not.
 - `ramp setup` — the first command to run, and a thin alias for `ramp scan --auto`,
   which already *was* the onboarding flow and could not be guessed. `ramp init` sounds
   like setup and is not: it writes a project instruction file by asking the model, so it

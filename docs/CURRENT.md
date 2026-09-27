@@ -1434,3 +1434,32 @@ no test executes is not caught by anything. The README describes `run` as "execu
 through `CliRunner`", but the execution is written by hand in each topic's test module,
 so an unreferenced id is simply dead documentation. Worth a corpus rule; noted rather
 than built here.
+
+### Keeping a choice, and one place that shapes a role tree (2026-09-27)
+
+`/model` and `/models` were one letter apart with opposite persistence, and neither
+summary said so: the singular switches for the session and is gone on restart, the plural
+writes the file. Worse, the two *forms* of `/model` disagreed — `/model 192.0.2.42`
+warned "this session only" while `/model lan/Qwen3.8-27B` reported success and said
+nothing. So the good ad-hoc pick was the one most likely to be lost.
+
+`/keep [role]` is the missing verb: promote what is already running, one role, leave the
+other two exactly as they were. It also writes the *provider* when the model was borrowed
+by `/model <address>`, because `ProviderRegistry.adopt` keeps that endpoint in memory
+deliberately — a colleague's box must not quietly become the machine's default — and a
+saved role ref naming a provider the file has never heard of resolves to nothing on the
+next start. `RampApp.adopted` records what was borrowed so `/keep` knows.
+
+Three places now needed "front-load one role's chain, pass the other two through": the
+CLI's `providers add --role`, `/keep`, and `/models <role>`. That is
+`ModelConfig.chains_with_primary`, and it drops a role whose chain comes out empty rather
+than writing `[]`, because an empty list pins a role to nothing where an absent one falls
+through `role_chain`'s derivation.
+
+**The duplication gate earned its keep twice here.** Adding the helper needed the role
+names in `config/schema.py`, which is a leaf, while `ROLES` lived in
+`provider/assign.py` — and the names were *already* three literal tuples inside schema.py
+beside that definition. Re-exporting `assign.ROLES` from the new home was flagged
+immediately ("ROLES <-- and they disagree"), correctly: a second name for one thing is
+what the gate is for. `ROLES` now has one definition in the leaf and six importers point
+at it; `ROLE_DETAIL` stays in `assign.py`, where the ranking it describes lives.

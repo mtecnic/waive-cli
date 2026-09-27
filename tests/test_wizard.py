@@ -11,7 +11,8 @@ from __future__ import annotations
 import pytest
 
 from ramp.cli.wizard import SORTS, TABLE_WIDTH, Wizard
-from ramp.provider.assign import ROLES, suggest
+from ramp.config.schema import ROLES
+from ramp.provider.assign import suggest
 from ramp.provider.cache import DiscoveryResult
 from ramp.provider.endpoint import ModelInfo
 

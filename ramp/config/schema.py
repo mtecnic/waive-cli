@@ -89,12 +89,18 @@ def _default_role_effort() -> dict[str, EffortLevel]:
     return {"subagent": "low"}
 
 
+#: The three routing roles, in the order a person is asked about them. Here rather than
+#: in `provider/assign.py`, which is where they used to live, because `config` is a leaf
+#: and everything else may import it -- the names were three literal tuples in this file
+#: plus that definition, and a fourth copy was about to be written.
+ROLES: tuple[str, ...] = ("main", "subagent", "mechanical")
+
 #: Which roles each pre-`roles` key can reach through `ModelConfig.role_chain`'s
 #: derivation. Consulted only to answer "is this key still read anywhere", so it lists
 #: the roles a key *can* feed, not the one it wins for.
 _LEGACY_SOURCES: dict[str, tuple[str, ...]] = {
-    "default": ("main", "subagent", "mechanical"),
-    "fallback_chain": ("main", "subagent", "mechanical"),
+    "default": ROLES,
+    "fallback_chain": ROLES,
     "subagent": ("subagent",),
     "mechanical": ("mechanical",),
     "compaction_model": ("mechanical",),
@@ -238,6 +244,22 @@ class ModelConfig(BaseModel):
         chain = self.role_chain(role)
         return chain[0] if chain else None
 
+    def chains_with_primary(self, role: str, ref: str) -> dict[str, list[str]]:
+        """Every role's chain, with ``ref`` moved to the front of ``role``'s.
+
+        The shape `set_block(path, "model", "roles", ...)` wants, and the answer to
+        "change one role, leave the other two exactly as they were". `providers add
+        --role` worked this out inline; `/keep` and `/models <role>` need the same thing,
+        and three copies of it would be three chances to drop a role by accident.
+
+        A role whose chain comes out empty is left out rather than written as `[]`: an
+        empty list pins the role to nothing, where an absent one falls back through
+        `role_chain`'s derivation.
+        """
+        chains = {name: list(self.role_chain(name)) for name in ROLES}
+        chains[role] = [ref, *(other for other in chains.get(role, []) if other != ref)]
+        return {name: refs for name, refs in chains.items() if refs}
+
     def inert_legacy_keys(self) -> list[str]:
         """Legacy keys that are set and can no longer route anything, as complaints.
 
@@ -289,7 +311,7 @@ class ModelConfig(BaseModel):
         # A typoed role must fail loudly: with `extra: "forbid"` everywhere else, a
         # key that silently does nothing would be the one exception.
         for role in value:
-            if role not in ("main", "subagent", "mechanical"):
+            if role not in ROLES:
                 raise ValueError(
                     f"model.role_effort: unknown role {role!r} "
                     "(expected main, subagent or mechanical)"
