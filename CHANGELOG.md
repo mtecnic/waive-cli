@@ -67,6 +67,13 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- Two thirds of a project's instructions never reached the model. `MAX_FILE_CHARS` was a
+  flat 12,000 characters and this repo's CLAUDE.md is 35,646, so 66% was cut mid-document
+  with nothing logged and nothing shown — and the cut half was Discovery, Delegation,
+  every numbered invariant, TUI, Browser, Archive and "Working here". The cap is now a
+  share of the window (floored at the old value, capped at 60,000), truncation is reported
+  on the session card and the headless session line, and `*.local.md` companions are read
+  for the first time — which is where machine-specific facts actually live.
 - The skill index degraded in one step instead of three. `writing-skills` requires
   descriptions under 70 characters and every shipped skill keeps to it, so the "short"
   tier rendered identically to the full one and going one character over budget replaced

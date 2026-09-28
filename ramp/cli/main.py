@@ -335,6 +335,12 @@ async def _run_agent(
             mode = " · plan mode" if plan_mode else ""
             named = session.model or "unassigned"
             human.print(f"[dim]session {session.id} · {named} · {runtime.workdir}{mode}[/]")
+            # Headless never consumes SessionReady -- it prints this line instead -- so
+            # the truncation notice has to be said here or it reaches nobody outside the
+            # log. A project file is the most authoritative text in the prompt, and
+            # losing most of it used to be entirely silent.
+            for note in runtime._project_notices():
+                human.print(f"[yellow]{note}[/]")
             if expansion.included:
                 human.print(f"[dim]included: {', '.join(expansion.included)}[/]")
             if expansion.images:

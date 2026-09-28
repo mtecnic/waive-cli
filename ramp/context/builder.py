@@ -93,6 +93,13 @@ class ContextBuilder:
     # says to do when blocked.
     non_interactive: bool = False
     skill_index_budget: int = 4000
+    #: Characters one project instruction file may contribute. Defaults to the old fixed
+    #: cap so a caller that does not know the model's window is never worse off;
+    #: `project.budget_for` derives the real figure from the window at session start.
+    project_budget: int = project.MAX_FILE_CHARS
+    #: Set by `build`: one line per file the cap cut. Read by the runtime for the
+    #: session announcement.
+    project_truncated: tuple[str, ...] = ()
 
     @property
     def _answering_one_question(self) -> bool:
@@ -155,9 +162,15 @@ class ContextBuilder:
         snapshot = await workspace.snapshot(self.workdir)
         parts.workspace_snapshot = snapshot.render()
 
-        instructions = project.load(self.workdir)
+        instructions = project.load(self.workdir, max_chars=self.project_budget)
         if not instructions.is_empty:
             parts.project_instructions = instructions.render()
+        # Kept on the builder, not only logged: a project file is the most authoritative
+        # text in the prompt, and losing two thirds of it without anyone being told is
+        # the failure this reports. `SessionReady` carries it to both front ends.
+        self.project_truncated = tuple(t.describe() for t in instructions.truncated)
+        for note in self.project_truncated:
+            log.warning("%s", note)
 
         if self.memory is not None and not self._answering_one_question:
             parts.memory = self.memory.render()

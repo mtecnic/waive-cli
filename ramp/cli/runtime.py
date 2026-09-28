@@ -50,6 +50,7 @@ from ramp.config.profile import ProfilePaths, ensure_profile
 from ramp.config.schema import Config
 from ramp.config.secrets import resolve_api_key
 from ramp.config.trust import TRUST_FILE, TrustReport, TrustStore, project_trust
+from ramp.context import project
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.proposals import ProposalStore
@@ -100,6 +101,27 @@ CHARS_PER_TOKEN = 3.0
 #: A 262k-window mechanical call on a LAN box measured seconds; the bound is what
 #: keeps ctrl-c exiting when the box is busy.
 DISTILL_SHUTDOWN_TIMEOUT = 45.0
+
+
+def _project_window(config: Config, providers: ProviderRegistry) -> int | None:
+    """The window a project file's allowance should be measured against.
+
+    `context_window_cap` when it is set, because that is the ceiling the registry applies
+    and therefore the window the session actually gets -- budgeting against a 262k box
+    that is being capped to 65k would hand the prompt room the conversation does not
+    have. With the cap off, the largest window any configured provider is known to serve,
+    from cache only: this runs while the prompt is being built and must not probe.
+    """
+    if config.model.context_window_cap:
+        return config.model.context_window_cap
+    windows = [
+        info.context_window
+        for provider in config.providers
+        if (snapshot := providers.discovery_snapshot(provider.name)) is not None
+        for info in snapshot.models
+        if info.context_window
+    ]
+    return max(windows, default=None)
 
 
 def _summary_budget(window: int, *, reserve: int = COMPACTION_TOKENS) -> int:
@@ -1125,6 +1147,9 @@ class Runtime:
                 memory=self.memory,
                 skills=self.skills,
                 skill_index_budget=self.config.skills.index_budget,
+                project_budget=project.budget_for(
+                    _project_window(self.config, self.providers), CHARS_PER_TOKEN
+                ),
                 plan_mode=self.plan_mode,
                 plan_notes=note_patterns(self.config),
                 non_interactive=self.non_interactive,
@@ -1424,6 +1449,20 @@ class Runtime:
             except Exception as exc:  # never let the archive take the session down
                 log.warning("periodic archive failed: %s", exc)
 
+    def _project_notices(self) -> tuple[str, ...]:
+        """Project instruction files the budget had to cut, for the session card.
+
+        Loaded again rather than plumbed off the loop's builder: `load` is a few file
+        reads, this runs once per session, and the alternative is a field that has to be
+        populated before anyone reads it. Same budget as the prompt build, so the figure
+        reported is the figure that applied.
+        """
+        budget = project.budget_for(
+            _project_window(self.config, self.providers), CHARS_PER_TOKEN
+        )
+        cut = project.load(self.workdir, max_chars=budget).truncated
+        return tuple(t.describe() for t in cut)
+
     def describe_session(
         self,
         session_id: str,
@@ -1453,6 +1492,7 @@ class Runtime:
             archive_pending=archive_pending,
             recovered=list(recovered or []),
             project_trust=self.project_trust.summary() if self.project_trust else "",
+            project_truncated=self._project_notices(),
         )
 
 

@@ -56,6 +56,11 @@ class SessionReady:
 
     session_id: str
     model: str = ""
+    #: One line per project instruction file the budget cut. A project file is the most
+    #: authoritative text in the prompt -- measured, a workdir with one loads a skill 6%
+    #: of the time against 18% without, because it already answers what a skill would --
+    #: and losing two thirds of it used to be entirely silent.
+    project_truncated: tuple[str, ...] = ()
     skill_count: int = 0
     memory_entries: int = 0
     tools: int = 0

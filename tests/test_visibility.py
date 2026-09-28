@@ -323,6 +323,30 @@ class TestSessionAnnouncement:
 
             assert "lan/Qwen3.8-27B" in list(app.query(SessionCard))[-1].card_text
 
+    async def test_the_card_names_a_truncated_project_file(
+        self, runtime: Runtime
+    ) -> None:
+        """The one item on this card the user may want to act on.
+
+        Losing two thirds of CLAUDE.md was entirely silent: no log the user reads, nothing
+        on screen. The fix -- trim the file, or raise `model.context_window_cap` -- is
+        theirs to make, so they have to be told it happened.
+        """
+        from ramp.tui.widgets import SessionCard
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._render(
+                ev.SessionReady(
+                    "s", tools=9,
+                    project_truncated=("CLAUDE.md truncated: 19,660 of 35,646 chars",),
+                )
+            )
+            await pilot.pause()
+
+            assert "19,660 of 35,646" in list(app.query(SessionCard))[-1].card_text
+
     async def test_the_card_says_so_when_no_model_is_assigned(
         self, runtime: Runtime
     ) -> None:

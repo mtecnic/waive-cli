@@ -623,3 +623,102 @@ class TestSkillIndexBudgetConfig:
             assert runtime.subagent_context_builder().skill_index_budget == 1234
         finally:
             await runtime.aclose()
+
+
+class TestProjectInstructionsAreNotSilentlyHalved:
+    """A project file is the strongest thing in the prompt, and most of it was thrown away.
+
+    Measured across 172 sessions that did real work: a workdir carrying CLAUDE.md or
+    AGENTS.md loaded a skill in 6% of them against 18% without, because the instructions
+    already answered what a skill would have. Then measured on this repo's own CLAUDE.md:
+    35,646 characters against a flat `MAX_FILE_CHARS = 12_000`, so **66% was discarded**
+    -- and what went was the half carrying the hard-won part, every numbered invariant
+    included. Nothing logged it and nothing told the user.
+    """
+
+    def test_the_budget_scales_with_the_window(self) -> None:
+        from ramp.context.project import CEILING_FILE_CHARS, MIN_FILE_CHARS, budget_for
+
+        assert budget_for(65_536, 3.0) > MIN_FILE_CHARS
+        assert budget_for(262_144, 3.0) <= CEILING_FILE_CHARS
+
+    def test_no_window_is_never_worse_than_the_old_fixed_cap(self) -> None:
+        """A caller that does not know the window must not lose ground."""
+        from ramp.context.project import MIN_FILE_CHARS, budget_for
+
+        assert budget_for(None, 3.0) == MIN_FILE_CHARS
+        assert budget_for(0, 3.0) == MIN_FILE_CHARS
+
+    def test_a_huge_window_cannot_let_one_file_eat_the_prompt(self) -> None:
+        from ramp.context.project import CEILING_FILE_CHARS, budget_for
+
+        assert budget_for(10_000_000, 3.0) == CEILING_FILE_CHARS
+
+    def test_truncation_is_reported_rather_than_silent(self, tmp_path: Path) -> None:
+        from ramp.context.project import load
+
+        (tmp_path / "CLAUDE.md").write_text("x" * 5_000, encoding="utf-8")
+
+        loaded = load(tmp_path, max_chars=1_000)
+
+        [cut] = loaded.truncated
+        assert cut.name == "CLAUDE.md"
+        assert (cut.kept, cut.total) == (1_000, 5_000)
+        assert "1,000 of 5,000" in cut.describe()
+
+    def test_a_file_that_fits_reports_nothing(self, tmp_path: Path) -> None:
+        from ramp.context.project import load
+
+        (tmp_path / "CLAUDE.md").write_text("short", encoding="utf-8")
+
+        assert load(tmp_path, max_chars=1_000).truncated == ()
+
+    def test_the_local_companion_is_read(self, tmp_path: Path) -> None:
+        """Where machine-specific truth lives -- LAN addresses, which box is which.
+
+        ramp read the tracked file and ignored its companion, so the facts most specific
+        to this machine were the ones it could not see.
+        """
+        from ramp.context.project import load
+
+        (tmp_path / "CLAUDE.md").write_text("tracked conventions", encoding="utf-8")
+        (tmp_path / "CLAUDE.local.md").write_text("the box is at 192.0.2.24", encoding="utf-8")
+
+        loaded = load(tmp_path)
+
+        assert set(loaded.files) == {"CLAUDE.md", "CLAUDE.local.md"}
+        assert "192.0.2.24" in loaded.render()
+
+    def test_the_companion_follows_its_own_file(self, tmp_path: Path) -> None:
+        """The private overlay refines the tracked file, so it comes after it."""
+        from ramp.context.project import load
+
+        (tmp_path / "AGENTS.md").write_text("tracked", encoding="utf-8")
+        (tmp_path / "AGENTS.local.md").write_text("private", encoding="utf-8")
+
+        assert list(load(tmp_path).files) == ["AGENTS.md", "AGENTS.local.md"]
+
+    def test_only_markdown_files_have_a_companion(self) -> None:
+        from ramp.context.project import companion
+
+        assert companion("CLAUDE.md") == "CLAUDE.local.md"
+        assert companion(".cursorrules") is None
+
+    async def test_the_builder_surfaces_what_it_cut(self, tmp_path: Path) -> None:
+        (tmp_path / "CLAUDE.md").write_text("y" * 30_000, encoding="utf-8")
+
+        builder = ContextBuilder(workdir=tmp_path, project_budget=5_000)
+        await builder.build()
+
+        assert builder.project_truncated == ("CLAUDE.md truncated: 5,000 of 30,000 chars",)
+
+    async def test_a_bigger_budget_reaches_further_into_the_file(self, tmp_path: Path) -> None:
+        """The whole point: the invariants section of this repo's CLAUDE.md sits past 12k."""
+        marker = "THE PART THAT USED TO BE DROPPED"
+        (tmp_path / "CLAUDE.md").write_text("z" * 15_000 + marker, encoding="utf-8")
+
+        small = await ContextBuilder(workdir=tmp_path, project_budget=12_000).build()
+        large = await ContextBuilder(workdir=tmp_path, project_budget=19_660).build()
+
+        assert marker not in small
+        assert marker in large

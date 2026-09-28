@@ -1645,3 +1645,52 @@ runs at 2–3%.
 1,048, deleting August's tool-call history. This analysis only worked because `messages` is
 not pruned. Seven days is the right window for `command_timings` and too short to ask the
 store what the agent spends its time on.
+
+## Two thirds of CLAUDE.md never reached the model (2026-09-28)
+
+Skills losing to project instructions (4.7% uptake, above) made the project file the most
+important text in the prompt. So it was worth measuring what actually arrives.
+`MAX_FILE_CHARS` was a flat 12,000 characters. This repo's CLAUDE.md is 35,646.
+
+**66% was discarded, silently, and the discarded part was the half that matters.** What
+survived was "What this is", "Commands", "Ground truth", "Architecture". What went was
+*Discovery*, *Delegation*, **every numbered invariant**, *TUI*, *Browser*, *Archive*,
+*Working here* and the extension ladder — `start_new_session=True`, the cancel token,
+git-spawns-in-one-place, render-before-believing, the three gate scripts. Precisely the
+hard-won, non-obvious knowledge that would otherwise justify a skill, cut mid-document
+with `[... truncated ...]` appended and no log line, nothing on screen, nothing anywhere.
+
+Three changes:
+
+1. **The cap is a share of the window, floored at the old value.** `WINDOW_SHARE = 10`,
+   chosen from arithmetic rather than feel: on the default 65,536-token cap it allows
+   19,660 characters, taking the frozen prompt from 39,458 to 47,898 — about 15,900
+   tokens, a quarter of the window — and still leaving near 33,000 tokens of conversation
+   once `max_response_tokens` has its floor. A sixth would have fitted this CLAUDE.md
+   almost whole and taken 30% of the window, which is too much for one document in a store
+   that recorded 273 context overflows in 52 minutes. Capped at 60,000 so a 262k box
+   cannot let one file crowd out memory, the skill index and the conversation.
+   Measured against `context_window_cap` when set, because that is the window the session
+   actually gets; otherwise the largest window any provider is *known* to serve, from
+   cache only — this runs while the prompt is being built and must not probe.
+
+2. **Truncation is reported.** `ProjectInstructions.truncated` carries it, the builder
+   logs it, and `SessionReady.project_truncated` puts it on the TUI session card and the
+   headless session line: `CLAUDE.md truncated: 19,660 of 35,646 chars`. The remedy —
+   trim the file, or raise `model.context_window_cap` — is the user's to choose, so they
+   have to know it happened. Headless prints it beside its own session line because it
+   never consumes `SessionReady` at all.
+
+3. **`*.local.md` companions are read.** `CLAUDE.md` → `CLAUDE.local.md`, straight after
+   the file it refines. Claude Code's convention, and where machine-specific truth lives;
+   ramp read the tracked file and ignored the companion, so the facts most specific to
+   *this* machine — which box is which, the LAN addresses — were the ones it could not
+   see. Markdown only: `.cursorrules` has no such convention.
+
+Net on this repo: `Discovery`, `Delegation` and the whole invariants section now arrive;
+`TUI`, `Browser`, `Archive`, `Working here` and the extension ladder still do not, and the
+session now says so. `CLAUDE.local.md` is loaded for the first time.
+
+**What is measured and what is not.** The mechanism is certain — the cap, what it cut, and
+that nothing reported it. That the truncation *caused* worse behaviour is inferred, not
+shown; proving it needs a paired run with and without, which this does not do.

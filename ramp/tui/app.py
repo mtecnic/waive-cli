@@ -1311,6 +1311,11 @@ class RampApp(App[None]):
             loaded.append(f"{mark('ops')} .rampignore")
         if ready.project_trust:
             loaded.append(f"{mark('ops')} project config {ready.project_trust}")
+        for note in ready.project_truncated:
+            # Its own line, not a chip in the row: this is the one item here the user may
+            # want to act on, and the fix (trim the file, raise `model.context_window_cap`)
+            # is theirs to make.
+            loaded.append(f"{mark('ops')} {note}")
         if ready.archive_pending >= 0:
             waiting = ready.archive_pending
             loaded.append(
