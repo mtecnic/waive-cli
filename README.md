@@ -5,24 +5,54 @@
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Licence](https://img.shields.io/github/license/mtecnic/ramp)](LICENSE)
 
-**Real Agents Maximizing Productivity** — a local-first agent harness for coding and
-systems work.
+### An agentic coding harness in the spirit of Claude Code, for the models you run yourself.
+
+**ramp** — *Real Agents Maximizing Productivity* — lives in your terminal, reads your
+code, edits it, runs your tests, fans work out to parallel subagents in their own git
+worktrees, and rolls back anything you don't like. The difference is where the thinking
+happens: on a vLLM or llama.cpp box on your desk or your LAN. No API bill, no code
+leaving the building, no rate limit but your GPU.
+
+```bash
+ramp setup    # find every model server on your network and give each one a job
+ramp tui      # start working
+```
 
 <!-- Screenshot recipe, when one is added: build a RampApp under app.run_test() as
      tests/test_visibility.py does, call app.save_screenshot to an SVG under docs/, and
      read the SVG's text rows back in a test so a stale image fails rather than lies. -->
 
-ramp runs an agent against models you host. Every local server speaks the
-OpenAI-compatible API, so adding one is a URL; Anthropic, Gemini (and Vertex) and
-Bedrock are spoken in their own dialects behind the same seam — one transport, one
-swappable dialect (a *wire*) per vendor — and the tests feed each wire the bytes the
-real API sent. It was built against a LAN of vLLM boxes — the
-largest a Qwen3.8-27B with a 262,144-token window — and a llama.cpp host, and most of
-what is in it is there because a specific run went wrong: the budget module exists
-because one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is
-derived from the window because 5,949 recorded tool calls showed what responses
-actually need. Hosted providers are one command away (`ramp providers add openrouter`),
-but the harness is tuned for hardware you own.
+## Why ramp
+
+- **Local-first, not local-tolerated.** Built day to day against a LAN of vLLM boxes and
+  a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup`
+  reads your network's neighbour table, finds every OpenAI-compatible server in under a
+  second, times each model, and proposes which one drives, which one runs subagents and
+  which one summarises.
+- **The workflow you already know.** A real TUI with markdown, collapsible tool output
+  and diffs; slash commands; plan mode; shift+tab to dial autonomy up or down;
+  `@screenshot.png` in a prompt; hooks; MCP servers; skills. It reads the `CLAUDE.md`,
+  `AGENTS.md` or `.cursorrules` your repo already has, and the skills already in
+  `~/.claude/skills`.
+- **Subagents that can't trample each other.** Hand out up to a dozen tasks in one
+  call. Readers investigate in parallel — on a different box than the main model when
+  you have one — and each writer works in its own git worktree, seeded from your
+  working tree, whose diff comes back as a patch.
+- **Undo for everything.** A checkpoint is taken before the first edit of every turn,
+  and `ramp undo` puts the tree back.
+- **Honest about context.** Local windows are finite and ramp treats them that way:
+  token counts come from the server's own tokenizer, room for the answer is reserved up
+  front, and a request that cannot fit is never sent.
+- **Fails over instead of falling over.** Every role is an ordered chain across boxes,
+  and a dead endpoint costs one slow request rather than every request. Hosted
+  providers — OpenRouter, OpenAI, Anthropic, Gemini, Vertex, Bedrock — slot in as a
+  fallback or a primary with one command.
+- **Works while you don't.** `ramp run --json` for scripts and CI, `ramp goal --until`
+  to keep going until a command passes, `ramp goal --metric` to climb a benchmark,
+  `ramp cron` and `ramp watch` for unattended work.
+- **Safe by construction.** Every tool call is journaled before it runs, secrets files
+  are unreadable in every mode, and a cloned repo's config cannot execute anything until
+  you `ramp trust` it.
 
 ## Quick start
 
@@ -39,56 +69,18 @@ ramp providers add openrouter             # or openai, anthropic, gemini, deepse
 
 The script installs uv if it is missing — asking first — syncs the environment from
 `uv.lock`, and links `.venv/bin/ramp` into `~/.local/bin`. `--dev` adds the test
-tooling and the chromium the browser tests drive, `--pip` skips uv entirely,
+tooling and the chromium the browser tests drive, `--pip` skips uv entirely, and
 `--uninstall` reverses all of it.
 
-`search_files` needs **ripgrep** on PATH; everything else is Python. The script checks
+The only non-Python requirement is **ripgrep**, for `search_files`. The installer checks
 for it and prints the install command rather than failing, and ramp does the same at
 the point of use: when something is missing — a package, a program, a shell command
-that came back `command not found` — it names the install command that fixes *this*
+that came back `command not found` — it names the command that fixes *this*
 environment, so the agent can act on it instead of guessing.
 
 Worked examples: [first-run](examples/first-run/), [providers](examples/providers/).
 
-## How a request flows
-
-```mermaid
-flowchart LR
-  P["prompt<br/>ramp run · ramp tui · cron"] --> A["session actor<br/>session/actor.py"]
-  A --> L["agent loop<br/>agent/loop.py"]
-  L --> B["budget<br/>session/budget.py"]
-  B --> C["role chain<br/>provider/fallback.py"]
-  C --> E["endpoint + wire<br/>provider/endpoint.py · provider/wire/*"]
-  E --> S["stream parser<br/>provider/stream.py · eventstream.py"]
-  S --> V["events<br/>session/events.py"]
-  V --> R1["TUI<br/>tui/app.py"]
-  V --> R2["--json<br/>cli/jsonl.py"]
-  V --> R3["headless<br/>cli/headless.py"]
-  L --> T["tool call"]
-  T --> PM["permission<br/>permission/manager.py"]
-  PM --> H["hooks<br/>tool/hooks.py"]
-  H --> I["durable inbox<br/>session/store.py"]
-  I --> X["execute<br/>tool/registry.py"]
-  X --> L
-```
-
-A prompt from `cli/main.py` reaches a session, and a session is an asyncio actor: it
-owns its state, takes commands on one queue and publishes typed events on another.
-There are no locks anywhere in `ramp/session/`. The loop asks `session/budget.py`
-whether the request fits before it is built, picks the chain for the role, and streams
-through the endpoint and the wire that dialect needs. The parser turns bytes into
-events, and every renderer — the TUI, `--json`, the headless printer — consumes the
-same event stream, so what you see in one you can parse in another.
-
-A tool call takes the second leg: the registry resolves it, the permission manager
-decides or asks, hooks may block it, the call is written to the durable inbox as
-`executing`, and only then does it run. Interrupted calls are reported on restart, not
-replayed.
-
-Worked examples: [headless-and-json](examples/headless-and-json/),
-[tui-basics](examples/tui-basics/).
-
-## What it does
+## What's in the box
 
 - **Edits code with 20 built-in tools** (`ramp tools` lists the 17 a default run
   offers; `delegate`, `exit_plan` and `ask_user` are withheld until something wires
@@ -134,6 +126,44 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 - **Runs unattended.** `ramp cron` for a schedule, `ramp watch` for file changes; both
   take prompts that must be self-contained, because nobody is there to answer a
   question. ([cron](examples/cron/))
+
+## How a request flows
+
+```mermaid
+flowchart LR
+  P["prompt<br/>ramp run · ramp tui · cron"] --> A["session actor<br/>session/actor.py"]
+  A --> L["agent loop<br/>agent/loop.py"]
+  L --> B["budget<br/>session/budget.py"]
+  B --> C["role chain<br/>provider/fallback.py"]
+  C --> E["endpoint + wire<br/>provider/endpoint.py · provider/wire/*"]
+  E --> S["stream parser<br/>provider/stream.py · eventstream.py"]
+  S --> V["events<br/>session/events.py"]
+  V --> R1["TUI<br/>tui/app.py"]
+  V --> R2["--json<br/>cli/jsonl.py"]
+  V --> R3["headless<br/>cli/headless.py"]
+  L --> T["tool call"]
+  T --> PM["permission<br/>permission/manager.py"]
+  PM --> H["hooks<br/>tool/hooks.py"]
+  H --> I["durable inbox<br/>session/store.py"]
+  I --> X["execute<br/>tool/registry.py"]
+  X --> L
+```
+
+A prompt from `cli/main.py` reaches a session, and a session is an asyncio actor: it
+owns its state, takes commands on one queue and publishes typed events on another.
+There are no locks anywhere in `ramp/session/`. The loop asks `session/budget.py`
+whether the request fits before it is built, picks the chain for the role, and streams
+through the endpoint and the wire that dialect needs. The parser turns bytes into
+events, and every renderer — the TUI, `--json`, the headless printer — consumes the
+same event stream, so what you see in one you can parse in another.
+
+A tool call takes the second leg: the registry resolves it, the permission manager
+decides or asks, hooks may block it, the call is written to the durable inbox as
+`executing`, and only then does it run. Interrupted calls are reported on restart, not
+replayed.
+
+Worked examples: [headless-and-json](examples/headless-and-json/),
+[tui-basics](examples/tui-basics/).
 
 ## Providers, models and roles
 
@@ -452,7 +482,10 @@ Worked examples: [providers](examples/providers/), [hooks](examples/hooks/),
 
 ## Design choices
 
-Each of these was decided against something that happened.
+Most of ramp exists because a specific run went wrong. The budget module exists because
+one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is derived
+from the window because 5,949 recorded tool calls showed what responses actually need.
+Each choice below was decided against something that happened.
 
 **The provider seam is the byte stream.** Tests feed recorded SSE bytes through the
 real parser; a fake that sits above it and yields ready-made chunks proves nothing. The
@@ -683,7 +716,7 @@ Design was studied in these projects and rebuilt here. None of their source is i
 | `web-fetch` | FEUAZUR | [hermes-agent/optional-skills/research/scrapling](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/scrapling) | MIT |
 | `web-search` | gamedevCloudy | [hermes-agent/optional-skills/research/duckduckgo-search](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/duckduckgo-search) | MIT |
 
-The other 8 — `background-services`, `checkpoints-and-undo`, `delegating-work`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are ramp's own.
+The other 10 — `background-services`, `checking-deliverables`, `checkpoints-and-undo`, `delegating-work`, `external-side-effects`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are ramp's own.
 
 ### Dependencies and standards
 
