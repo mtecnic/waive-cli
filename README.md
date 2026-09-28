@@ -118,7 +118,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
   through `memory`, `ramp memory distill` to ask what a finished session taught, and an
   append-only JSONL archive in a git repo you own.
   ([memory-and-distill](examples/memory-and-distill/), [archive](examples/archive/))
-- **Reads procedures instead of being told them.** 39 packaged skills, plus anything
+- **Reads procedures instead of being told them.** 41 packaged skills, plus anything
   in `~/.claude/skills`, `~/.agents/skills`, `~/.openclaw/skills` and `.ramp/skills`.
   Only the index is in the system prompt; a body is fetched when a task matches it.
   `ramp skills add` fetches, scans, shows you the diff, and installs when you say so.
@@ -621,7 +621,7 @@ rebuilt, and each is labelled where it sits: the recorded provider traffic under
 `tests/fixtures/native/` is byte-for-byte from opencode (MIT; its `SOURCE.txt` names
 every file and the cassette it came from); the AWS SigV4 test vectors are from
 awslabs/aws-c-auth; `ramp/file/documents.py` is adapted from Sorted's document
-converter; and 31 of the 39 packaged skills are other people's work, shipped with
+converter; and 31 of the 41 packaged skills are other people's work, shipped with
 author, licence and source in each file's frontmatter. One prompt — the memory
 distillation review — borrows its wording nearly verbatim from Hermes Agent's
 `background_review.py`. Nothing else in the tree is copied, and a test checks that
@@ -648,7 +648,7 @@ Design was studied in these projects and rebuilt here. None of their source is i
 
 ### Skills in the box
 
-31 of the 39 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
+31 of the 41 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
 
 | Skill | Author | Source | Licence |
 |---|---|---|---|

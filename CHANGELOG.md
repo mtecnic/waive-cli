@@ -8,6 +8,12 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- Two skills the recorded history argued for, and no more. `external-side-effects` guards
+  what `ramp undo` cannot reverse once it has left the machine; `checking-deliverables` is
+  verification for work with no test suite. A twenty-skill proposal was measured against
+  487 sessions and 14,340 tool calls first: 88% of calls are terminal/read/patch/search,
+  there is no data, document or SQL work in the history at all, and — the number that
+  settled it — 23 of 487 sessions ever loaded a skill.
 - **One command for models.** `/model` opens a manager listing every reachable model with
   its context window, the roles it holds and its endpoint, plus a row per provider that
   did not answer. `enter` uses one for this session, `m`/`b`/`k` save it as main /
@@ -61,6 +67,14 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- The skill index degraded in one step instead of three. `writing-skills` requires
+  descriptions under 70 characters and every shipped skill keeps to it, so the "short"
+  tier rendered identically to the full one and going one character over budget replaced
+  every description with a bare name — measured, 3,078 characters to 789. A real middle
+  tier at 40 characters makes that 2,347.
+- Six packaged skills removed: three debugging skills and two simplification skills were
+  the same job twice over, admitted because each import was diffed against ramp's own set
+  and never against the other import in the same commit.
 - A tidy-up could leave a config that would not load. An emptied `providers:` or `model:`
   key reads as `None`, and both fields want a list or a mapping, so pydantic rejects the
   whole file — *"Input should be a valid dictionary"*. Removing the last entry now takes

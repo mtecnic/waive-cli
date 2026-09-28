@@ -47,6 +47,16 @@ MAX_DEPTH = 4
 # SHORT_DESCRIPTION, which is what the index falls back to when the budget is tight.
 MAX_DESCRIPTION = 160
 SHORT_DESCRIPTION = 70
+#: The tier between "short" and nothing at all. It exists because the one above it did
+#: not: `writing-skills` requires a description under 70 characters and every shipped
+#: skill keeps to it, so `summarise(desc, 160)` and `summarise(desc, 70)` returned the
+#: same string and the middle tier was a no-op. Measured on the shipped 39: at a budget
+#: of 3,100 the index was 3,078 characters of full descriptions, and at 3,000 it was 789
+#: characters of bare names -- one character over the line cost every description in the
+#: catalogue. 40 is under the floor `writing-skills` asks for, so it is always a real
+#: reduction, and a 40-character cut still carries the routing trigger that a description
+#: is supposed to lead with.
+TERSE_DESCRIPTION = 40
 #: The shortest a sentence cut may be before a word cut is used instead.
 MIN_SENTENCE = 40
 
@@ -265,15 +275,20 @@ class SkillManager:
     def index(self, budget: int) -> str:
         """The catalogue that goes in the system prompt.
 
-        Three tiers: full descriptions, then short ones, then bare names -- never a
-        silently dropped tail, because a model that cannot see a skill exists will
-        never ask for it.
+        Tiers, widest first, then bare names -- never a silently dropped tail, because a
+        model that cannot see a skill exists will never ask for it.
+
+        `TERSE_DESCRIPTION` is what makes the degradation gradual rather than a cliff. It
+        shipped with two tiers that rendered identically (see that constant), so going one
+        character over budget replaced every description with a bare name. The tiers must
+        stay strictly decreasing in width for this loop to mean anything: a tier that
+        cannot be narrower than the one above it is a tier that never fires.
         """
         skills = self.load()
         if not skills:
             return ""
 
-        for limit in (MAX_DESCRIPTION, SHORT_DESCRIPTION):
+        for limit in (MAX_DESCRIPTION, SHORT_DESCRIPTION, TERSE_DESCRIPTION):
             lines = [s.index_line(limit) for s in skills]
             if sum(len(line) + 1 for line in lines) <= budget:
                 return "\n".join(lines)

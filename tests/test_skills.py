@@ -14,7 +14,13 @@ from pathlib import Path
 import pytest
 
 from ramp.cli.runtime import DEFAULT_SKILL_PATHS, PACKAGED_SKILLS
-from ramp.context.skills import SHORT_DESCRIPTION, SkillManager, parse_skill
+from ramp.context.skills import (
+    MAX_DESCRIPTION,
+    SHORT_DESCRIPTION,
+    TERSE_DESCRIPTION,
+    SkillManager,
+    parse_skill,
+)
 
 # Tools ramp does not have. A shipped skill telling the model to call one of these is a
 # porting mistake -- the corpora were written for agents with a different tool surface.
@@ -166,3 +172,65 @@ class TestRealCorpora:
         """Read in place rather than copied. A copy is a fork that goes stale."""
         names = {p.parent.name for p in DEFAULT_SKILL_PATHS}
         assert {".claude", ".agents", ".openclaw"} <= names
+
+
+class TestGoingOverBudgetIsAStepNotACliff:
+    """The index degraded from full descriptions straight to bare names.
+
+    `writing-skills` requires a description under 70 characters and every shipped skill
+    keeps to it, so `summarise(desc, 160)` and `summarise(desc, 70)` returned the same
+    string: the middle tier was a no-op. Measured on the shipped set, a budget of 3,100
+    gave 3,078 characters of descriptions and 3,000 gave 789 characters of bare names --
+    one character over the line cost every description in the catalogue, which is the
+    opposite of graceful.
+    """
+
+    @staticmethod
+    def _manager() -> SkillManager:
+        return SkillManager([PACKAGED_SKILLS])
+
+    def test_the_tiers_are_strictly_narrower_each_time(self) -> None:
+        """A tier that cannot be narrower than the one above it never fires."""
+        assert MAX_DESCRIPTION > SHORT_DESCRIPTION > TERSE_DESCRIPTION
+
+    def test_the_terse_tier_is_under_what_the_shipped_set_uses(self) -> None:
+        """The reason the old middle tier did nothing: it was above every description.
+
+        `test_descriptions_fit_the_index` holds the shipped set at or under
+        SHORT_DESCRIPTION, so a tier at that width can only ever be a no-op.
+        """
+        assert TERSE_DESCRIPTION < SHORT_DESCRIPTION
+
+    def test_one_char_over_budget_keeps_the_descriptions(self) -> None:
+        manager = self._manager()
+        full = manager.index(100_000)
+        assert " — " in full
+
+        squeezed = manager.index(len(full) - 1)
+
+        assert "Descriptions omitted" not in squeezed, (
+            "going one character over dropped every description"
+        )
+        assert " — " in squeezed
+        assert len(squeezed) < len(full)
+
+    def test_the_terse_tier_keeps_more_than_half_the_index(self) -> None:
+        """Measured: 2,347 characters instead of 789. The point of the tier."""
+        manager = self._manager()
+        full = manager.index(100_000)
+        skills = manager.load()
+
+        terse = manager.index(len(full) - 1)
+        names = len(", ".join(s.name for s in skills))
+
+        assert len(terse) > 2 * names
+
+    def test_a_budget_below_every_tier_still_names_every_skill(self) -> None:
+        """Never a silently dropped tail: a skill the model cannot see is never asked for."""
+        manager = self._manager()
+
+        bare = manager.index(50)
+
+        assert "Descriptions omitted" in bare
+        for skill in manager.load():
+            assert skill.name in bare

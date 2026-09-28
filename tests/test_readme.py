@@ -72,8 +72,10 @@ EXAMPLES = (
 NATIVE_SKILLS = frozenset(
     {
         "background-services",
+        "checking-deliverables",
         "checkpoints-and-undo",
         "delegating-work",
+        "external-side-effects",
         "harness-principles",
         "python-testing",
         "recalling-past-work",

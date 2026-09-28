@@ -1588,3 +1588,60 @@ third-party npx tool requiring Node, for something `ramp mcp add/list/login` doe
 natively. A skill whose subject the harness already owns is worse than a missing one --
 the index offers it as an option, and taking it installs a dependency to reach a worse
 version of a built-in. Six out, 39 left.
+
+## The index had two tiers, not three, and two skills the history asked for (2026-09-28)
+
+`SkillManager.index` degraded in "three tiers: full descriptions, then short ones, then
+bare names". It had two. `writing-skills` requires a description under 70 characters and
+every shipped skill keeps to it — a test enforces that — so `summarise(desc, 160)` and
+`summarise(desc, 70)` return the same string and the middle tier was a no-op. Measured on
+the shipped set: **budget 3,100 gave 3,078 characters of descriptions, budget 3,000 gave
+789 characters of bare names.** One character over the line cost every description in the
+catalogue, which is the opposite of graceful.
+
+`TERSE_DESCRIPTION = 40` is the real middle tier, chosen *below* the floor the shipped set
+holds to so it is always an actual reduction. Same measurement now: budget 3,000 gives
+2,347 characters — 24% lost instead of 74%. Two of the five new tests fail with the tier
+removed, which is what makes them worth keeping; and the invariant they pin is that the
+tiers stay strictly decreasing in width, because a tier no narrower than the one above it
+never fires.
+
+### Which skills the history actually asked for
+
+The proposal was twenty new skills. Mining 487 sessions and 14,340 recorded tool calls
+argued for two, and against most of the rest:
+
+```
+terminal 48.2%   read_file 19.7%   patch 13.7%   search_files 6.4%     = 88%
+browser 1.7%     web_search 0.6%   web_fetch 0.3%    skill 0.24%
+```
+
+There is **no data, document, chart or SQL work anywhere in the history**, so the Data,
+Documents and Integrations groups — thirteen of the twenty — targeted work with zero
+footprint. That is not proof they are unwanted: this machine has only ever used ramp to
+build ramp. It is proof they would be written from imagination, and `writing-skills` says
+pitfalls earn a skill its place, which requires having hit them.
+
+**The number that outranks the list: 23 of 487 sessions (4.7%) ever loaded a skill**, and
+of the 39 packaged, eight were loaded at all. The most-loaded skills are the user's own
+profile skills, not the shipped corpus. Adding twenty to a mechanism invoked in one turn
+in four hundred is optimising the wrong variable; why the existing set does not load is
+the prior question, and it is not answered here.
+
+So `external-side-effects` and `checking-deliverables`, and only those. They are writable
+without the scar because they guard *categories of harm* rather than encode a procedure:
+what `ramp undo` cannot reverse once it has left the machine, and how to verify a
+deliverable when there is no test suite to run. Both are native (no `source:`), both scan
+clean under `skill_guard`, and the index sits at 3,252 of 6,000 with room for ~34 more
+lines.
+
+Two alarms raised alongside the proposal were checked and are already closed:
+`exit_plan`'s 62% failure rate is 19 identical `title: Field required` calls from
+2026-09-11, fixed since (`title` defaults to `""`, and the comment there records that
+incident); `patch`'s 11.4% lifetime rate hides two August spikes at 22% and 27% and now
+runs at 2–3%.
+
+**A cost worth recording:** the `prune_inbox` fix took `durable_inbox` from 13,795 rows to
+1,048, deleting August's tool-call history. This analysis only worked because `messages` is
+not pruned. Seven days is the right window for `command_timings` and too short to ask the
+store what the agent spends its time on.
