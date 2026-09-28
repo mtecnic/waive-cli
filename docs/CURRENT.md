@@ -1782,3 +1782,59 @@ would make headroom for main. It is not: subagent prompts are byte-identical wit
 session, so the cost was paid once per session and cache-discounted on hosted providers.
 This is worth doing because a prompt built to be thin should be thin, not because it buys
 main anything.
+
+## Subagents were blocked from reading (2026-09-28)
+
+Asked how to make subagents better, the store answered. They do fire, they do overlap, and
+they do real work — 140 subagent sessions across 487, median 17 messages and 60 seconds,
+149 pairs whose spans genuinely overlap, up to six starting in the same minute. 73% of
+their 2,062 tool calls are reads, which is what delegation is for.
+
+But `terminal` failed **163 of 456 times inside a subagent — 35.7%, against 6.5% in
+main** — and 146 of those were one thing:
+
+```
+$ wc -l src/core/*.ts src/data/*.ts     -> permission_denied
+$ sed -n 290,340p src/config.ts         -> permission_denied
+$ find src -type f | xargs wc -l        -> permission_denied
+```
+
+Every one a read, refused by the read-only shell allowlist, in a subagent whose whole
+purpose is reading.
+
+**The first diagnosis was wrong and worth recording.** It looked like plan mode leaking
+into subagents, and the conclusion was "the gate is redundant, a reader cannot mutate
+anyway". It can: `terminal` is a mutation vector — `rm`, `>` — so the allowlist is the
+*only* thing stopping a read-only subagent from writing through the shell. Removing it
+would have been a real hole. The gate was right; the list was too strict.
+
+`sed` and `xargs` became **gates rather than bans**, the same move `pip`, `uv` and `npm`
+made on 2026-09-11 — and `sed` was sitting on a banned list whose own comment gave the
+reason to gate it: *"sed writes with -i"*. True, and narrow:
+
+- `sed` is refused on `-i`/`--in-place` and on a `w`/`W` command, including the `s///w`
+  flag. Everything else it does prints to stdout. The refusal used to offer `read_file`
+  with offset/limit, which cannot be piped — so there was no allowed way to read a line
+  range inside a pipeline at all.
+- `xargs` is read-only exactly when the command it runs is, decided by asking
+  `_words_reason` about the argv it will execute. `find … | xargs wc -l` passes,
+  `xargs rm` does not, and it cannot become a hole in the list it is checked against.
+  `_words_reason` was factored out of `_segment_reason` rather than copied, because two
+  answers to "is this program allowed" is exactly the drift the duplication gate catches.
+
+**Replayed against the 146 recorded refusals, 84 now pass (58%).** The remaining 62 are
+genuinely write-capable: `python3 -c` (12), `$(...)` (9), `for` loops (7), `node -e` (6),
+heredocs (5), and a handful of `dpkg`, `awk`, `curl` and file redirects. Correct refusals.
+
+**And the refusal was lying.** `ToolContext.read_only` is set by plan mode *and* by a
+read-only subagent, so all 146 were told *"plan mode is active… anything that writes waits
+until the plan is approved"* — in sessions where nobody was planning and no plan was
+coming. The first fix inferred the difference from `plan_handler` being wired, which works
+in production and is the same mistake one level up: a field standing in for a fact it does
+not state. `ToolContext.read_only_reason` states it, and a subagent's errand now gets its
+own wording, including what *does* work.
+
+Two things checked and found already fixed, rather than fixed twice: `at most 3 subagents
+at once (got 9)` and `a subagent cannot delegate again` are all August, closed by
+`MAX_TASKS = 12` with a queueing semaphore and by `requires_handler = "delegator"` hiding
+the tool. Dating the failures before acting on them is the whole reason to look.

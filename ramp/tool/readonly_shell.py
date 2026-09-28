@@ -60,6 +60,7 @@ the job.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -83,6 +84,11 @@ READ_ONLY_PROGRAMS = frozenset({
     "ls", "dir", "tree", "find", "realpath", "basename", "dirname", "pwd",
     "grep", "egrep", "fgrep", "rg", "ag", "ack",
     "diff", "cmp", "comm", "sort", "uniq", "cut", "column",
+    # Both subcommand-gated below. `sed` prints unless asked to write, and `xargs` is
+    # read-only exactly when the command it runs is -- refusing the programs outright
+    # cost 146 of the 163 shell refusals a read-only subagent hit, nearly all of them
+    # `sed -n <range>p` and `find … | xargs wc -l`.
+    "sed", "xargs",
     "echo", "printf", "date", "env", "printenv", "which", "type", "whoami", "uname",
     "python3", "python", "node",  # only with a flag that cannot write; see below
     "git", "hg", "svn",           # subcommand-gated below
@@ -189,8 +195,8 @@ ALTERNATIVES = {
     "node": "to check an installed package run `npm ls <name>`; to read a file use `read_file`",
     "curl": "to fetch a URL use the `web_fetch` tool",
     "wget": "to fetch a URL use the `web_fetch` tool",
-    "sed": "to read a line range use `read_file` with `offset` and `limit`; to filter a "
-           "pipeline use `grep` or `cut`",
+    "sed": "reading with `sed` is fine (`sed -n '1,20p' f`); only `-i` and a `w` "
+           "command write -- to edit a file use `patch` once the plan is approved",
     "awk": "to filter a pipeline use `grep`, `cut`, `sort` or `column`; to read a file use "
            "`read_file`, to search one use `search_files`",
     "tee": "writing waits for the plan; to read use `read_file`",
@@ -376,6 +382,58 @@ def _check_gh(words: tuple[str, ...]) -> str | None:
     return f"'gh {group}' is not on the read-only list"
 
 
+#: How `sed` writes: in place, or with a `w`/`W` command, or a `w` flag on a
+#: substitution. Everything else it does prints to stdout, which is reading.
+_SED_WRITE_FLAGS = ("-i", "--in-place")
+_SED_WRITE_COMMAND = re.compile(r"(?:^|[;{])\s*[wW]\s|/[a-zA-Z0-9]*[wW]\s*\S")
+
+
+def _check_sed(words: tuple[str, ...]) -> str | None:
+    """`sed` reads unless it is asked to write, and it usually is not.
+
+    Refused outright before this, which cost 146 of the 163 shell refusals a read-only
+    subagent hit -- `sed -n 290,340p file` is how you read a line range inside a
+    pipeline, and the alternative offered (`read_file` with offset/limit) cannot be
+    piped. The three write forms are narrow and detectable, so the gate is on those
+    rather than on the program.
+    """
+    for word in words[1:]:
+        if word.startswith(_SED_WRITE_FLAGS[0]) or word == _SED_WRITE_FLAGS[1]:
+            return "'sed -i' edits files in place"
+    scripts = [w for w in words[1:] if not w.startswith("-")]
+    if any(_SED_WRITE_COMMAND.search(script) for script in scripts):
+        return "that 'sed' script has a 'w' command, which writes a file"
+    return None
+
+
+#: `xargs` flags that take a value, so the program it runs is not mistaken for one.
+_XARGS_VALUE_FLAGS = frozenset({"-n", "-I", "-i", "-P", "-d", "-L", "-a", "-E", "-s", "-e"})
+
+
+def _check_xargs(words: tuple[str, ...]) -> str | None:
+    """`xargs` is read-only exactly when the command it runs is.
+
+    `find src -type f | xargs wc -l` is a read; `xargs rm` is not. Refusing the program
+    outright refused both, and the read is the common one -- it appeared in the measured
+    subagent failures. Judged by asking `_words_reason` about the argv xargs will
+    execute, so xargs can never be a hole in the list it is checked against.
+    """
+    rest = list(words[1:])
+    while rest:
+        word = rest[0]
+        if not word.startswith("-"):
+            break
+        rest.pop(0)
+        base = word.split("=", 1)[0]
+        if base in _XARGS_VALUE_FLAGS and "=" not in word and rest:
+            rest.pop(0)
+    if not rest:
+        return None  # bare xargs runs `echo`
+    if (why := _words_reason(rest)) is not None:
+        return f"'xargs' would run it: {why}"
+    return None
+
+
 #: program -> the checker that decides its subcommand. A dict rather than an if-chain
 #: because the chain is what let `hg` and `svn` sit in READ_ONLY_PROGRAMS under a comment
 #: claiming they were gated while nothing gated them: here, being listed IS being gated,
@@ -392,6 +450,8 @@ _GATES: dict[str, Callable[[str, tuple[str, ...]], str | None]] = {
     "tmux": lambda _program, words: _check_tmux(words),
     "screen": lambda _program, words: _check_screen(words),
     "command": lambda _program, words: _check_command_builtin(words),
+    "sed": lambda _program, words: _check_sed(words),
+    "xargs": lambda _program, words: _check_xargs(words),
 }
 
 #: The subcommand-gated names, for anything that has to describe the policy.
@@ -409,12 +469,24 @@ def _segment_reason(segment: Segment) -> str | None:
         # `VAR=x cmd` was judged on the program; a bare assignment has none.
         return "a bare assignment changes the shell's state" if segment.assignments else None
 
+    return _words_reason(words)
+
+
+def _words_reason(words: tuple[str, ...] | list[str]) -> str | None:
+    """Why this argv is not read-only. Shared with `_check_xargs`, which runs one.
+
+    Factored rather than copied: `xargs` has to ask the same question about the command
+    it will execute, and two copies of "is this program allowed" is exactly the drift
+    `scripts/duplication.py` exists to catch.
+    """
+    if not words:
+        return None
     program = words[0].rsplit("/", 1)[-1]
     if program not in READ_ONLY_PROGRAMS:
         return f"'{program}' is not on the read-only list"
 
     if (gate := _GATES.get(program)) is not None:
-        return gate(program, words)
+        return gate(program, tuple(words))
 
     if program in VERSION_ONLY_INTERPRETERS:
         if words[1:] and all(w in SAFE_INTERPRETER_FLAGS for w in words[1:]):
@@ -510,15 +582,28 @@ def _quote(parts: tuple[str, ...]) -> str:
     return f"{listed} (+{extra} more)" if extra > 0 else listed
 
 
-def refusal(command: str) -> str:
+def refusal(command: str, *, planning: bool = True) -> str:
     """What the model is told, and what to do instead.
 
     The parts that passed are named, because the next command is only as good as what
     this one said: a model told one word of a five-part failure retries by deletion.
+
+    ``planning`` picks the reason, because there are two and this module cannot see
+    which. `ToolContext.read_only` is set both by plan mode and by a read-only subagent,
+    so the message asserted "plan mode is active" to subagents whose parent was not
+    planning at all -- 146 refusals told a reader to wait for a plan that did not exist.
+    The caller knows: a plan handler is wired in plan mode and is None for a subagent.
     """
     verdict = explain(command)
-    lead = "plan mode is active, so the shell is limited to commands that only read."
-    tail = "Anything that writes waits until the plan is approved."
+    if planning:
+        lead = "plan mode is active, so the shell is limited to commands that only read."
+        tail = "Anything that writes waits until the plan is approved."
+    else:
+        lead = "this is a read-only errand, so the shell is limited to commands that only read."
+        tail = (
+            "Report what you found instead; the parent makes the changes. Reading is "
+            "fine: `sed -n`, `grep`, `wc`, `find … | xargs wc -l` all pass."
+        )
 
     if verdict.blocker is not None:
         lines = command.strip().splitlines()

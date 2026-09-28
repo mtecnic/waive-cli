@@ -118,8 +118,14 @@ class TerminalTool(ToolBase[TerminalInput]):
 
     async def run(self, args: TerminalInput, context: ToolContext) -> ToolResult:
         if context.read_only and not readonly_shell.is_read_only(args.command):
+            # `read_only` is set by plan mode *and* by a read-only subagent, and the
+            # context says which: without it a reader was told 146 times that "plan mode
+            # is active" and to wait for a plan nobody was writing.
             raise ToolError(
-                ToolErrorKind.PERMISSION_DENIED, readonly_shell.refusal(args.command)
+                ToolErrorKind.PERMISSION_DENIED,
+                readonly_shell.refusal(
+                    args.command, planning=context.read_only_reason != "errand"
+                ),
             )
 
         session = context.terminal

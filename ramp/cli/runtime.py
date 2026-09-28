@@ -942,6 +942,7 @@ class Runtime:
         context = self.tool_context(
             session_id, read_only=tree is None, delegate=False, workdir=workdir,
             plan_handler=None, ask_handler=None,
+            read_only_reason="errand",
             scratch_dir=self._subagent_scratch.get(session_id),
         )
         return AgentLoop(
@@ -1101,6 +1102,7 @@ class Runtime:
         workdir: Path | None = None,
         plan_handler: Any | str = "inherit",
         ask_handler: Any | str = "inherit",
+        read_only_reason: str = "plan",
         scratch_dir: Path | None = None,
     ) -> ToolContext:
         """Assemble one tool context.
@@ -1117,6 +1119,7 @@ class Runtime:
         scratch = scratch_dir or self.scratch_dir_for(session_id)
         return ToolContext(
             plan_handler=handler,
+            read_only_reason=read_only_reason,
             ask_handler=asker,
             config=self.config,
             session_id=session_id,

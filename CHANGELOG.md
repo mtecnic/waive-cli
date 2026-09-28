@@ -67,6 +67,16 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- Read-only subagents could barely use the shell. `terminal` failed 35.7% of the time
+  inside one against 6.5% in main, and 146 of the 163 failures were reads refused by the
+  allowlist — `wc -l`, `sed -n <range>p`, `find … | xargs wc -l`. `sed` and `xargs` are
+  now gated rather than banned (refused only on `sed -i`, a `sed` `w` command, and an
+  `xargs` whose command is not itself read-only); replayed against the recorded failures,
+  84 of 146 now pass. The gate itself stays: `terminal` is a mutation vector, so it is the
+  only thing stopping a reader from writing through the shell.
+- The shell refusal told read-only subagents that "plan mode is active" and to wait for
+  the plan to be approved, in sessions where nobody was planning. `ToolContext` now states
+  which of the two set `read_only`.
 - A read-only subagent's prompt is actually thin. Its memory and skill index were stripped
   for cost while project instructions were not, so they were 20,393 of its 23,575
   characters — 86% of a prompt designed to be cheap — and grew when the project budget

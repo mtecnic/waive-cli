@@ -18,6 +18,8 @@ write during the one mode whose entire promise is that nothing gets written.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from ramp.tool.readonly_shell import (
@@ -182,10 +184,14 @@ class TestTheListItself:
         # `pip`, `uv` and `npm` left this list on 2026-09-11 and joined GATED_PROGRAMS:
         # they read under one verb and write under another, exactly like git, and
         # refusing the whole program refused `pip show` along with `pip install`.
+        # `sed` left on 2026-09-28 for the same reason this comment used to give for
+        # keeping it -- "sed writes with -i" is true and is a gate, not a ban; refusing
+        # the program refused `sed -n 1,20p` too, which was 146 of the 163 shell
+        # refusals a read-only subagent hit.
         # The rest stay off: curl/wget write with -o and fetching is web_fetch's job,
-        # sed writes with -i, awk and tee write through syntax this cannot see.
+        # awk and tee write through syntax this cannot see.
         for banned in ("rm", "mv", "cp", "dd", "mkdir", "touch", "chmod", "chown",
-                       "curl", "wget", "make", "tee", "sed", "awk", "dpkg", "ldd"):
+                       "curl", "wget", "make", "tee", "awk", "dpkg", "ldd"):
             assert banned not in READ_ONLY_PROGRAMS, f"{banned} can write"
 
     def test_every_gated_name_is_on_the_list_it_gates(self) -> None:
@@ -275,9 +281,15 @@ GATED_WRITES = [
     # The whole point of the builtin is to run a program past every function and
     # alias, which is exactly what plan mode withholds.
     "command rm -rf build",
+    # `sed` and `xargs` are gated rather than banned: each reads in its common form
+    # and writes in a narrow one.
+    "sed -i 's/a/b/' f.ts",
+    "xargs rm",
 ]
 
 GATED_READS = [
+    "sed -n '1,20p' f.ts",
+    "xargs wc -l",
     "git log --oneline -5",
     "gh pr view 42",
     "hg log",
@@ -355,6 +367,10 @@ class TestTheSeptemberCorpus:
         "ss -ltnp 2>/dev/null | head",
         "od -c /usr/bin/tmux | head -2",
         "xxd -l 16 /usr/bin/tmux",
+        # Joined 2026-09-28 from the *subagent* corpus rather than this session: reading
+        # a line range in a pipeline had no allowed form, and `read_file` cannot be
+        # piped. This exact line was refused in the store.
+        "sed -n 95,150p PLAN.md",
     ])
     def test_wrongly_denied_commands_now_allow(self, command: str) -> None:
         assert is_read_only(command), check_read_only(command)
@@ -370,7 +386,7 @@ class TestTheSeptemberCorpus:
     @pytest.mark.parametrize("command,alternative", [
         ("curl https://example.test/x", "web_fetch"),
         ("wget https://example.test/x", "web_fetch"),
-        ("sed -n 95,150p PLAN.md", "read_file"),
+
         ("node -e 'console.log(1)'", "npm ls"),
     ])
     def test_a_refusal_names_the_tool_that_does_the_job(
@@ -461,3 +477,105 @@ class TestThePromptSaysWhatTheGateDoes:
         listed = text.split("allow-listed while planning: ")[1].split(".")[0]
         for banned in ("rm", "curl", "sed", "tee", "make"):
             assert f" {banned}," not in listed and not listed.startswith(f"{banned},")
+
+
+class TestReadingWithSedAndXargs:
+    """The two refusals that cost a read-only subagent most of its shell.
+
+    Measured across 140 recorded subagent sessions: `terminal` failed 163 times, 35.7%
+    of its calls against 6.5% in main, and 146 of those were this gate. Replaying them
+    against these two allowances, 84 now pass. `sed -n 290,340p file` is how you read a
+    line range inside a pipeline and the alternative offered (`read_file` with
+    offset/limit) cannot be piped; `find src -type f | xargs wc -l` is a read.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -n 290,340p src/config.ts",
+            "sed -n '1,20p' a.ts",
+            "sed 's/foo/bar/' a.ts",
+            "sed -n '/start/,/end/p' a.ts",
+            "find src -type f | xargs wc -l | sort -n",
+            "find . -name '*.py' -print0 | xargs -0 grep -l TODO",
+            "ls | xargs -n 1 -I {} stat {}",
+            "grep -rl x src | xargs cat",
+        ],
+    )
+    def test_reading_forms_pass(self, command: str) -> None:
+        assert is_read_only(command), check_read_only(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -i 's/a/b/' a.ts",
+            "sed --in-place 's/a/b/' a.ts",
+            "sed -n 'w out.txt' a.ts",
+            "sed 's/a/b/w out.txt' a.ts",
+        ],
+    )
+    def test_sed_that_writes_is_still_refused(self, command: str) -> None:
+        """Three write forms, and they are the whole reason this is a gate not a listing."""
+        assert not is_read_only(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "find . -name '*.pyc' | xargs rm",
+            "ls | xargs -n1 tee out.txt",
+            "find . | xargs python3 -c 'import os'",
+            "ls | xargs -I {} mv {} /tmp",
+        ],
+    )
+    def test_xargs_is_judged_by_what_it_runs(self, command: str) -> None:
+        """`xargs` is read-only exactly when its command is, so it cannot be a hole."""
+        assert not is_read_only(command)
+        assert "xargs" in (check_read_only(command) or "")
+
+    def test_xargs_flags_do_not_hide_the_program(self) -> None:
+        """A value-taking flag must not let the next word be mistaken for the command."""
+        assert not is_read_only("ls | xargs -n 1 rm")
+        assert not is_read_only("ls | xargs -I {} rm {}")
+
+    def test_bare_xargs_is_echo(self) -> None:
+        assert is_read_only("ls | xargs")
+
+
+class TestTheRefusalNamesTheRightReason:
+    """`ToolContext.read_only` is set by plan mode *and* by a read-only subagent.
+
+    The message asserted "plan mode is active" to both, so 146 refusals told a reader to
+    wait for the approval of a plan that did not exist. `read_only_reason` states which,
+    rather than being inferred from `plan_handler` -- a field standing in for a fact it
+    does not state is the same mistake one level up.
+    """
+
+    def test_the_context_states_which_it_is(self, tmp_path: Path) -> None:
+        """Stated, not inferred. Plan mode is the default; a subagent says otherwise."""
+        from ramp.permission.manager import PermissionManager
+        from ramp.tool.base import ToolContext
+
+        context = ToolContext(
+            session_id="s", workdir=tmp_path, permission=PermissionManager()
+        )
+
+        assert context.read_only_reason == "plan"
+
+    def test_planning_says_so(self) -> None:
+        text = refusal("rm -rf /", planning=True)
+
+        assert "plan mode is active" in text
+        assert "until the plan is approved" in text
+
+    def test_a_read_only_errand_says_that_instead(self) -> None:
+        text = refusal("rm -rf /", planning=False)
+
+        assert "plan mode" not in text
+        assert "read-only errand" in text
+        assert "the parent makes the changes" in text
+
+    def test_it_says_what_does_work(self) -> None:
+        """A refusal that only says no teaches the model to guess."""
+        text = refusal("python3 -c 'x'", planning=False)
+
+        assert "sed -n" in text and "xargs" in text

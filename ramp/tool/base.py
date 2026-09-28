@@ -124,6 +124,13 @@ class ToolContext:
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.
     read_only: bool = False
+    # *Why* it is read-only, because two things set the flag above and they need
+    # different words. Plan mode sets it, and so does a read-only subagent -- so the
+    # shell refusal told 146 subagent commands that "plan mode is active" and to wait
+    # for a plan to be approved, in sessions where nobody was planning and no plan was
+    # coming. Inferring it from `plan_handler` would work today and is the same mistake
+    # one level up: a field standing in for a fact it does not state.
+    read_only_reason: str = "plan"
     # PlanHandler wired at the composition root (like the permission ConfirmHandler).
     # None means nobody can approve a plan here -- subagents, bare tool contexts.
     plan_handler: Any = None
