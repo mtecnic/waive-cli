@@ -425,6 +425,44 @@ class TestProviderRegistry:
         assert resolved.context_window == 32_768
         await registry.aclose()
 
+    async def test_a_hosted_window_is_not_capped(self, tmp_path: Path) -> None:
+        """The cap's reason cannot hold for a hosted provider, so it does not apply.
+
+        It exists because a client sharing a box cannot see the current KV-cache
+        headroom, and a request filling the advertised window faulted a single-GPU vLLM
+        engine in the field. Anthropic has no such engine to fault and does its own
+        admission control -- capping its 200k to 65,536 threw away three quarters of a
+        window somebody is paying for, for a vLLM reason.
+        """
+        config = Config(
+            providers=[ProviderConfig(name="anthropic", url="https://api.anthropic.com")],
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        registry._discovered["anthropic"] = DiscoveryResult(
+            address="https://api.anthropic.com",
+            healthy=True,
+            models=[ModelInfo(id="claude-sonnet-4.5", context_window=200_000)],
+        )
+
+        resolved = await registry.resolve("anthropic/claude-sonnet-4.5")
+
+        assert resolved.context_window == 200_000
+        await registry.aclose()
+
+    async def test_a_local_window_is_still_capped(self, tmp_path: Path) -> None:
+        """The other half: the fault the cap prevents was real, and local is where it was."""
+        registry = ProviderRegistry(self._config(), tmp_path)
+        registry._discovered["lan"] = DiscoveryResult(
+            address="http://192.0.2.24:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/qwen", context_window=262_144)],
+        )
+
+        resolved = await registry.resolve("lan/qwen")
+
+        assert resolved.context_window == 65_536
+        await registry.aclose()
+
     async def test_window_cap_disabled(self, tmp_path: Path) -> None:
         """context_window_cap=0 means trust the server's advertised window in full."""
         from ramp.config.schema import ModelConfig

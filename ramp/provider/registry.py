@@ -23,6 +23,7 @@ from ramp.provider.discovery import AutoDiscovery
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import EndpointHealth, FallbackChain
 from ramp.provider.gcloud import ADCRefresher
+from ramp.provider.hosts import is_local_address
 from ramp.provider.stream import Completion, StreamEvent
 from ramp.provider.wire import Auth, wire_for
 from ramp.provider.wire.bedrock import bedrock_auth
@@ -344,7 +345,15 @@ class ProviderRegistry:
             context_window = override
         else:
             advertised = window if window is not None else FALLBACK_CONTEXT_WINDOW
+            # Local endpoints only. The cap exists because a client sharing a box cannot
+            # see the current KV-cache headroom, and a request filling the advertised
+            # window faulted a single-GPU vLLM engine in the field. A hosted provider has
+            # no such engine to fault -- it does its own admission control -- so capping
+            # Anthropic's 200k to 65,536 applies a rationale that cannot hold there, and
+            # costs three quarters of a window somebody is paying for.
             cap = self.config.model.context_window_cap or 0
+            if not is_local_address(endpoint.url):
+                cap = 0
             context_window = min(advertised, cap) if cap > 0 else advertised
             if not measured:
                 log.warning(

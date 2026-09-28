@@ -1694,3 +1694,51 @@ session now says so. `CLAUDE.local.md` is loaded for the first time.
 **What is measured and what is not.** The mechanism is certain — the cap, what it cut, and
 that nothing reported it. That the truncation *caused* worse behaviour is inferred, not
 shown; proving it needs a paired run with and without, which this does not do.
+
+## The prefix is the cheap part (2026-09-28)
+
+The project budget was keyed to `context_window_cap`, which was wrong, and the reason it
+was wrong is the reason the cap exists. The cap bounds **one request's KV footprint**,
+because a client sharing a box cannot see the current headroom — a ~40k prompt plus 16k
+`max_tokens` beside a ~20k decode faulted a single-GPU vLLM engine in the field. But the
+frozen prompt is the **shared** part of that footprint: vLLM's prefix cache reuses its
+blocks across requests instead of duplicating them. So the prefix is the cheapest thing
+in a request to grow, and budgeting it against the cap discarded 45% of this repo's
+CLAUDE.md to avoid a cost the prefix does not carry.
+
+Measured on the primary before changing anything:
+
+```
+vllm:prefix_cache_queries_total   26,384,409
+vllm:prefix_cache_hits_total      19,224,000     72.9%
+identical 9,161-token prefix      3.11s cold -> 1.06s -> 1.06s
+```
+
+**And the store said the opposite, which is the part worth remembering.** 2,023 recorded
+requests showed 19.5% cached overall and **0.0% on every vLLM model** — 503 requests, 422
+requests, zero hits. That reads as "prompt caching does nothing here". It is an
+instrumentation artifact: **vLLM omits `prompt_tokens_details` entirely** — absent, not
+zero — while llama.cpp sends it, so one model in the store shows caching and four show
+none. `stream.py`'s docstring already hedged with "where they report it at all"; the
+figure was believed over the hedge. The measured fact is now in CLAUDE.md's ground-truth
+table, where the `delta.reasoning` trap lives, because the same mistake is available to
+anyone reading `ramp usage`.
+
+Three changes:
+
+1. **`_project_window` reads the window a scan measured**, from cache, main's own endpoint
+   first — the window the prompt will actually live in. On this machine that is 262,144, so
+   the budget is the 60,000 ceiling and CLAUDE.md arrives whole: every section, including
+   the four that were still being cut an hour ago. The frozen prompt costs 8.1% of the real
+   window against 24.4% of the capped one.
+2. **The cap is gated to `is_local_address`.** A hosted provider has no engine to fault and
+   does its own admission control; capping Anthropic's 200k to 65,536 applied a vLLM
+   rationale where it cannot hold and spent three quarters of a window somebody is paying
+   for. Local stays capped, pinned by a test either way.
+3. **`ResolvedModel.context_window` is untouched** — still 65,536 for local, verified live.
+   Compaction, `trim_to_fit` and the derived `max_tokens` behave exactly as before. Only
+   the static prefix's allowance moved, which is the only part prefix caching makes free.
+
+What is measured and what is not: the hit rate is `lan23-8000`'s lifetime figure across
+every client, not ramp's alone, and `.24` exposes no `/metrics` at all — its caching is
+inferred from latency. The direction is certain; the rate is not ramp-specific.

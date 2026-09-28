@@ -84,6 +84,15 @@ class Usage:
         cannot see it". OpenRouter and OpenAI report reuse as
         `prompt_tokens_details.cached_tokens`, and vLLM and llama.cpp use the same
         shape where they report it at all.
+
+        **Measured, because a zero here is easy to misread as a fact about the engine.**
+        vLLM omits `prompt_tokens_details` altogether -- absent, not zero -- so every
+        vLLM request on this machine records `cache_read_tokens=0`. Its prefix cache is
+        working the whole time: `vllm:prefix_cache_hits_total` over `..._queries_total`
+        came to 72.9%, and an identical 9,161-token prefix answered in 1.06s against
+        3.11s cold. llama.cpp does report the field, which is why one model in the store
+        shows caching and four show none. Read a zero as "not visible here", never as
+        "not happening".
         """
         return cls(
             prompt_tokens=int(payload.get("prompt_tokens") or 0),

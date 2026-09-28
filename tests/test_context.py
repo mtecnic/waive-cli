@@ -722,3 +722,77 @@ class TestProjectInstructionsAreNotSilentlyHalved:
 
         assert marker not in small
         assert marker in large
+
+
+class TestTheProjectBudgetFollowsTheMeasuredWindow:
+    """Keyed to what a scan measured, not to `context_window_cap`.
+
+    The cap bounds one request's KV footprint, because a client sharing a box cannot see
+    the current headroom. But the frozen prompt is the *shared* part: vLLM's prefix cache
+    reuses its blocks across requests rather than duplicating them -- measured at 72.9%
+    (`vllm:prefix_cache_hits_total` over `..._queries_total`), with an identical
+    9,161-token prefix answering in 1.06s against 3.11s cold. So the prefix is the
+    cheapest thing in the request to grow, and budgeting it against the cap threw away
+    45% of this repo's CLAUDE.md to protect against a cost the prefix does not carry.
+    """
+
+    @staticmethod
+    def _registry(tmp_path: Path, windows: dict[str, int]):
+        from ramp.config.schema import Config, ModelConfig, ProviderConfig
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.endpoint import ModelInfo
+        from ramp.provider.registry import ProviderRegistry
+
+        config = Config(
+            model=ModelConfig(roles={"main": ["lan/qwen"]}),
+            providers=[
+                ProviderConfig(name=name, url=f"http://192.0.2.{20 + i}:8000")
+                for i, name in enumerate(windows)
+            ],
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        for i, (name, window) in enumerate(windows.items()):
+            registry._discovered[name] = DiscoveryResult(
+                address=f"http://192.0.2.{20 + i}:8000",
+                healthy=True,
+                models=[ModelInfo(id=f"/app/models/{name}", context_window=window)],
+            )
+        return config, registry
+
+    def test_it_uses_the_window_the_scan_measured(self, tmp_path: Path) -> None:
+        from ramp.cli.runtime import _project_window
+
+        config, registry = self._registry(tmp_path, {"lan": 262_144})
+
+        assert config.model.context_window_cap == 65_536, "the cap is still set"
+        assert _project_window(config, registry) == 262_144, "and is not what decides this"
+
+    def test_mains_own_endpoint_decides(self, tmp_path: Path) -> None:
+        """The window the prompt will actually live in, not the biggest one configured."""
+        from ramp.cli.runtime import _project_window
+
+        config, registry = self._registry(tmp_path, {"lan": 131_072, "other": 262_144})
+
+        assert _project_window(config, registry) == 131_072
+
+    def test_nothing_discovered_falls_back_to_the_cap(self, tmp_path: Path) -> None:
+        from ramp.cli.runtime import _project_window
+        from ramp.config.schema import Config
+        from ramp.provider.registry import ProviderRegistry
+
+        config = Config()
+        registry = ProviderRegistry(config, tmp_path)
+
+        assert _project_window(config, registry) == config.model.context_window_cap
+
+    def test_a_measured_window_fits_this_repos_own_instructions(self, tmp_path: Path) -> None:
+        """The outcome that motivated it: 60,000 chars, and CLAUDE.md is 35,646."""
+        from ramp.cli.runtime import CHARS_PER_TOKEN, _project_window
+        from ramp.context.project import budget_for
+
+        config, registry = self._registry(tmp_path, {"lan": 262_144})
+
+        budget = budget_for(_project_window(config, registry), CHARS_PER_TOKEN)
+
+        assert budget == 60_000
+        assert budget > 35_646

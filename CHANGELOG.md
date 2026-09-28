@@ -67,6 +67,16 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- A hosted provider's context window is no longer capped. `context_window_cap` exists
+  because a client sharing a box cannot see its KV-cache headroom and a full-window
+  request faulted a single-GPU vLLM engine; Anthropic has no such engine, so capping its
+  200k to 65,536 spent three quarters of a paid-for window on a vLLM rationale.
+- The project-instruction budget follows the window a scan measured, not the cap. The cap
+  bounds one request's KV footprint, and the frozen prompt is the *shared* part of it —
+  vLLM's prefix cache runs at a measured 72.9% on this machine, with an identical
+  9,161-token prefix answering in 1.06s against 3.11s cold. On a 262k box the whole of a
+  35,646-character CLAUDE.md now arrives, for 8.1% of the window. Resolved windows are
+  unchanged, so compaction and `max_tokens` behave exactly as before.
 - Two thirds of a project's instructions never reached the model. `MAX_FILE_CHARS` was a
   flat 12,000 characters and this repo's CLAUDE.md is 35,646, so 66% was cut mid-document
   with nothing logged and nothing shown — and the cut half was Discovery, Delegation,

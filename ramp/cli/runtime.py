@@ -106,22 +106,38 @@ DISTILL_SHUTDOWN_TIMEOUT = 45.0
 def _project_window(config: Config, providers: ProviderRegistry) -> int | None:
     """The window a project file's allowance should be measured against.
 
-    `context_window_cap` when it is set, because that is the ceiling the registry applies
-    and therefore the window the session actually gets -- budgeting against a 262k box
-    that is being capped to 65k would hand the prompt room the conversation does not
-    have. With the cap off, the largest window any configured provider is known to serve,
-    from cache only: this runs while the prompt is being built and must not probe.
+    **The window a scan measured, not `context_window_cap`.** Keying this to the cap was
+    wrong, and the reason is what the cap is for: it bounds one request's KV footprint,
+    because a client sharing a box cannot see the current headroom. But the frozen prompt
+    is the *shared* part -- vLLM's prefix cache reuses its blocks across requests rather
+    than duplicating them, measured at a 72.9% hit rate on this machine's primary
+    (`vllm:prefix_cache_hits_total` over `..._queries_total`, with the same prefix
+    answering in 1.06s against 3.11s cold). So the prefix is the cheapest thing in the
+    request to grow, and budgeting it against the cap threw away 45% of this repo's
+    CLAUDE.md to protect against a cost the prefix does not carry.
+
+    What the cap still protects is the unique conversation tail, and nothing here changes
+    that: `ResolvedModel.context_window` is still capped, so compaction and `max_tokens`
+    behave exactly as before.
+
+    Cache only -- this runs while the prompt is being assembled and must not probe. Main's
+    own endpoint first, because that is the window the prompt will actually live in.
     """
-    if config.model.context_window_cap:
-        return config.model.context_window_cap
-    windows = [
-        info.context_window
-        for provider in config.providers
-        if (snapshot := providers.discovery_snapshot(provider.name)) is not None
-        for info in snapshot.models
-        if info.context_window
-    ]
-    return max(windows, default=None)
+    def widest(name: str) -> int | None:
+        snapshot = providers.discovery_snapshot(name)
+        if snapshot is None:
+            return None
+        return max((i.context_window for i in snapshot.models if i.context_window), default=None)
+
+    primary = config.model.primary("main")
+    if primary is not None and (window := widest(primary.partition("/")[0])) is not None:
+        return window
+    windows = [w for p in config.providers if (w := widest(p.name)) is not None]
+    if windows:
+        return max(windows)
+    # Nothing discovered yet: the cap is a better guess than no guess, and
+    # `project.budget_for` floors it at the value this used to be unconditionally.
+    return config.model.context_window_cap or None
 
 
 def _summary_budget(window: int, *, reserve: int = COMPACTION_TOKENS) -> int:
