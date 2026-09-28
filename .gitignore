@@ -19,6 +19,7 @@ build/
 *.sqlite*
 PLAN.md
 DEVLOG.md
+CLAUDE.md
 CLAUDE.local.md
 .claude/settings.local.json
 # Agent worktrees: six full copies of this repo live here during a fleet run.

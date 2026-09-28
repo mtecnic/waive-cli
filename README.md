@@ -566,9 +566,8 @@ per-server trust setting that decides whether its tools may run unasked. *Eviden
 tool name, token counts and durations; the sink is a seam so the default can be
 nothing. *Evidence:* `telemetry.py`.
 
-[ARCH.md](ARCH.md) is the frozen spec, [docs/CURRENT.md](docs/CURRENT.md) records every
-deviation from it and the known debt, and [CLAUDE.md](CLAUDE.md) lists the invariants
-that carry scar tissue.
+[ARCH.md](ARCH.md) is the frozen spec, and [docs/CURRENT.md](docs/CURRENT.md) records
+every deviation from it and the known debt.
 
 ## Status
 
@@ -725,8 +724,7 @@ that.
 GitHub topics: agent, coding-agent, llm, local-first, vllm, llama-cpp,
 openai-compatible, anthropic, gemini, bedrock, mcp, tui, textual, python, cli.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [CLAUDE.md](CLAUDE.md) for
-the invariants a change must not undo.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
 ## Contributing, security, changelog
 
