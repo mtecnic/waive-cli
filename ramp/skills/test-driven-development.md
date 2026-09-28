@@ -334,7 +334,7 @@ delegate(
 )
 ```
 
-### With systematic-debugging
+### With diagnosing-bugs
 
 Bug found? Write failing test reproducing it. Follow TDD cycle. The test proves the fix and prevents regression.
 

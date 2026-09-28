@@ -118,7 +118,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
   through `memory`, `ramp memory distill` to ask what a finished session taught, and an
   append-only JSONL archive in a git repo you own.
   ([memory-and-distill](examples/memory-and-distill/), [archive](examples/archive/))
-- **Reads procedures instead of being told them.** 45 packaged skills, plus anything
+- **Reads procedures instead of being told them.** 39 packaged skills, plus anything
   in `~/.claude/skills`, `~/.agents/skills`, `~/.openclaw/skills` and `.ramp/skills`.
   Only the index is in the system prompt; a body is fetched when a task matches it.
   `ramp skills add` fetches, scans, shows you the diff, and installs when you say so.
@@ -621,7 +621,7 @@ rebuilt, and each is labelled where it sits: the recorded provider traffic under
 `tests/fixtures/native/` is byte-for-byte from opencode (MIT; its `SOURCE.txt` names
 every file and the cassette it came from); the AWS SigV4 test vectors are from
 awslabs/aws-c-auth; `ramp/file/documents.py` is adapted from Sorted's document
-converter; and 37 of the 45 packaged skills are other people's work, shipped with
+converter; and 31 of the 39 packaged skills are other people's work, shipped with
 author, licence and source in each file's frontmatter. One prompt — the memory
 distillation review — borrows its wording nearly verbatim from Hermes Agent's
 `background_review.py`. Nothing else in the tree is copied, and a test checks that
@@ -648,14 +648,12 @@ Design was studied in these projects and rebuilt here. None of their source is i
 
 ### Skills in the box
 
-37 of the 45 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
+31 of the 39 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
 
 | Skill | Author | Source | Licence |
 |---|---|---|---|
 | `ast-grep` | Yeongyu Kim (code-yeongyu), adapted by Hermes Agent | [hermes-agent/optional-skills/software-development/ast-grep](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/ast-grep) | MIT |
-| `code-simplification` | Addy Osmani | [addyosmani/agent-skills/skills/code-simplification](https://github.com/addyosmani/agent-skills/tree/main/skills/code-simplification) | MIT |
 | `code-wiki` | Teknium (teknium1), Hermes Agent | [hermes-agent/optional-skills/software-development/code-wiki](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/code-wiki) | MIT |
-| `debugging-and-error-recovery` | Addy Osmani | [addyosmani/agent-skills/skills/debugging-and-error-recovery](https://github.com/addyosmani/agent-skills/tree/main/skills/debugging-and-error-recovery) | MIT |
 | `decision-brief` | Willard Moore | [hermes-agent/optional-skills/communication/one-three-one-rule](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/communication/one-three-one-rule) | MIT |
 | `deploy-a-worker` | Hermes Agent | [hermes-agent/optional-skills/web-development/cloudflare-temporary-deploy](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/web-development/cloudflare-temporary-deploy) | MIT |
 | `deprecation-and-migration` | Addy Osmani | [addyosmani/agent-skills/skills/deprecation-and-migration](https://github.com/addyosmani/agent-skills/tree/main/skills/deprecation-and-migration) | MIT |
@@ -670,11 +668,8 @@ Design was studied in these projects and rebuilt here. None of their source is i
 | `grounded-citations` | Hermes Agent + Teknium | [hermes-agent/skills/research/grounded-citations](https://github.com/NousResearch/hermes-agent/tree/main/skills/research/grounded-citations) | MIT |
 | `http-api-debugging` | eren-karakus0 | [hermes-agent/optional-skills/software-development/rest-graphql-debug](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/software-development/rest-graphql-debug) | MIT |
 | `humanizer` | blader | [blader/humanizer/SKILL.md](https://github.com/blader/humanizer/blob/main/SKILL.md) | MIT |
-| `i-have-adhd` | ayghri | [ayghri/i-have-adhd/skills/i-have-adhd](https://github.com/ayghri/i-have-adhd/tree/main/skills/i-have-adhd) | MIT |
 | `local-semantic-search` | Hermes Agent + Teknium | [hermes-agent/optional-skills/research/qmd](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/qmd) | MIT |
-| `loopy` | Forward Future | [Forward-Future/loopy/skills/loopy](https://github.com/Forward-Future/loopy/tree/main/skills/loopy) | MIT |
 | `make-interfaces-feel-better` | Jakub Krehel | [jakubkrehel/make-interfaces-feel-better/skills/make-interfaces-feel-better](https://github.com/jakubkrehel/make-interfaces-feel-better/tree/main/skills/make-interfaces-feel-better) | MIT |
-| `mcp-from-the-shell` | community | [hermes-agent/optional-skills/mcp/mcporter](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/mcp/mcporter) | MIT |
 | `node-debugging` | Hermes Agent | [hermes-agent/skills/software-development/node-inspect-debugger](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/node-inspect-debugger) | MIT |
 | `performance-optimization` | Addy Osmani | [addyosmani/agent-skills/skills/performance-optimization](https://github.com/addyosmani/agent-skills/tree/main/skills/performance-optimization) | MIT |
 | `python-debugpy` | Hermes Agent | [hermes-agent/skills/software-development/python-debugpy](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/python-debugpy) | MIT |
@@ -684,7 +679,6 @@ Design was studied in these projects and rebuilt here. None of their source is i
 | `security-and-hardening` | Addy Osmani | [addyosmani/agent-skills/skills/security-and-hardening](https://github.com/addyosmani/agent-skills/tree/main/skills/security-and-hardening) | MIT |
 | `simplify-code` | Hermes Agent (inspired by Claude Code /simplify) | [hermes-agent/skills/software-development/simplify-code](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/simplify-code) | MIT |
 | `spike` | Hermes Agent (adapted from gsd-build/get-shit-done) | [hermes-agent/skills/software-development/spike](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/spike) | MIT |
-| `systematic-debugging` | Hermes Agent (adapted from obra/superpowers) | [hermes-agent/skills/software-development/systematic-debugging](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/systematic-debugging) | MIT |
 | `test-driven-development` | Hermes Agent (adapted from obra/superpowers) | [hermes-agent/skills/software-development/test-driven-development](https://github.com/NousResearch/hermes-agent/tree/main/skills/software-development/test-driven-development) | MIT |
 | `to-tickets` | Matt Pocock | [mattpocock/skills/skills/engineering/to-tickets](https://github.com/mattpocock/skills/tree/main/skills/engineering/to-tickets) | MIT |
 | `web-fetch` | FEUAZUR | [hermes-agent/optional-skills/research/scrapling](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/scrapling) | MIT |

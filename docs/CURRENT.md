@@ -528,13 +528,17 @@ so the files were never the gap. What follows closes the harness gaps the list e
    quarantine → scan → confirm → install → lock sequence, without its hub, index,
    publishing and trust tiers.
 
-4. **Thirteen more skills in the box** (`ramp/skills/`, 44 now). From the list, the
-   MIT-licensed skill files that are not CLIs or systems: humanizer, i-have-adhd,
-   make-interfaces-feel-better, loopy, five of Addy Osmani's engineering skills that
-   do not overlap ramp's own (debugging-and-error-recovery, code-simplification,
-   performance-optimization, security-and-hardening, deprecation-and-migration) and
-   four of Matt Pocock's (diagnosing-bugs, domain-modeling,
-   resolving-merge-conflicts, to-tickets). Each carries `author`/`license`/`source`
+4. **Thirteen more skills in the box** (`ramp/skills/`; 45 after this, 39 after the
+   2026-09-28 dedupe below). From the list, the MIT-licensed skill files that are not
+   CLIs or systems: humanizer, i-have-adhd, make-interfaces-feel-better, loopy, five of
+   Addy Osmani's engineering skills that do not overlap ramp's own
+   (debugging-and-error-recovery, code-simplification, performance-optimization,
+   security-and-hardening, deprecation-and-migration) and four of Matt Pocock's
+   (diagnosing-bugs, domain-modeling, resolving-merge-conflicts, to-tickets).
+   **"Do not overlap ramp's own" was the wrong test** and is why the dedupe was needed:
+   each batch was checked against the skills already shipped, never against the other
+   batch, so two authors' debugging skills and two authors' simplification skills were
+   admitted in the same commit. Each carries `author`/`license`/`source`
    frontmatter as the earlier hermes ports do, a description rewritten to the
    shipped set's 70 characters, and its `scripts/`/`references/`; editor-specific
    `agents/openai.yaml` and packaging validators are left behind. `loop-library` is a
@@ -1544,3 +1548,43 @@ and subagent run this, mechanical falls back to it".
 Existing fakes for `discover_all` took no arguments, and the manager's rescan passes
 `force=`. Three tests failed on that signature, which is the useful kind of failure: it
 named every place a test had encoded the old call.
+
+## Five skills out of the box (2026-09-28)
+
+45 packaged skills held three debugging skills and two simplification skills. The index
+is what the model routes on, so a duplicate is not merely waste: two entries for one job
+make the choice between them arbitrary, and `writing-skills` -- the repo's own standard --
+says it plainly: *"A library of thin skills is worse than a few thick ones: every skill
+costs a line of index in the system prompt forever."*
+
+**The cause is recorded above, and it is a process bug rather than a judgement call.**
+Each imported batch was checked for overlap against *the skills ramp already shipped*,
+never against the other batch landing in the same commit. So Addy Osmani's
+`debugging-and-error-recovery` and Matt Pocock's `diagnosing-bugs` both passed, as did
+`code-simplification` beside hermes' `simplify-code`. The next import should diff against
+the whole set, not the original set.
+
+Judged against `writing-skills`' rubric -- pitfalls earn a skill its place, steps can be
+reconstructed from documentation, a description routes rather than summarises:
+
+| removed | kept instead | why |
+|---|---|---|
+| `systematic-debugging` (406 lines) | `diagnosing-bugs` (141) | Same doctrine from three authors. The survivor names the one thing that is not obvious -- *"Phase 1: build a feedback loop. **This is the skill.** Everything else is mechanical"* -- and is the only one with secret-redaction guidance for pasted output. The others carry ceremony (`## The Iron Law`, a completion checklist) around advice a capable model already has. |
+| `debugging-and-error-recovery` (303) | `diagnosing-bugs` | as above |
+| `code-simplification` (334) | `simplify-code` (265) | The removed one is a principles list ("would a new team member understand this faster?"). The survivor is a procedure: four narrow reviewers in parallel, explicit triggers, a dry-run modifier, and a refusal to auto-run because it costs four subagents. |
+| `loopy` (304) | — | Routes to an external "Loop Library" that this harness cannot reach, for something ramp already has three of (`ramp goal`, `ramp watch`, `ramp cron`). No when-to-use, no pitfalls. |
+| `i-have-adhd` (138) | — | Well written, and not procedural memory: it is a session-wide output-style override that asserts a fact about the reader and says *"if you are unsure whether they still apply, they do."* A skill that can be loaded speculatively and then never stops applying is the wrong shape for a shipped default. It belongs in a user's own skills directory, which is what `skills.paths` and `~/.claude/skills` are for. |
+
+Deliberately kept, having been suspected and read: `humanizer` (structural analysis of AI
+writing tells, not fluff), `resolving-merge-conflicts` and `python-testing` (17 and 19
+lines -- thin is not the same as slight, and the latter carries this project's own
+`asyncio_mode` and `uv run` conventions), `requesting-code-review` beside
+`github-code-review` (local pre-commit versus inline comments on a PR -- different
+surfaces), and `deploy-a-worker` / `secrets-with-1password` (vendor-specific, but concrete
+with real pitfalls).
+
+Removed on the same grounds once asked: `mcp-from-the-shell` taught `mcporter`, a
+third-party npx tool requiring Node, for something `ramp mcp add/list/login` does
+natively. A skill whose subject the harness already owns is worse than a missing one --
+the index offers it as an option, and taking it installs a dependency to reach a worse
+version of a built-in. Six out, 39 left.

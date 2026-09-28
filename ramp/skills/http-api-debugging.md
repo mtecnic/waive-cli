@@ -505,5 +505,5 @@ Missing required field `email`. Server validation rejects before processing.
 
 ## Related
 
-- `systematic-debugging` — once the failing API layer is isolated, root-cause your code
+- `diagnosing-bugs` — once the failing API layer is isolated, root-cause your code
 - `test-driven-development` — write the regression test before shipping the fix

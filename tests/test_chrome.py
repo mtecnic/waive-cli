@@ -124,7 +124,7 @@ class TestSessionCard:
             text = list(app.query(SessionCard))[-1].card_text
             assert "18 tools" in text
             assert "40 skills" in text
-            assert "systematic-debugging" not in text
+            assert "diagnosing-bugs" not in text
 
     async def test_the_border_and_title_render(self, runtime: Runtime) -> None:
         app = RampApp(runtime)

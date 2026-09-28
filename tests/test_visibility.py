@@ -252,7 +252,7 @@ class TestSessionAnnouncement:
             await pilot.pause()
 
             text = list(app.query(SessionCard))[-1].card_text
-            for name in ("python-testing", "systematic-debugging", "web-search"):
+            for name in ("python-testing", "diagnosing-bugs", "web-search"):
                 assert name not in text
             assert text.count(",") <= 1, "no comma-joined inventory"
 
