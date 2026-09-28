@@ -157,3 +157,70 @@ class TestDiscoverHandsBackACommand:
 
         assert "/app/models/big" in result.output
         assert "262,144" in result.output
+
+
+class TestTheCliMirrorsTheManager:
+    """`ramp model` is the CLI's single door to the same four operations.
+
+    The existing verbs still work -- `ramp models`, `ramp providers add/remove`,
+    `ramp scan`, `ramp setup` are what the examples and any script already use, so this
+    is one door added rather than five removed. All of them reach the same functions in
+    `ramp/provider/admin.py`.
+    """
+
+    @pytest.fixture
+    def home(self, isolated_home: Path) -> Path:
+        (isolated_home / "config.yaml").write_text(
+            "model:\n  roles:\n    main:\n      - lan/qwen\n\nproviders:\n"
+            '  - {name: lan, url: "http://192.0.2.24:8000"}\n',
+            encoding="utf-8",
+        )
+        return isolated_home
+
+    def test_set_writes_the_role(self, home: Path) -> None:
+        import yaml
+
+        result = CliRunner().invoke(app, ["model", "set", "mechanical", "lan/other"])
+
+        assert result.exit_code == 0, result.output
+        roles = yaml.safe_load((home / "config.yaml").read_text())["model"]["roles"]
+        assert roles["mechanical"][0] == "lan/other"
+        assert roles["main"] == ["lan/qwen"], "only the named role moved"
+
+    def test_set_refuses_an_unknown_role(self, home: Path) -> None:
+        before = (home / "config.yaml").read_text(encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["model", "set", "orchestrator", "lan/qwen"])
+
+        assert result.exit_code == 2
+        assert (home / "config.yaml").read_text(encoding="utf-8") == before
+
+    def test_set_refuses_an_unconfigured_provider(self, home: Path) -> None:
+        """A ref naming a provider the file has never heard of resolves to nothing."""
+        before = (home / "config.yaml").read_text(encoding="utf-8")
+
+        result = CliRunner().invoke(app, ["model", "set", "main", "nowhere/model"])
+
+        assert result.exit_code == 1
+        assert (home / "config.yaml").read_text(encoding="utf-8") == before
+
+    def test_set_refuses_something_that_is_not_a_ref(self, home: Path) -> None:
+        result = CliRunner().invoke(app, ["model", "set", "main", "just-a-name"])
+
+        assert result.exit_code == 2
+
+    def test_drop_is_the_same_operation_as_providers_remove(self, home: Path) -> None:
+        result = CliRunner().invoke(app, ["model", "drop", "lan", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert "lan" not in (home / "config.yaml").read_text(encoding="utf-8")
+
+    def test_the_old_verbs_still_exist(self) -> None:
+        """One door added, not five removed: scripts and examples use these."""
+        import typer
+
+        root: Any = typer.main.get_command(app)
+        assert "models" in root.commands
+        assert "setup" in root.commands
+        assert "scan" in root.commands
+        assert "providers" in root.commands

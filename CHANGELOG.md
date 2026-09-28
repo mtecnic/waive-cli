@@ -8,6 +8,17 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- **One command for models.** `/model` opens a manager listing every reachable model with
+  its context window, the roles it holds and its endpoint, plus a row per provider that
+  did not answer. `enter` uses one for this session, `m`/`b`/`k` save it as main /
+  subagent / mechanical, `d` drops a provider, `s`/`r` scan. `/models` and `/keep` are
+  gone — absorbed — with `/models` kept as an alias because muscle memory outlives a
+  merge. Bare `/model` used to print a list and make you retype a ref out of it: the form
+  most people try first was the only one that could not act on what it had just shown.
+- `ramp model` mirrors it on the CLI (`ramp model`, `model set`, `model drop`,
+  `model scan`). One door added, not five removed: `ramp models`, `ramp setup`,
+  `ramp scan` and `ramp providers add/remove` all still work, and every one of them now
+  reaches the same functions in the new `ramp/provider/admin.py`.
 - `ramp providers remove <name>`, and `ramp scan --prune` to offer the same for every
   configured endpoint that did not answer. Nothing could delete before: `merge_list`
   appends by design, so a config here accumulated three endpoints whose hosts were gone

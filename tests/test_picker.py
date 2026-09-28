@@ -156,30 +156,41 @@ class TestItAnswers:
 
 
 class TestTheSlashCommand:
-    def test_models_is_registered_with_a_usage_line(self) -> None:
+    def test_model_is_registered_with_a_usage_line(self) -> None:
         from ramp.tui.commands import COMMANDS
 
-        command = COMMANDS.find("models")
+        command = COMMANDS.find("model")
         assert command is not None
-        assert command.usage == "/models [role]"
+        assert command.usage == "/model [ref | host[:port]]"
 
-    def test_the_two_model_commands_say_which_one_persists(self) -> None:
-        """One letter apart, opposite effects, and neither summary said so.
+    def test_models_still_reaches_it(self) -> None:
+        """`/models` was a separate command for months; muscle memory outlives a merge."""
+        from ramp.tui.commands import COMMANDS
 
-        `/model lan/X` reports success, lasts the session and is gone after a restart;
-        `/models` writes the file. A user who liked an ad-hoc pick had no way to know
-        which of the two would keep it.
+        assert COMMANDS.find("models") is COMMANDS.find("model")
+
+    def test_the_retired_commands_are_gone(self) -> None:
+        """`/models` and `/keep` are the manager now, not two more ways in.
+
+        Three commands for one question is what made `/model` and `/models` -- one letter
+        apart, opposite persistence -- a trap in the first place.
         """
         from ramp.tui.commands import COMMANDS
 
-        one = COMMANDS.find("model")
-        many = COMMANDS.find("models")
-        keep = COMMANDS.find("keep")
-        assert one is not None and many is not None and keep is not None
+        assert COMMANDS.find("keep") is None
+        assert [c.name for c in COMMANDS.commands].count("model") == 1
 
-        assert "this session only" in one.summary
-        assert "saved" in many.summary
-        assert "Save" in keep.summary
+    def test_the_legend_carries_what_the_command_name_used_to(self) -> None:
+        """Session-only vs saved was the difference between two command names.
+
+        On one screen it has to be the keys that say so, or the distinction is simply
+        lost -- which is the risk of merging them at all.
+        """
+        from ramp.tui.dialogs import LEGEND
+
+        legend = " ".join(LEGEND)
+        assert "session" in legend
+        assert "save" in legend
 
     def test_every_role_has_a_description_for_the_picker(self) -> None:
         """The detail line is the human-facing half of the ranking in provider/assign.
@@ -236,15 +247,18 @@ class TestDispatchNeverBlocksThePump:
     """/models froze the whole TUI: on_submit awaited dispatch ON the message pump,
     and the picker's answer callback was queued on that same blocked pump — a
     deadlock the keyboard could not break (reproduced: 200s, zero paints). Dispatch
-    runs as a worker now; this drives the full typed path and answers the dialogs."""
+    runs as a worker now; this drives the full typed path and answers the dialog.
 
-    async def test_typed_models_command_stays_interactive(self, runtime: Runtime) -> None:
+    Still driven through the typed command after the manager replaced the per-role
+    pickers, because the deadlock was in dispatch rather than in any one screen."""
+
+    async def test_typed_model_command_stays_interactive(self, runtime: Runtime) -> None:
         import asyncio
 
         from ramp.provider.cache import DiscoveryResult
         from ramp.provider.endpoint import ModelInfo
 
-        async def canned_discovery() -> dict:
+        async def canned_discovery(*, force: bool = False) -> dict:
             return {
                 "lan": DiscoveryResult(
                     address="http://192.0.2.24:8000",
@@ -258,50 +272,45 @@ class TestDispatchNeverBlocksThePump:
         app = RampApp(runtime)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app.prompt.text = "/models"
+            app.prompt.text = "/model"
             await pilot.press("enter")
 
             mounted = False
             for _ in range(80):
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                if type(app.screen).__name__ == "ModelPicker":
+                if type(app.screen).__name__ == "ModelManager":
                     mounted = True
                     break
-            assert mounted, "the picker must appear"
+            assert mounted, "the manager must appear"
 
-            # Answer every role picker; a deadlocked pump would ignore the keys.
-            for _ in range(4):
-                if type(app.screen).__name__ != "ModelPicker":
+            # A deadlocked pump would ignore the key.
+            await pilot.press("escape")
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                await pilot.pause()
+                if type(app.screen).__name__ != "ModelManager":
                     break
-                await pilot.press("escape")
-                for _ in range(20):
-                    await asyncio.sleep(0.1)
-                    await pilot.pause()
-                    if type(app.screen).__name__ != "ModelPicker":
-                        break
-            assert type(app.screen).__name__ != "ModelPicker", "escape must be heard"
+            assert type(app.screen).__name__ != "ModelManager", "escape must be heard"
             await asyncio.sleep(0.5)  # let the dispatch worker settle before teardown
             await pilot.pause()
 
 
-class TestModelsTakesEffectLive:
-    """/models must re-route the RUNNING session, not just the file.
+class TestTheManagerTakesEffectLive:
+    """Assigning must re-route the RUNNING session, not just the file.
 
-    The recorded failure: a fresh TUI, /models, roles picked and saved — and the very
-    next turn hit the old endpoint anyway, because the loop's model_ref was a string
-    captured at mount that nothing updated. The /model command shipped this exact bug
-    once already; its docstring ("both places, and that is the point") now applies to
-    the plural command too.
+    The recorded failure: a fresh TUI, roles picked and saved — and the very next turn
+    hit the old endpoint anyway, because the loop's model_ref was a string captured at
+    mount that nothing updated. `/model` shipped this exact bug once already.
     """
 
-    async def test_picking_updates_the_running_loop(self, runtime: Runtime) -> None:
+    async def test_saving_main_updates_the_running_loop(self, runtime: Runtime) -> None:
         import asyncio
 
         from ramp.provider.cache import DiscoveryResult
         from ramp.provider.endpoint import ModelInfo
 
-        async def canned_discovery() -> dict:
+        async def canned_discovery(*, force: bool = False) -> dict:
             return {
                 "lanNEW": DiscoveryResult(
                     address="http://192.0.2.99:8000",
@@ -318,22 +327,19 @@ class TestModelsTakesEffectLive:
             assert app.loop is not None
             before = app.loop.model_ref
 
-            app.prompt.text = "/models"
+            app.prompt.text = "/model"
             await pilot.press("enter")
             for _ in range(80):
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                if type(app.screen).__name__ == "ModelPicker":
+                if type(app.screen).__name__ == "ModelManager":
                     break
-            # Enter SELECTS the highlighted option (the one offered model) for each
-            # of the three roles — escape would keep the old assignment.
-            for _ in range(3):
-                await pilot.press("enter")
-                for _ in range(20):
-                    await asyncio.sleep(0.1)
-                    await pilot.pause()
-                    if type(app.screen).__name__ != "ModelPicker":
-                        break
+            await pilot.press("m")
+            for _ in range(40):
+                await asyncio.sleep(0.1)
+                await pilot.pause()
+                if type(app.screen).__name__ != "ModelManager":
+                    break
             await asyncio.sleep(0.5)
             await pilot.pause()
 
@@ -342,165 +348,3 @@ class TestModelsTakesEffectLive:
             )
             assert app.model_ref == "lanNEW/fresh-model"
             assert runtime.config.model.roles["main"][0] == "lanNEW/fresh-model"
-
-
-class TestKeepingAnAdHocPick:
-    """`/model lan/X` proves a box good in seconds and evaporates on restart.
-
-    The only way to keep it was `/models`, which walked all three roles -- so keeping a
-    choice you had already made cost two more decisions, on roles you were happy with.
-    Re-confirming a choice is how a wrong one gets made.
-    """
-
-    @pytest.fixture
-    def config_file(self, isolated_home: Path) -> Path:
-        path = isolated_home / "config.yaml"
-        path.write_text(
-            "# hand-written, comments must survive\n"
-            "model:\n"
-            "  roles:\n"
-            "    main:\n"
-            "      - lan/old-main\n"
-            "    subagent:\n"
-            "      - lan/old-sub\n"
-            "    mechanical:\n"
-            "      - lan/old-mech\n"
-            "\nproviders:\n"
-            '  - {name: lan, url: "http://192.0.2.24:8000"}\n',
-            encoding="utf-8",
-        )
-        return path
-
-    async def _keep(self, runtime: Runtime, ref: str, rest: str = "") -> RampApp:
-        from ramp.tui.commands import dispatch
-
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            await dispatch(app, "model", ref)
-            await pilot.pause()
-            await dispatch(app, "keep", rest)
-            await pilot.pause()
-        return app
-
-    async def test_it_writes_only_the_named_role(
-        self, runtime: Runtime, config_file: Path
-    ) -> None:
-        import yaml
-
-        runtime.config.model.roles = {
-            "main": ["lan/old-main"],
-            "subagent": ["lan/old-sub"],
-            "mechanical": ["lan/old-mech"],
-        }
-
-        await self._keep(runtime, "lan/chosen", rest="mechanical")
-
-        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
-        assert roles["mechanical"][0] == "lan/chosen"
-        assert roles["main"] == ["lan/old-main"], "main was not being changed"
-        assert roles["subagent"] == ["lan/old-sub"]
-
-    async def test_it_defaults_to_main(self, runtime: Runtime, config_file: Path) -> None:
-        import yaml
-
-        runtime.config.model.roles = {"main": ["lan/old-main"]}
-
-        await self._keep(runtime, "lan/chosen")
-
-        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
-        assert roles["main"][0] == "lan/chosen"
-
-    async def test_the_old_primary_stays_as_a_fallback(
-        self, runtime: Runtime, config_file: Path
-    ) -> None:
-        """Promoting a ref must not throw away the chain behind it."""
-        import yaml
-
-        runtime.config.model.roles = {"main": ["lan/old-main", "lan2/backup"]}
-
-        await self._keep(runtime, "lan/chosen")
-
-        roles = yaml.safe_load(config_file.read_text())["model"]["roles"]
-        assert roles["main"] == ["lan/chosen", "lan/old-main", "lan2/backup"]
-
-    async def test_the_comments_survive(self, runtime: Runtime, config_file: Path) -> None:
-        runtime.config.model.roles = {"main": ["lan/old-main"]}
-
-        await self._keep(runtime, "lan/chosen")
-
-        assert "# hand-written, comments must survive" in config_file.read_text()
-
-    async def test_keeping_what_is_already_primary_writes_nothing(
-        self, runtime: Runtime, config_file: Path
-    ) -> None:
-        runtime.config.model.roles = {"main": ["lan/old-main"]}
-        before = config_file.read_text()
-
-        await self._keep(runtime, "lan/old-main")
-
-        assert config_file.read_text() == before
-
-    async def test_an_unknown_role_is_refused(
-        self, runtime: Runtime, config_file: Path
-    ) -> None:
-        from ramp.tui.commands import dispatch
-
-        before = config_file.read_text()
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            await dispatch(app, "model", "lan/chosen")
-            await pilot.pause()
-            await dispatch(app, "keep", "orchestrator")
-            await pilot.pause()
-
-        assert config_file.read_text() == before
-
-    async def test_a_borrowed_provider_is_written_too(
-        self, runtime: Runtime, config_file: Path
-    ) -> None:
-        """`adopt` writes no config, so the role ref would name a provider that is gone.
-
-        A borrowed model lives in this process only -- deliberately, so a colleague's box
-        cannot quietly become the machine's default. Keeping one therefore has to write
-        the endpoint as well, or the saved ref resolves to nothing on the next start.
-        """
-        import yaml
-
-        from ramp.tui.commands import dispatch
-
-        runtime.config.model.roles = {"main": ["lan/old-main"]}
-        runtime.providers.adopt("borrowed", "http://192.0.2.77:8000")
-
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app.adopted["borrowed"] = "http://192.0.2.77:8000"
-            await dispatch(app, "model", "borrowed/their-model")
-            await pilot.pause()
-            await dispatch(app, "keep", "")
-            await pilot.pause()
-
-        written = yaml.safe_load(config_file.read_text())
-        names = {p["name"]: p["url"] for p in written["providers"]}
-        assert names["borrowed"] == "http://192.0.2.77:8000"
-        assert written["model"]["roles"]["main"][0] == "borrowed/their-model"
-
-
-class TestModelsCanFixOneRole:
-    async def test_an_unknown_role_is_refused(self, runtime: Runtime) -> None:
-        from ramp.tui.commands import dispatch
-
-        app = RampApp(runtime)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            await dispatch(app, "models", "orchestrator")
-            await pilot.pause()
-
-            from ramp.tui.widgets import Notice
-
-            said = "\n".join(
-                w.notice_text for w in app.transcript.children if isinstance(w, Notice)
-            )
-            assert "no role" in said

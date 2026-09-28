@@ -21,9 +21,10 @@ import os
 import signal
 import time
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -65,10 +66,12 @@ class PendingAsk:
     """A question waiting on the user, and the future its answer resolves."""
 
     text: str
-    future: asyncio.Future[str]
-    #: Any modal that resolves to a string -- ChoiceDialog or ModelPicker. Only
-    #: `is_running` and `dismiss` are ever used, which is all a ModalScreen promises.
-    dialog: ModalScreen[str] | None = None
+    future: asyncio.Future[Any]
+    #: Any modal, whatever it resolves to -- ChoiceDialog and ModelPicker answer with a
+    #: string, ModelManager with an intent object. Only `is_running` and `dismiss` are
+    #: ever used, which is all a ModalScreen promises, so the result type is not this
+    #: registry's business.
+    dialog: ModalScreen[Any] | None = None
 
 
 class StatusBar(Widget):
@@ -899,6 +902,28 @@ class RampApp(App[None]):
 
         def answered(value: str | None) -> None:
             self._settle(ask, value or current)
+
+        self.push_screen(dialog, answered)
+        return await future
+
+    async def _manage_models(self, rows: Sequence[Any], current: str) -> Any:
+        """Open the model manager and await the intent it returns, or None on escape.
+
+        Same callback-plus-future shape as `_pick_model` and `_choose`, and for the same
+        reason recorded there: a slash command is not a Textual worker, so
+        `wait_for_dismiss=True` raises NoActiveWorker. Registered as a PendingAsk so a
+        cancelled turn releases it rather than leaving the screen waiting forever.
+        """
+        from ramp.tui.dialogs import ModelManager
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+        dialog = ModelManager(rows, current=current)
+        ask = PendingAsk(text=dialog.heading_text, future=future, dialog=dialog)
+        self._pending_asks.append(ask)
+
+        def answered(value: Any) -> None:
+            self._settle(ask, value)
 
         self.push_screen(dialog, answered)
         return await future

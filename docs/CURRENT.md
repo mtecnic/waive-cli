@@ -1505,3 +1505,42 @@ than broken, and deleting a note somebody wrote is the more expensive mistake.
 
 Both were invisible in the source and obvious the moment the command ran against a real
 file — the same lesson the TUI screenshots keep teaching.
+
+### One command for models (2026-09-28)
+
+Four commands answered one question. `/model` listed refs as text, `/models` walked all
+three roles, `/keep` promoted the current pick, `/model <host>` borrowed from an address —
+and the form most people try first, bare `/model`, was the only one that could not act on
+what it had just shown you. It printed a list and made you retype a ref out of it while
+`ModelPicker` sat unused two commands away.
+
+`/model` now opens `ModelManager`. The precedent is `tui/modes.py`, which is "the one
+dial" for the same reason: permission mode and plan mode are two switches internally, but
+a user is asking one question, so the UI shows one badge.
+
+**Merging them put the persistence distinction at risk, and that is the design problem.**
+The difference between `/model` and `/models` — session-only versus written to disk — was
+carried entirely by the command *name*, one letter apart, which is exactly why it was a
+trap. On one screen it has to be the keys that say so: `enter use now (session)` against
+`m/b/k save as main/sub/mech`, with a test asserting the legend still contains both
+"session" and "save". A legend that hides that is the failure mode to watch for.
+
+**The screen returns intent, not side effects.** `ManagerResult` says what was wanted and
+the handler applies it, so every write is reachable without driving a terminal. That is
+also why `ramp/provider/admin.py` exists: `providers remove` and `scan --prune` each
+carried their own copy of "strip the dead refs and write the role tree", and the manager
+would have been a third. `rows()` is pure and takes discovery results, so what the user
+sees is asserted with no network and no TUI. Known debt 9 counts ten concepts implemented
+twice across the two front ends; this is the one that stopped growing, and `ramp model`
+mirrors the manager rather than reimplementing it.
+
+Two details the render caught rather than the source. The key legend was clipped mid-word
+at 80 columns twice — losing `r rescan` and `esc close` entirely — so `LEGEND_WIDTH` is
+now a budget with a test, like `cli/wizard.py`'s `TABLE_WIDTH`. And the marks column packs
+both facts into one column because a row is already wide with a vLLM id in it: lower-case
+is that role's primary, upper-case a chain it merely appears in, so `msK` reads as "main
+and subagent run this, mechanical falls back to it".
+
+Existing fakes for `discover_all` took no arguments, and the manager's rescan passes
+`force=`. Three tests failed on that signature, which is the useful kind of failure: it
+named every place a test had encoded the old call.

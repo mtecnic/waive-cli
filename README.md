@@ -288,7 +288,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 20 top-level commands and 7 groups, 51 leaves in all.
+The CLI is 20 top-level commands and 8 groups, 54 leaves in all.
 
 | Command | What it does | Example |
 |---|---|---|
@@ -315,6 +315,11 @@ The CLI is 20 top-level commands and 7 groups, 51 leaves in all.
 
 | Command | What it does |
 |---|---|
+| **`ramp model`** | |
+| `ramp model` | Every model this machine can reach, and the role each one holds |
+| `ramp model set` | Make a model a role's primary, saved to the config |
+| `ramp model drop` | Remove a provider, and drop it from any role that pointed at it |
+| `ramp model scan` | Re-probe the network and assign the roles |
 | **`ramp config`** | |
 | `ramp config` | Show the effective configuration; `--explain` describes every setting |
 | `ramp config migrate` | Write an explicit `roles:` tree and remove the keys it supersedes |
@@ -364,9 +369,7 @@ Inside the TUI:
 | Command | Usage | What it does |
 |---|---|---|
 | `/help` | `/help` | Show this list |
-| `/model` | `/model [ref \| host[:port]]` | List models, or switch for this session only |
-| `/models` | `/models [role]` | Assign a model to each role, saved to the config file |
-| `/keep` | `/keep [role]` | Save the model this session is using as a role's primary |
+| `/model` | `/model [ref \| host[:port]]` | Scan, choose and assign models — everything in one screen |
 | `/think` | `/think [off\|low\|hybrid\|high \| effort <level>]` | Show or change how the model thinks |
 | `/effort` | `/effort [default\|low\|medium\|high]` | How hard the model thinks when it thinks |
 | `/plan` | `/plan [off\|done]` | Toggle plan mode (investigate only) |

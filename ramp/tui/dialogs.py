@@ -23,8 +23,9 @@ Two Textual details worth knowing before changing this:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from textual import on
 from textual.app import ComposeResult
@@ -283,6 +284,169 @@ class ModelPicker(ModalScreen[str]):
 
     def action_refuse(self) -> None:
         self.dismiss(self.current)
+
+#: Every line of the manager's key legend fits this many columns. 66 because the dialog
+#: is 90% of the terminal and pads 2 either side, so an 80-column terminal -- the
+#: narrowest anyone still uses, and the width `cli/wizard.py` budgets its table against
+#: -- leaves 68. One line over it is not cosmetic: the tail is cut mid-word and `r
+#: rescan` and `esc close` simply vanish, which is worse than showing no legend at all.
+#: A test holds the budget.
+LEGEND_WIDTH = 66
+
+LEGEND: tuple[str, ...] = (
+    "enter  use now (session)    m/b/k  save as main/sub/mech",
+    "s  scan host    r  rescan    d  drop provider    esc  close",
+    "lower-case mark = primary · upper-case = fallback",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ManagerResult:
+    """What the user asked the manager to do. Applying it is the caller's job.
+
+    The screen stays a view: it knows how to show rows and which key means what, and
+    nothing about writing config or confirming a deletion. That keeps every mutation in
+    one testable place (`ramp/provider/admin.py` plus the command handler) rather than
+    spread into a Textual screen where it can only be reached by driving a terminal.
+    """
+
+    action: str
+    ref: str = ""
+    provider: str = ""
+    role: str = ""
+
+
+class ModelManager(ModalScreen[ManagerResult | None]):
+    """Everything about which model runs what, in one place.
+
+    `/model` listed refs as text and made you retype one; `/models` walked all three
+    roles; `/keep` promoted the current pick; `/model <host>` borrowed from an address.
+    Four commands for one question -- and the one most people try first, bare `/model`,
+    was the only one that could not act on what it had just shown you.
+
+    The keys name their consequence rather than relying on the command name to carry it,
+    which is what lets session-only and saved live on one screen: `enter` uses a model
+    now, `m`/`b`/`k` write it as a role's primary. That distinction was previously the
+    difference between `/model` and `/models`, one letter apart, and nothing said so.
+    """
+
+    DEFAULT_CSS = """
+    ModelManager {
+        align: center middle;
+    }
+    ModelManager > #dialog {
+        width: 90%;
+        max-width: 110;
+        height: auto;
+        max-height: 90%;
+        border: round $ramp-accent;
+        background: $surface;
+        padding: 1 2;
+    }
+    ModelManager #heading {
+        color: $ramp-muted;
+        margin: 0 0 1 0;
+    }
+    ModelManager OptionList {
+        height: auto;
+        max-height: 14;
+        background: $surface;
+        border: none;
+    }
+    ModelManager #keys {
+        color: $ramp-faint;
+        margin: 1 0 0 0;
+    }
+    """
+
+    BINDINGS: ClassVar = [
+        Binding("escape", "close", "Close", show=False),
+        Binding("m", "assign('main')", "main", show=False),
+        Binding("b", "assign('subagent')", "subagent", show=False),
+        Binding("k", "assign('mechanical')", "mechanical", show=False),
+        Binding("d", "drop", "Drop", show=False),
+        Binding("s", "scan", "Scan a host", show=False),
+        Binding("r", "rescan", "Rescan", show=False),
+    ]
+
+    def __init__(self, rows: Sequence[Any], *, current: str = "") -> None:
+        super().__init__()
+        self.rows = list(rows)
+        self.current = current
+        #: Kept for tests: Textual 8.x `Static` does not expose its content back.
+        self.heading_text = "models · enter uses one now, m/b/k save it to a role"
+        # Two lines, because one did not fit: at 80 columns -- the narrowest terminal
+        # anyone still uses, and the width the wizard's table is budgeted against -- the
+        # tail was cut off mid-word, so `r rescan` and `esc close` were invisible. A
+        # legend that hides half the keys is worse than no legend.
+        self.keys_text = "\n".join(LEGEND)
+
+    def _line(self, row: Any) -> str:
+        """One row, padded. Widths come from the data so a long vLLM id still lines up."""
+        ref_width = max((len(r.ref) or len(r.provider) for r in self.rows), default=20)
+        ref_width = min(max(ref_width, 18), 52)
+        if not row.selectable:
+            return f"✗ {row.provider:<{ref_width}}  {row.error[:28]}"
+        window = f"{row.context_window:,}" if row.context_window else "?"
+        active = " ←" if row.ref == self.current else ""
+        return f"  {row.ref:<{ref_width}}  {window:>9}  {row.marks:<4}{active}"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(safe(self.heading_text), id="heading")
+            # Identity by INDEX, for the reason `ModelPicker` records: a ref is not
+            # unique -- one endpoint serving `llama3:8b` and `org/llama3:8b` shortens
+            # both to the same thing -- and an `Option` id must be, so ids raised
+            # DuplicateID while the screen mounted.
+            yield OptionList(*(Option(safe(self._line(r))) for r in self.rows), id="rows")
+            yield Static(styled("faint", safe(self.keys_text)), id="keys")
+
+    def on_mount(self) -> None:
+        options = self.query_one("#rows", OptionList)
+        refs = [r.ref for r in self.rows]
+        if self.current in refs:
+            options.highlighted = refs.index(self.current)
+        else:
+            options.highlighted = next(
+                (i for i, r in enumerate(self.rows) if r.selectable), 0
+            )
+        options.focus()
+
+    @property
+    def _highlighted(self) -> Any | None:
+        options = self.query_one("#rows", OptionList)
+        at = options.highlighted
+        return self.rows[at] if at is not None and at < len(self.rows) else None
+
+    @on(OptionList.OptionSelected)
+    def _selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        row = self.rows[event.option_index]
+        if not row.selectable:
+            return
+        self.dismiss(ManagerResult("use", ref=row.ref, provider=row.provider))
+
+    def action_assign(self, role: str) -> None:
+        row = self._highlighted
+        if row is None or not row.selectable:
+            return
+        self.dismiss(ManagerResult("assign", ref=row.ref, provider=row.provider, role=role))
+
+    def action_drop(self) -> None:
+        row = self._highlighted
+        if row is None:
+            return
+        self.dismiss(ManagerResult("drop", provider=row.provider))
+
+    def action_scan(self) -> None:
+        self.dismiss(ManagerResult("scan"))
+
+    def action_rescan(self) -> None:
+        self.dismiss(ManagerResult("rescan"))
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
 
 class PlanDialog(ModalScreen[str]):
     """The plan, and the one decision that ends plan mode.

@@ -104,12 +104,10 @@ from the dispatch table, so the list cannot drift from what exists:
 /goal [--turns N] [--until CMD] <goal> Work toward a goal across many turns
 /help                  Show this list
 /init [notes] | /init write Draft a project instruction file for this repo
-/keep [role]           Save the model this session is using as a role's primary
 /last                  Reprint the last run of tool output in full
 /memory [add|forget]   Show, add or forget facts
 /mode [name]           How much ramp may do without asking (shift+tab cycles)
-/model [ref | host[:port]] List models, or switch for this session only
-/models [role]         Assign a model to each role, saved to the config file
+/model [ref | host[:port]] Scan, choose and assign models — everything in one screen
 /plan [off|done]       Toggle plan mode (investigate only)
 /processes [log|kill <id>] Background processes the agent started
 /reasoning             The thinking behind the last answer

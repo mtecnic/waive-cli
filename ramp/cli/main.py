@@ -35,6 +35,7 @@ from ramp.config.loader import default_home, global_config_path, load_config
 from ramp.config.profile import list_profiles
 from ramp.config.schema import LEGACY_KEYS, Config, ProviderConfig
 from ramp.config.write import ConfigWriteError, merge_list, set_block
+from ramp.provider.admin import drop_provider
 from ramp.provider.assign import (
     MIN_USABLE_CONTEXT,
     ROLES,
@@ -956,25 +957,6 @@ def _same_host(left: str, right: str) -> bool:
     return (a.hostname, a.port or 80) == (b.hostname, b.port or 80)
 
 
-def _write_roles(path: Path, chains: dict[str, list[str]]) -> None:
-    """Persist a role tree, removing the key outright when nothing is left.
-
-    `set_block` with an empty mapping writes `roles:` with no body, which YAML reads as
-    `None` and pydantic then rejects -- `model.roles Input should be a valid dictionary`.
-    So a prune that removed every local provider left a config that would not load at
-    all, which is a far worse outcome than the one it was fixing. An *absent* `roles:`
-    is a valid state: `role_chain` falls through to the pre-`roles` keys, and with those
-    unset too `ProviderRegistry.resolve` picks implicitly from the first configured
-    provider, which is the documented single-endpoint path.
-    """
-    from ramp.config.write import remove_key, set_block
-
-    if chains:
-        set_block(path, "model", "roles", chains)
-    else:
-        remove_key(path, "model", "roles")
-
-
 def _offer_prune(config: Config, live: list[Any], assume_yes: bool) -> None:
     """Offer to drop configured providers that did not answer this scan.
 
@@ -987,7 +969,7 @@ def _offer_prune(config: Config, live: list[Any], assume_yes: bool) -> None:
     Roles are repaired by stripping refs, never re-ranked, the same restraint
     `providers remove` and `_repair_roles` both apply.
     """
-    from ramp.config.write import ConfigWriteError, remove_list_entry
+    from ramp.config.write import ConfigWriteError
 
     answered = {r.address for r in live}
     dead = [
@@ -1021,27 +1003,21 @@ def _offer_prune(config: Config, live: list[Any], assume_yes: bool) -> None:
             return
 
     path = global_config_path()
-    names = {provider.name for provider in dead}
-    chains = {
-        role: [
-            ref
-            for ref in config.model.role_chain(role)
-            if ref.partition("/")[0] not in names
-        ]
-        for role in ROLES
-    }
+    removed: list[str] = []
+    emptied: set[str] = set()
     try:
-        removed = [p.name for p in dead if remove_list_entry(path, "providers", name=p.name)]
-        if any(chains[role] != list(config.model.role_chain(role)) for role in ROLES):
-            _write_roles(path, {r: refs for r, refs in chains.items() if refs})
+        for provider in dead:
+            outcome = drop_provider(path, config, provider.name)
+            if outcome.removed:
+                removed.append(provider.name)
+            emptied.update(outcome.emptied)
     except ConfigWriteError as exc:
         console.print(f"[red]could not write config:[/] {exc}")
         return
 
     console.print(f"[green]✓[/] pruned {', '.join(removed) or 'nothing'}")
-    for role, refs in chains.items():
-        if not refs:
-            console.print(f"  [yellow]{role} has no models left[/] — run `ramp setup`")
+    for role in sorted(emptied):
+        console.print(f"  [yellow]{role} has no models left[/] — run `ramp setup`")
 
 
 def _print_inert_keys(config: Config) -> None:
@@ -1182,6 +1158,106 @@ async def _models(show_roles: bool) -> None:
             raise typer.Exit(1)
     finally:
         await runtime.aclose()
+
+
+model_app = typer.Typer(
+    help="Which model runs what: list, assign a role, drop a provider, rescan.",
+    invoke_without_command=True,
+)
+app.add_typer(model_app, name="model")
+
+
+@model_app.callback()
+def model_root(ctx: typer.Context) -> None:
+    """Every model this machine can reach, and the role each one holds.
+
+    The single entry point, mirroring the TUI's `/model` screen. `ramp models`,
+    `ramp providers add/remove` and `ramp scan` all still work and are what the examples
+    and any existing script use -- this is one door, not a demolition.
+    """
+    if ctx.invoked_subcommand is None:
+        _run(_model_list())
+
+
+async def _model_list() -> None:
+    from ramp.provider.admin import rows
+
+    runtime = await Runtime.create()
+    try:
+        results = await runtime.providers.discover_all()
+        listing = rows(runtime.config, results)
+        if not listing:
+            console.print("[yellow]no providers configured.[/] Run `ramp setup`.")
+            raise typer.Exit(1)
+
+        table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        table.add_column("model")
+        table.add_column("context", justify="right")
+        table.add_column("roles")
+        table.add_column("endpoint", style="dim")
+        for row in listing:
+            if not row.selectable:
+                table.add_row(f"[red]✗ {row.provider}[/]", "", "", f"{row.url} — {row.error}")
+                continue
+            window = f"{row.context_window:,}" if row.context_window else "[dim]?[/]"
+            table.add_row(row.ref, window, row.marks or "[dim]—[/]", row.url)
+        console.print(table)
+        console.print(
+            "\n[dim]lower-case = that role's primary · upper-case = in its fallback chain"
+            " · m main · s subagent · k mechanical[/]"
+        )
+        _print_inert_keys(runtime.config)
+    finally:
+        await runtime.aclose()
+
+
+@model_app.command("set")
+def model_set(
+    role: Annotated[str, typer.Argument(help="main | subagent | mechanical")],
+    ref: Annotated[str, typer.Argument(help="provider/model")],
+) -> None:
+    """Make a model a role's primary, saved to the config."""
+    from ramp.config.write import ConfigWriteError
+    from ramp.provider.admin import assign_role
+
+    if role not in ROLES:
+        console.print(f"[red]no role {role!r}[/] [dim]({', '.join(ROLES)})[/]")
+        raise typer.Exit(2)
+    config = load_config()
+    if "/" not in ref:
+        console.print(f"[red]{ref!r} is not a provider/model reference[/]")
+        raise typer.Exit(2)
+    provider = ref.partition("/")[0]
+    if not any(p.name == provider for p in config.providers):
+        known = ", ".join(p.name for p in config.providers) or "none"
+        console.print(f"[red]no provider {provider!r}[/] [dim](configured: {known})[/]")
+        raise typer.Exit(1)
+    try:
+        assign_role(global_config_path(), config, role, ref)
+    except ConfigWriteError as exc:
+        console.print(f"[red]could not write config:[/] {exc}")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]✓[/] {role} now runs {ref} first")
+
+
+@model_app.command("drop")
+def model_drop(
+    name: Annotated[str, typer.Argument(help="The provider to remove")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before removing")] = False,
+) -> None:
+    """Remove a provider, and drop it from any role that pointed at it."""
+    _run(_providers_remove(name, yes))
+
+
+@model_app.command("scan")
+def model_scan(
+    prune: Annotated[
+        bool, typer.Option("--prune", help="Offer to drop providers that did not answer")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
+) -> None:
+    """Re-probe the network and assign the roles -- `ramp scan --auto`, from here."""
+    _run(_scan(None, None, False, False, True, True, False, yes, prune))
 
 
 @app.command(name="sessions")
@@ -2311,7 +2387,6 @@ async def _providers_remove(name: str, assume_yes: bool) -> None:
     from ramp.config.write import (
         ConfigWriteError,
         list_entry_lines,
-        remove_list_entry,
     )
 
     config = load_config()
@@ -2323,19 +2398,16 @@ async def _providers_remove(name: str, assume_yes: bool) -> None:
         raise typer.Exit(1)
 
     doomed = list_entry_lines(path, "providers", name=name)
-    # Strip the refs, never re-rank. The user asked to delete one endpoint; calling
-    # `assign.suggest` again would silently second-guess routing they chose on purpose,
-    # which is the same restraint `_repair_roles` shows when it repairs in memory.
-    chains = {
-        role: [ref for ref in config.model.role_chain(role) if not ref.startswith(f"{name}/")]
+    # What would change, computed before anything is written so the preview is honest.
+    preview = {
+        role: [ref for ref in config.model.role_chain(role) if ref.partition("/")[0] != name]
         for role in ROLES
     }
     losing = {
         role: refs
-        for role, refs in chains.items()
+        for role, refs in preview.items()
         if refs != list(config.model.role_chain(role))
     }
-    emptied = [role for role, refs in chains.items() if not refs]
 
     console.print(f"[dim]{path}[/]\n")
     console.print(f"[bold]removing {name}[/] [dim]{provider.url}[/]")
@@ -2356,18 +2428,17 @@ async def _providers_remove(name: str, assume_yes: bool) -> None:
             return
 
     try:
-        removed = remove_list_entry(path, "providers", name=name)
-        if losing:
-            _write_roles(path, {r: refs for r, refs in chains.items() if refs})
+        outcome = drop_provider(path, config, name)
     except ConfigWriteError as exc:
         console.print(f"[red]could not write config:[/] {exc}")
         raise typer.Exit(1) from exc
 
-    if not removed:
+    if not outcome.removed:
         console.print(f"[yellow]{name} was not in {path}[/]")
         return
-    console.print(f"[green]✓[/] removed {name}" + (f" · {len(losing)} role(s) updated" if losing else ""))
-    for role in emptied:
+    updated = f" · {len(outcome.changed)} role(s) updated" if outcome.changed else ""
+    console.print(f"[green]✓[/] removed {name}{updated}")
+    for role in outcome.emptied:
         console.print(
             f"  [yellow]{role} has no models left[/] — `ramp setup`, or "
             f"`ramp providers add <name> --url <host:port> --role {role} --model <id>`"
