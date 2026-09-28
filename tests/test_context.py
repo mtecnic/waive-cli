@@ -796,3 +796,92 @@ class TestTheProjectBudgetFollowsTheMeasuredWindow:
 
         assert budget == 60_000
         assert budget > 35_646
+
+
+class TestAReadOnlySubagentPromptIsActuallyThin:
+    """It is built to be cheap, and project instructions were 86% of it.
+
+    `_answering_one_question` strips memory and the skill index for cost -- the builder's
+    own comment says "a subagent is cheap, and this was most of what made it not" -- and
+    did not strip project instructions, which were larger than both combined: 20,393 of a
+    23,575-character prompt. The limit here is relevance, not room: a subagent answering
+    one narrow question needs what the project is and how to run it, not the archive's
+    append-only rules.
+    """
+
+    @staticmethod
+    def _project(tmp_path: Path, size: int = 40_000) -> None:
+        (tmp_path / "CLAUDE.md").write_text("c" * size, encoding="utf-8")
+
+    async def test_a_read_only_subagent_gets_only_the_head(self, tmp_path: Path) -> None:
+        from ramp.context.project import SUBAGENT_FILE_CHARS
+
+        self._project(tmp_path)
+
+        cb = ContextBuilder(workdir=tmp_path, subagent=True, project_budget=60_000)
+        await cb.build()
+
+        assert cb._parts.sizes()["project"] <= SUBAGENT_FILE_CHARS + 200, "header aside"
+
+    async def test_a_writing_subagent_keeps_all_of_it(self, tmp_path: Path) -> None:
+        """It is doing real work in a real tree, so the conventions apply to it."""
+        self._project(tmp_path)
+
+        cb = ContextBuilder(
+            workdir=tmp_path, subagent=True, subagent_write=True, project_budget=60_000
+        )
+        await cb.build()
+
+        assert cb._parts.sizes()["project"] > 39_000
+
+    async def test_main_keeps_all_of_it(self, tmp_path: Path) -> None:
+        self._project(tmp_path)
+
+        cb = ContextBuilder(workdir=tmp_path, project_budget=60_000)
+        await cb.build()
+
+        assert cb._parts.sizes()["project"] > 39_000
+
+    async def test_the_head_is_what_orients_rather_than_an_arbitrary_cut(
+        self, tmp_path: Path
+    ) -> None:
+        """Measured against this repo: 4,000 chars reaches the end of "Ground truth"."""
+        from ramp.context.project import SUBAGENT_FILE_CHARS
+
+        real = Path("CLAUDE.md").read_text(encoding="utf-8")
+        head = real[:SUBAGENT_FILE_CHARS]
+
+        assert "## What this is" in head
+        assert "## Commands" in head
+        assert "## Ground truth about the environment" in head
+        assert "## Invariants that carry scar tissue" not in head
+
+    async def test_a_subagent_trim_is_not_reported_as_a_problem(
+        self, tmp_path: Path
+    ) -> None:
+        """That trim is ramp's decision, not a budget the user might want to raise.
+
+        One notice per subagent would bury the one that means something.
+        """
+        self._project(tmp_path)
+
+        thin = ContextBuilder(workdir=tmp_path, subagent=True, project_budget=60_000)
+        await thin.build()
+        wide = ContextBuilder(workdir=tmp_path, project_budget=10_000)
+        await wide.build()
+
+        assert thin.project_truncated == ()
+        assert wide.project_truncated != ()
+
+    async def test_the_saving_is_most_of_the_prompt(self, tmp_path: Path) -> None:
+        """The point: a prompt designed to be cheap was 86% project instructions."""
+        self._project(tmp_path)
+
+        trimmed = await ContextBuilder(
+            workdir=tmp_path, subagent=True, project_budget=60_000
+        ).build()
+        untrimmed = await ContextBuilder(
+            workdir=tmp_path, subagent=True, subagent_write=True, project_budget=60_000
+        ).build()
+
+        assert len(trimmed) < len(untrimmed) / 2

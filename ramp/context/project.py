@@ -77,6 +77,20 @@ def companion(name: str) -> str | None:
     return f"{name[:-3]}.local.md" if name.endswith(".md") else None
 
 
+#: What a *read-only* subagent gets of a project file. Fixed, not a share of the window,
+#: because the limit is relevance rather than room: a subagent asked one narrow question
+#: needs to know what the project is and how to run it, not the archive's append-only
+#: rules or the twenty-one invariants. Measured against this repo's own CLAUDE.md, 4,000
+#: characters reaches the end of "Ground truth about the environment" (which starts at
+#: 1,648 and runs to 3,291) -- the project, its commands, and the environment facts a
+#: stranger would otherwise get wrong. "Architecture" is 10,000 characters by itself and
+#: begins after that.
+#:
+#: Why it matters: the read-only subagent prompt is built to be thin -- its memory and
+#: skill index are stripped for cost -- and project instructions were not, so they were
+#: 20,393 of its 23,575 characters. 86% of a prompt designed to be cheap.
+SUBAGENT_FILE_CHARS = 4_000
+
 #: A project file may contribute this fraction of the window, in characters. Chosen from
 #: the arithmetic rather than by feel: on the default 65,536-token cap it allows 19,660
 #: characters, which takes the whole frozen prompt from 39,458 to about 47,100 -- roughly

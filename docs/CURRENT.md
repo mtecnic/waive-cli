@@ -1742,3 +1742,43 @@ Three changes:
 What is measured and what is not: the hit rate is `lan23-8000`'s lifetime figure across
 every client, not ramp's alone, and `.24` exposes no `/metrics` at all — its caching is
 inferred from latency. The direction is certain; the rate is not ramp-specific.
+
+### The thin subagent prompt was not thin (2026-09-28)
+
+A read-only subagent gets a deliberately reduced prompt: `_answering_one_question` strips
+memory and the skill index, and the builder's comment says why — *"a subagent is cheap,
+and this was most of what made it not."* It did not strip project instructions, which were
+larger than both combined: **20,393 of a 23,575-character prompt, 86% of a prompt designed
+to be cheap.** Nothing in the code argued for the exception; it was an omission, and it got
+worse the moment the project budget rose to 60,000.
+
+`SUBAGENT_FILE_CHARS = 4_000`, and fixed rather than a share of the window, because the
+limit here is **relevance, not room**. Measured against this repo's own CLAUDE.md, 4,000
+characters reaches the end of "Ground truth about the environment" (1,648 → 3,291): what
+the project is, how to run it, and the environment facts a stranger would otherwise get
+wrong. "Architecture" is 10,000 characters by itself and starts after that; the archive's
+append-only rules and the twenty-one invariants are not what a subagent asked one narrow
+question needs.
+
+```
+                   prompt   project
+main               64,209    36,729     whole file
+subagent (write)   54,996    36,729     whole file -- real work in a real tree
+subagent (read)     7,975     4,733     the orienting head
+```
+
+23,575 → 7,975 characters, a 66% cut, and it still carries *What this is*, *Commands*,
+*Ground truth* and the head of *Architecture*, plus `CLAUDE.local.md`.
+
+A writing subagent keeps all of it, unchanged: it is editing a real tree, so the
+conventions apply to it exactly as they apply to main.
+
+The truncation notice is **not** raised for the subagent trim. That cut is ramp's own
+decision rather than a budget the user might want to raise, and one notice per subagent
+would bury the one that means something.
+
+**What this is not.** Earlier in this thread the saving was described as the thing that
+would make headroom for main. It is not: subagent prompts are byte-identical within a
+session, so the cost was paid once per session and cache-discounted on hosted providers.
+This is worth doing because a prompt built to be thin should be thin, not because it buys
+main anything.

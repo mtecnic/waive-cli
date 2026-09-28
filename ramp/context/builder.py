@@ -162,15 +162,28 @@ class ContextBuilder:
         snapshot = await workspace.snapshot(self.workdir)
         parts.workspace_snapshot = snapshot.render()
 
-        instructions = project.load(self.workdir, max_chars=self.project_budget)
+        # A read-only subagent gets the orienting head and no more -- see
+        # `SUBAGENT_FILE_CHARS`. Everything else in its prompt is already trimmed for
+        # cost; this was the one section that was not, and it was the largest.
+        budget = (
+            min(self.project_budget, project.SUBAGENT_FILE_CHARS)
+            if self._answering_one_question
+            else self.project_budget
+        )
+        instructions = project.load(self.workdir, max_chars=budget)
         if not instructions.is_empty:
             parts.project_instructions = instructions.render()
         # Kept on the builder, not only logged: a project file is the most authoritative
         # text in the prompt, and losing two thirds of it without anyone being told is
         # the failure this reports. `SessionReady` carries it to both front ends.
-        self.project_truncated = tuple(t.describe() for t in instructions.truncated)
-        for note in self.project_truncated:
-            log.warning("%s", note)
+        #
+        # Not reported for a read-only subagent: that trim is ramp's own decision, not a
+        # budget the user might want to raise, and one notice per subagent would bury the
+        # one that means something.
+        if not self._answering_one_question:
+            self.project_truncated = tuple(t.describe() for t in instructions.truncated)
+            for note in self.project_truncated:
+                log.warning("%s", note)
 
         if self.memory is not None and not self._answering_one_question:
             parts.memory = self.memory.render()

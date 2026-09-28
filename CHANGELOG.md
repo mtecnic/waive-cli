@@ -67,6 +67,12 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- A read-only subagent's prompt is actually thin. Its memory and skill index were stripped
+  for cost while project instructions were not, so they were 20,393 of its 23,575
+  characters — 86% of a prompt designed to be cheap — and grew when the project budget
+  rose. It now gets 4,000 characters, the orienting head: what the project is, how to run
+  it, and the environment facts. 23,575 → 7,975. A writing subagent keeps all of it,
+  because it is editing a real tree.
 - A hosted provider's context window is no longer capped. `context_window_cap` exists
   because a client sharing a box cannot see its KV-cache headroom and a full-window
   request faulted a single-GPU vLLM engine; Anthropic has no such engine, so capping its
