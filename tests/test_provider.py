@@ -138,6 +138,38 @@ class TestAutoDiscovery:
         assert normalise_address("192.0.2.24:8000") == "http://192.0.2.24:8000"
         assert normalise_address("https://api.x.com/") == "https://api.x.com"
 
+    @pytest.mark.parametrize(
+        "pasted, base",
+        [
+            ("http://localhost:11434/v1", "http://localhost:11434"),
+            ("http://localhost:1234/v1/", "http://localhost:1234"),
+            ("localhost:8000/v1", "http://localhost:8000"),
+            ("https://openrouter.ai/api/v1", "https://openrouter.ai/api"),
+            ("https://api.groq.com/openai/V1", "https://api.groq.com/openai"),
+        ],
+    )
+    def test_a_pasted_v1_url_becomes_the_base(self, pasted: str, base: str) -> None:
+        """Every other tool writes a server as `.../v1`, and the wires append `/v1/...`
+        themselves, so that form requested `/v1/v1/models` and got a 404."""
+        assert normalise_address(pasted) == base
+
+    def test_the_config_and_discovery_agree(self) -> None:
+        from ramp.config.schema import ProviderConfig
+
+        url = "http://localhost:11434/v1"
+        assert ProviderConfig(name="o", url=url).url == normalise_address(url)
+
+    def test_a_v1_provider_asks_for_the_right_paths(self, tmp_path: Path) -> None:
+        from ramp.config.schema import Config, ProviderConfig
+        from ramp.provider.registry import ProviderRegistry
+        from ramp.provider.wire.openai import OpenAIWire
+
+        config = Config(providers=[ProviderConfig(name="o", url="http://localhost:11434/v1")])
+        endpoint = ProviderRegistry(config, tmp_path / "cache")._endpoints["o"]
+        wire = OpenAIWire()
+        assert wire.models_urls(endpoint.url)[0] == "http://localhost:11434/v1/models"
+        assert wire.chat_url(endpoint.url, "m", stream=True) == "http://localhost:11434/v1/chat/completions"
+
     async def test_probe_records_models_and_context_window(self, tmp_path: Path) -> None:
         client = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda r: httpx.Response(200, json=models_payload()))

@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from ramp.util.url import normalise_address
+
 # Config is a leaf: it cannot import from `ramp.agent` without a cycle, so the
 # levels live here as strings and `Runtime` converts to `agent.reasoning.Reasoning`.
 ReasoningMode = Literal["off", "low", "hybrid", "high"]
@@ -59,10 +61,7 @@ class ProviderConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def _normalise_url(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
-        if not value.startswith(("http://", "https://")):
-            value = f"http://{value}"
-        return value
+        return normalise_address(value)
 
 
 class DiscoveryConfig(BaseModel):

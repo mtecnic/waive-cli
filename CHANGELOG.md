@@ -67,6 +67,10 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- A provider URL ending in `/v1` works. Every other tool writes a server as
+  `http://localhost:11434/v1`, and ramp appended its own `/v1/...`, so that form asked
+  for `/v1/v1/models` and reported "not reachable yet: HTTP 404". The two copies of the
+  URL normaliser (config and discovery) are now one, and it strips a trailing `/v1`.
 - Small and unreported context windows no longer starve the conversation. The reply
   reserve was a quarter of the window floored at 16,384, so an 8,192-token window -- the
   fallback for every server that does not report one: Ollama, LM Studio, OpenAI --

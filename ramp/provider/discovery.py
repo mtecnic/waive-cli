@@ -42,6 +42,7 @@ from ramp.provider.cache import DiscoveryCache, DiscoveryResult
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.hosts import neighbours, seeds
 from ramp.util.log import get_logger
+from ramp.util.url import normalise_address
 
 log = get_logger(__name__)
 
@@ -98,14 +99,6 @@ async def tcp_probe(
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
     return round((time.monotonic() - started) * 1000, 1)
-
-
-def normalise_address(address: str) -> str:
-    """Turn ``host:port`` or a bare host into a URL."""
-    address = address.strip().rstrip("/")
-    if not address.startswith(("http://", "https://")):
-        address = f"http://{address}"
-    return address
 
 
 @dataclass(slots=True)
