@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.prompt import format_section
@@ -842,13 +844,23 @@ class TestAReadOnlySubagentPromptIsActuallyThin:
 
         assert cb._parts.sizes()["project"] > 39_000
 
+    @pytest.mark.skipif(
+        not (Path(__file__).resolve().parent.parent / "CLAUDE.md").is_file(),
+        reason="CLAUDE.md is the maintainer's local file and is not published",
+    )
     async def test_the_head_is_what_orients_rather_than_an_arbitrary_cut(
         self, tmp_path: Path
     ) -> None:
-        """Measured against this repo: 4,000 chars reaches the end of "Ground truth"."""
+        """Measured against this repo: 4,000 chars reaches the end of "Ground truth".
+
+        A check on the maintainer's own CLAUDE.md, which stopped being published: where it
+        exists it still guards that the orienting sections stay in the head; on CI, which
+        has no copy, there is nothing to measure. It read the file by a relative path,
+        found it on the one machine that still had it, and failed every CI run after.
+        """
         from ramp.context.project import SUBAGENT_FILE_CHARS
 
-        real = Path("CLAUDE.md").read_text(encoding="utf-8")
+        real = (Path(__file__).resolve().parent.parent / "CLAUDE.md").read_text(encoding="utf-8")
         head = real[:SUBAGENT_FILE_CHARS]
 
         assert "## What this is" in head
