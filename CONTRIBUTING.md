@@ -51,7 +51,9 @@ indistinguishable from one nobody fixed.
 
 `ARCH.md` is the frozen design. `docs/CURRENT.md` records what is actually built, every
 deliberate deviation, and the known debt -- read it before arguing with the spec, and
-add an entry when you deviate.
+add an entry when you deviate. [`docs/INVARIANTS.md`](docs/INVARIANTS.md) lists the
+invariants that carry scar tissue — each was a shipped bug, and code comments cite them
+by number. Do not undo them.
 
 ## Commits and releases
 

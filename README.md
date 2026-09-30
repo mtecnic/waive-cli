@@ -639,9 +639,9 @@ tokens, durations, model refs, tool names, and a failure's *kind* — never mess
 `ramp usage` does not depend on it: it reads token counts from the session store.
 
 **Web access** goes through a Sorted instance at `web.url`. The one configured out of the
-box is a public service ramp does not run, so `web_search` works without an account —
-and the **first query asks**, in every mode, naming the host, because a search query can
-name what you are working on. "Always this" saves `web.consent: allow`; point `web.url`
+box is a public service run by ramp's author — not on your machine — so `web_search`
+works without an account, and the **first query asks**, in every mode, naming the host,
+because a search query can name what you are working on. "Always this" saves `web.consent: allow`; point `web.url`
 at your own instance and nothing is asked. For a different engine, set
 `web.enabled: false` and register a search MCP server instead.
 
@@ -786,8 +786,9 @@ message cannot ride along. The sink is a seam so the default can be nothing.
 
 </details>
 
-[ARCH.md](ARCH.md) is the frozen spec, and [docs/CURRENT.md](docs/CURRENT.md) records
-every deviation from it and the known debt.
+[ARCH.md](ARCH.md) is the frozen spec, [docs/CURRENT.md](docs/CURRENT.md) records
+every deviation from it and the known debt, and [docs/INVARIANTS.md](docs/INVARIANTS.md)
+lists the rules each shipped bug left behind.
 
 ## Status
 
@@ -866,7 +867,7 @@ Design was studied in these projects and rebuilt here. None of their source is i
 
 - **opencode recordings** — the 14 recorded response bodies under `tests/fixtures/native/` (the other files there are the matching requests and `SOURCE.txt`) are byte-for-byte from [`packages/llm/test/fixtures/recordings/`](https://github.com/anomalyco/opencode/tree/dev/packages/llm/test/fixtures/recordings) in opencode (MIT, Copyright (c) 2025 opencode), recorded 2026-04-28 by that project against the real Anthropic, Gemini and Bedrock APIs. `tests/fixtures/native/SOURCE.txt` names every file and the cassette and interaction it came from.
 - **AWS SigV4 test vectors** — the credentials, timestamp and expected signatures in `tests/test_wire_bedrock.py` are from AWS's own signing suite, [`tests/aws-signing-test-suite/v4`](https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4) in awslabs/aws-c-auth (Apache-2.0).
-- **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Licence unverified: the Sorted page states none and links no repository.
+- **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Sorted is by ramp's author, who contributes the converter under ramp's MIT licence.
 
 ### Skills in the box
 

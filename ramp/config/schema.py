@@ -500,8 +500,8 @@ class TerminalConfig(BaseModel):
     env_passthrough: list[str] | Literal["all"] = []
 
 
-#: The Sorted instance ramp ships pointed at. Not ramp's own server: a query sent here
-#: leaves the machine, which is why the first one asks (`WebConfig.consent`).
+#: The Sorted instance ramp ships pointed at, run by ramp's author. Not local: a query
+#: sent here leaves the machine, which is why the first one asks (`WebConfig.consent`).
 DEFAULT_WEB_URL = "https://waive.online/sorted"
 
 

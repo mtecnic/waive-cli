@@ -744,7 +744,7 @@ it, which is how the drift accumulated unnoticed.
    things are carried over and each is labelled where it sits -- the 14 recorded provider
    responses under `tests/fixtures/native/` are byte-for-byte from opencode (MIT), the
    SigV4 vectors are AWS's own suite, `ramp/file/documents.py` is adapted from Sorted's
-   document converter (licence unverified, and marked so), and 37 of the 45 packaged
+   document converter (by ramp's author, contributed under MIT), and 37 of the 45 packaged
    skills are other people's work. One prompt, the distillation review, borrows Hermes's
    wording nearly verbatim and says so. pi and deepseek-harness are cited by name with no
    URL because the repository records none; inventing one would be worse than the gap.

@@ -135,7 +135,8 @@ async def _consent(context: ToolContext, config: Any, base: str) -> None:
         tool_name="web_search",
         detail=(
             f"Search queries (which may name what you are working on) and fetched URLs go "
-            f"to {host}, a public search service ramp does not run. 'Always this' saves "
+            f"to {host}, a public search service run by ramp's author -- off this "
+            "machine, so it may see what you search for. 'Always this' saves "
             "the answer; point web.url at your own instance to keep them local."
         ),
     )

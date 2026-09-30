@@ -82,12 +82,12 @@ behind each entry and the reference it was modelled on.
 
 ### Changed
 - Web search asks before its first query. The shipped backend is a public Sorted
-  instance ramp does not run, and the model's queries -- which can name the code being
-  worked on -- went there by default, disclosed only in the credits. The first
-  `web_search` or `web_fetch` now asks in every mode, naming the host; "Always this"
-  saves `web.consent: allow`, a `deny` refuses without asking, unattended runs refuse
-  with the setting that allows it, and a `web.url` of your own never asks. A project
-  config may set `consent: deny`, never `allow`.
+  instance, run by ramp's author but not on the user's machine, and the model's queries
+  -- which can name the code being worked on -- went there by default, disclosed only in
+  the credits. The first `web_search` or `web_fetch` now asks in every mode, naming the
+  host; "Always this" saves `web.consent: allow`, a `deny` refuses without asking,
+  unattended runs refuse with the setting that allows it, and a `web.url` of your own
+  never asks. A project config may set `consent: deny`, never `allow`.
 
 ### Fixed
 - The first errors a newcomer meets say what to do next. A dead server named its

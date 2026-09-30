@@ -5,8 +5,9 @@ null byte, said "appears to be a binary file", and there was nowhere to go from 
 These extractors turn the four common office formats into plain text so the file can at
 least be read.
 
-Adapted from Sorted's document converter, minus the half that renders HTML for a
-browser canvas, which has no meaning in a terminal.
+Adapted from Sorted's document converter -- Sorted is by ramp's author, who contributes
+it here under ramp's MIT licence -- minus the half that renders HTML for a browser
+canvas, which has no meaning in a terminal.
 
 Two deliberate limits:
 
