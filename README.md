@@ -420,6 +420,8 @@ in `permission.accept_findings` in your own config — a project's config cannot
   and `.ramp/skills`, providers, archive, the web URL, the telemetry endpoint, plan
   notes, profile — do nothing until `ramp trust` has been run in that directory, and
   changing them asks again. Cloning a repository must not be code execution.
+- **Nothing leaves the machine unasked.** Model traffic goes where you point it; the one
+  shipped default that reaches a third party — web search — asks before its first query.
 - **Child processes get an allowlisted environment,** never `os.environ`
   (`terminal.env_passthrough` widens it). Harness-owned spawns (git, ripgrep) keep the
   full environment on purpose: their arguments are ramp's, not the model's.
@@ -590,7 +592,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 82 keys — they fall into 18 groups — and
+`ramp config --explain` describes all 83 keys — they fall into 18 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
@@ -636,9 +638,12 @@ that text to the prompt. Hooks declared in a project `.ramp.yaml` wait for `ramp
 tokens, durations, model refs, tool names, and a failure's *kind* — never message text.
 `ramp usage` does not depend on it: it reads token counts from the session store.
 
-**Web access** goes through a Sorted instance at `web.url`. For a different engine, set
-`web.enabled: false` and register a search MCP server instead. A public instance is
-configured out of the box, so `web_search` works without an account.
+**Web access** goes through a Sorted instance at `web.url`. The one configured out of the
+box is a public service ramp does not run, so `web_search` works without an account —
+and the **first query asks**, in every mode, naming the host, because a search query can
+name what you are working on. "Always this" saves `web.consent: allow`; point `web.url`
+at your own instance and nothing is asked. For a different engine, set
+`web.enabled: false` and register a search MCP server instead.
 
 **Plan mode** (`ramp run --plan`, `ramp tui --plan`, `/plan`) withholds every mutating
 tool. The model investigates, writes a plan, and calls `exit_plan`; `--execute` then

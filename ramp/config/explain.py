@@ -171,6 +171,11 @@ DESCRIPTIONS: dict[str, str] = {
         "From a project .ramp.yaml this needs `ramp trust`."
     ),
     "web.timeout": "Seconds to wait for a web search or fetch.",
+    "web.consent": (
+        "Whether queries may go to the shipped default search service, a third party: "
+        "unset asks on first use, allow or deny is the answer. A web.url of your own "
+        "never asks."
+    ),
     "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills). From a project .ramp.yaml this needs `ramp trust`.",
     "skills.index_budget": "Characters the skill index may take in the system prompt.",
 

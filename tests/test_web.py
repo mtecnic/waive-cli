@@ -42,7 +42,9 @@ def context(**overrides: object) -> ToolContext:
         session_id="s",
         workdir=Path("/tmp"),
         permission=PermissionManager(PermissionConfig()),
-        web=WebConfig(**overrides),  # type: ignore[arg-type]
+        # These tests are about the service; the question of whether to use it at all
+        # is `TestTheFirstQueryAsks`'s, so consent is given unless a test says otherwise.
+        web=WebConfig(**{"consent": "allow", **overrides}),  # type: ignore[arg-type]
     )
 
 
@@ -291,3 +293,74 @@ class TestHonestRouting:
         result = await tool.run(tool.input_model(query="anything"), context())
         assert "[no results" in result.content
         assert "web-search" in result.content
+
+
+class TestTheFirstQueryAsks:
+    """The shipped backend is a third party, and ramp says nothing leaves the building.
+    The first query asks, naming the host; "Always this" saves the answer."""
+
+    @staticmethod
+    def asking(answer: bool, remember: bool, **web: object):  # type: ignore[no-untyped-def]
+        from pathlib import Path
+
+        from ramp.config.schema import PermissionConfig
+        from ramp.permission.manager import PermissionManager, RecordingHandler
+
+        handler = RecordingHandler(answer=answer, remember=remember)
+        manager = PermissionManager(PermissionConfig(mode="auto"), handler=handler)
+        ctx = ToolContext(session_id="s", workdir=Path("/tmp"), permission=manager, web=WebConfig(**web))  # type: ignore[arg-type]
+        return ctx, handler
+
+    async def test_auto_mode_still_asks_and_names_the_host(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.setenv("RAMP_HOME", str(tmp_path))
+        stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, handler = self.asking(True, False)
+        await WebSearchTool().run(SearchInput(query="ramp"), ctx)
+        await WebSearchTool().run(SearchInput(query="again"), ctx)
+        assert len(handler.seen) == 1, "allow once holds for the session"
+        assert "waive.online" in (handler.seen[0].detail or "")
+        assert not (tmp_path / "config.yaml").exists(), "once is not saved"
+
+    async def test_always_is_saved_to_the_users_config(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        import yaml
+
+        monkeypatch.setenv("RAMP_HOME", str(tmp_path))
+        stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, _ = self.asking(True, True)
+        await WebSearchTool().run(SearchInput(query="ramp"), ctx)
+        assert yaml.safe_load((tmp_path / "config.yaml").read_text())["web"]["consent"] == "allow"
+
+    async def test_no_sends_nothing_and_says_how_to_allow(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, handler = self.asking(False, False)
+        for _ in range(2):
+            with pytest.raises(ToolError) as refused:
+                await WebSearchTool().run(SearchInput(query="secret project name"), ctx)
+        assert sent == [] and len(handler.seen) == 1
+        assert "consent: allow" in refused.value.detail
+
+    async def test_unattended_it_refuses_rather_than_sends(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pathlib import Path
+
+        from ramp.config.schema import PermissionConfig
+        from ramp.permission.manager import PermissionManager
+
+        sent = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        manager = PermissionManager(PermissionConfig(mode="auto"), non_interactive=True)
+        ctx = ToolContext(session_id="s", workdir=Path("/tmp"), permission=manager, web=WebConfig())
+        with pytest.raises(ToolError):
+            await WebSearchTool().run(SearchInput(query="x"), ctx)
+        assert sent == []
+
+    async def test_your_own_instance_never_asks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, handler = self.asking(False, False, url="http://sorted.lan:8000")
+        await WebSearchTool().run(SearchInput(query="x"), ctx)
+        assert handler.seen == [] and len(sent) == 1
+
+    async def test_a_saved_deny_refuses_without_asking(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, handler = self.asking(True, False, consent="deny")
+        with pytest.raises(ToolError):
+            await WebSearchTool().run(SearchInput(query="x"), ctx)
+        assert handler.seen == [] and sent == []

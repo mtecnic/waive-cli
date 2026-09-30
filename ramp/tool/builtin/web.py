@@ -28,14 +28,20 @@ from __future__ import annotations
 
 import asyncio
 import urllib.parse
+from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
 from ramp import __version__
+from ramp.config.schema import DEFAULT_WEB_URL
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.permission.manager import PermissionRequest
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
+from ramp.util.log import get_logger
+
+log = get_logger(__name__)
 
 USER_AGENT = f"ramp/{__version__}"
 MAX_RESULTS = 30
@@ -63,6 +69,8 @@ async def _get(context: ToolContext, path: str, params: dict[str, str | int]) ->
 
     base = str(config.url).rstrip("/")
     timeout = float(config.timeout)
+    if base == DEFAULT_WEB_URL and config.consent != "allow":
+        await _consent(context, config, base)
 
     for attempt in (1, 2):
         try:
@@ -105,6 +113,66 @@ async def _get(context: ToolContext, path: str, params: dict[str, str | int]) ->
         return payload
 
     raise AssertionError("unreachable: the retry loop always returns or raises")
+
+
+async def _consent(context: ToolContext, config: Any, base: str) -> None:
+    """Ask once before a query leaves for the shipped default -- a third party.
+
+    ramp says nothing leaves the building, and this was the one default that did: the
+    model's search queries, which can name the code being worked on, went to an outside
+    instance with the only disclosure a line in the credits. A `web.url` of the user's
+    own never reaches here.
+    """
+    host = urllib.parse.urlsplit(base).hostname or base
+    if config.consent == "deny":
+        raise ToolError(
+            ToolErrorKind.PERMISSION_DENIED,
+            f"web search is off (web.consent: deny); queries would go to {host}",
+        )
+    request = PermissionRequest(
+        action="web_consent",
+        resource=host,
+        tool_name="web_search",
+        detail=(
+            f"Search queries (which may name what you are working on) and fetched URLs go "
+            f"to {host}, a public search service ramp does not run. 'Always this' saves "
+            "the answer; point web.url at your own instance to keep them local."
+        ),
+    )
+    decision = await context.permission.confirm(request, session_id=context.session_id)
+    if decision.allowed:
+        if decision.prompted:
+            if _remembered(context, host):
+                _save_consent(config)  # "Always this": never ask again
+            else:
+                # "Allow once" means this session: asking before every query of one
+                # task is nagging, not consent.
+                context.permission.scope.remember("web_consent", host, True)
+        return
+    context.permission.scope.remember("web_consent", host, False)
+    raise ToolError(
+        ToolErrorKind.PERMISSION_DENIED,
+        f"web search to {host} was not allowed. To allow it without asking, add "
+        "`web:\n  consent: allow` to ~/.ramp/config.yaml, or set web.url to your own "
+        "Sorted instance.",
+    )
+
+
+def _remembered(context: ToolContext, host: str) -> bool:
+    """Whether the answer just given was "Always this" -- the scope now holds it."""
+    return context.permission.scope.lookup("web_consent", host) is True
+
+
+def _save_consent(config: Any) -> None:
+    """Persist an "always" to the user's own config, comments and all."""
+    from ramp.config.loader import global_config_path
+    from ramp.config.write import set_scalar
+
+    config.consent = "allow"
+    try:
+        set_scalar(global_config_path(), "web", "consent", "allow")
+    except Exception as exc:  # the session still has its answer; say why it won't stick
+        log.warning("could not save web.consent: %s", exc)
 
 
 class WebSearchTool(ToolBase[SearchInput]):

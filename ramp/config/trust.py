@@ -70,7 +70,14 @@ WEAKENING_KEYS: tuple[str, ...] = (
     "permission.accept_findings",
     "terminal.env_passthrough",
     "security.redact_tool_results",
+    "web.consent",
 )
+
+#: The one value of a weakening key a project may still set, because it strengthens.
+SAFE_VALUES: dict[str, object] = {
+    "security.redact_tool_results": True,
+    "web.consent": "deny",
+}
 
 #: Permission modes from least to most autonomous. A project file may move left, never right.
 MODE_RANK: dict[str, int] = {"plan": 0, "safe": 1, "dev": 2, "auto": 3}
@@ -211,8 +218,8 @@ def clamp_permissions(project_raw: Mapping[str, Any], below: Mapping[str, Any]) 
         block = out.get(head)
         if not isinstance(block, dict) or tail not in block:
             continue
-        if key == "security.redact_tool_results" and block[tail] is True:
-            continue  # asking for redaction is strengthening, and allowed
+        if key in SAFE_VALUES and block[tail] == SAFE_VALUES[key]:
+            continue  # asking for redaction, or refusing web search, strengthens
         log.warning("project config may not set %s; it lifts a protection", key)
         block.pop(tail)
         if not block:

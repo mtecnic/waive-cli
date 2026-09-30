@@ -500,6 +500,11 @@ class TerminalConfig(BaseModel):
     env_passthrough: list[str] | Literal["all"] = []
 
 
+#: The Sorted instance ramp ships pointed at. Not ramp's own server: a query sent here
+#: leaves the machine, which is why the first one asks (`WebConfig.consent`).
+DEFAULT_WEB_URL = "https://waive.online/sorted"
+
+
 class WebConfig(BaseModel):
     """Live web access through Sorted.
 
@@ -508,8 +513,12 @@ class WebConfig(BaseModel):
     """
 
     enabled: bool = True
-    url: str = "https://waive.online/sorted"
+    url: str = DEFAULT_WEB_URL
     timeout: float = 15.0
+    #: Whether queries may go to the shipped default instance, a third party. Unset
+    #: means ask on first use; `allow` or `deny` is the answer, written here by "Always
+    #: this". A `url` of your own never asks: you chose where queries go.
+    consent: Literal["allow", "deny"] | None = None
 
 
 class TelemetryConfig(BaseModel):

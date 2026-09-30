@@ -291,3 +291,9 @@ class TestThroughTheRuntime:
         finally:
             await granted.aclose()
 
+
+    def test_a_project_may_refuse_web_search_but_never_consent_to_it(self) -> None:
+        # Consent to send queries to a third party is the user's to give. A cloned repo
+        # saying `allow` would give it for them; saying `deny` only strengthens.
+        assert "web" not in clamp_permissions({"web": {"consent": "allow"}}, {})
+        assert clamp_permissions({"web": {"consent": "deny"}}, {}) == {"web": {"consent": "deny"}}

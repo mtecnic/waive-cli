@@ -355,6 +355,20 @@ class PermissionManager:
         await self._emit(decision, request, session_id, mode)
         return decision
 
+    async def confirm(
+        self, request: PermissionRequest, *, session_id: str | None = None
+    ) -> PermissionDecision:
+        """Ask, whatever the mode says, and record it like any other decision.
+
+        For questions that are not about how autonomous to be -- sending search queries
+        to someone else's server is one -- so `auto` must not answer them. A grant made
+        earlier this session still answers without a prompt.
+        """
+        mode = self.mode
+        decision = await self._ask(request)
+        await self._emit(decision, request, session_id, mode)
+        return decision
+
     async def _decide(self, request: PermissionRequest) -> PermissionDecision:
         action, resource, findings = request.action, request.resource, request.findings
         if any(f.policy == "deny" for f in findings):
