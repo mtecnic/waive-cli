@@ -14,7 +14,7 @@
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
 
-[Quick start](#quick-start) · [Why ramp](#why-ramp) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
+[Quick start](#quick-start) · [Run a model](#run-a-model) · [Why ramp](#why-ramp) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
 </div>
 
@@ -93,6 +93,50 @@ terminal, silently falling back to pip when nobody is there to ask.
 > says what to do about anything it finds.
 
 Worked examples: [first-run](examples/first-run/), [providers](examples/providers/).
+
+## Run a model
+
+ramp talks to any OpenAI-compatible server. Two things decide whether it works well: the
+server must do **tool calling**, and the model needs a **big enough window** — about 10k
+tokens go to the system prompt and tool definitions before you type anything, so
+**65,536 or more** is the comfortable minimum and 32k is workable. `ramp doctor` checks
+both.
+
+**vLLM** reports its window and needs tool calling switched on:
+
+```bash
+vllm serve Qwen/Qwen3-32B --max-model-len 65536 \
+  --enable-auto-tool-choice --tool-call-parser hermes
+```
+
+**llama.cpp** needs `--jinja` for tool calls; `-c` sets the window it reports:
+
+```bash
+llama-server -m model.gguf -c 65536 --jinja --host 0.0.0.0 --port 8080
+```
+
+**Ollama and LM Studio** do tool calling but don't report the window they have loaded,
+so tell ramp what it is — and on Ollama raise it first, because the default is far too
+small for an agent:
+
+```bash
+OLLAMA_CONTEXT_LENGTH=65536 ollama serve
+ramp providers add local --url http://localhost:11434/v1
+```
+
+```yaml
+providers:
+  - name: local
+    url: http://localhost:11434
+    context_window: 65536      # what the server actually loads
+```
+
+LM Studio is the same, with `--url http://localhost:1234/v1` and the context length set
+when you load the model. A URL ending in `/v1` is fine either way.
+
+**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` finds fewer
+hosts without iproute2, so add servers with `ramp providers add`. On Windows, use WSL —
+the shell tool needs a POSIX terminal.
 
 ## What's in the box
 
