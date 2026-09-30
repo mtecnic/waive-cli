@@ -241,7 +241,7 @@ class ToolRegistry:
                 else None,
             )
             if result.is_error:
-                span.fail(result.content[:200])
+                span.fail(result.metadata.get("error_kind") or "tool_error")
             await self._audit_self_refusal(name, result, context)
             return result
 

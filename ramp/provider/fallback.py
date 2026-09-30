@@ -227,7 +227,7 @@ class FallbackChain:
                         # Output already reached the caller. Failing over now would splice
                         # two responses; surface the error and let the loop retry cleanly.
                         health.record_failure(exc)
-                        span.fail(f"{exc.kind.value}: {exc.detail}")
+                        span.fail(exc.kind.value)
                         span.set(after_output=True)
                         log.warning(
                             "%s failed mid-stream after emitting output; not failing over: %s",
@@ -238,7 +238,7 @@ class FallbackChain:
 
                     health.record_failure(exc)
                     errors.append((endpoint.name, exc))
-                    span.fail(f"{exc.kind.value}: {exc.detail}")
+                    span.fail(exc.kind.value)
                     span.set(failover=exc.should_failover)
                     log.warning("%s failed before any output (%s); trying next", endpoint.name, exc)
 

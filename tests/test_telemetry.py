@@ -61,7 +61,20 @@ class TestSeam:
         assert ok["kind"] == "span" and ok["name"] == "work" and ok["ok"] is True
         assert ok["attrs"] == {"a": 1, "b": "two"} and ok["session"] == "s"
         assert ok["duration_ms"] >= 0 and ok["ts"].endswith("+00:00")
-        assert broken["ok"] is False and broken["error"] == "ValueError: boom"
+        # The class, not the message: an exception's text is whatever raised it.
+        assert broken["ok"] is False and broken["error"] == "ValueError"
+
+    async def test_a_failure_records_a_label_and_refuses_prose(self) -> None:
+        sink = Recorder()
+        t = Telemetry([sink])
+        async with t.span("a") as span:
+            span.fail("provider_error")
+        async with t.span("b") as span:
+            span.fail("cat: /home/me/.ssh/id_rsa: Permission denied")
+        labelled, prose = sink.records
+        assert labelled["error"] == "provider_error"
+        assert prose["ok"] is False and prose["error"] == "unlabelled"
+        assert "id_rsa" not in json.dumps(sink.records)
 
     async def test_a_broken_sink_is_dropped_not_fatal(self) -> None:
         class Bad:
@@ -173,7 +186,9 @@ class TestSources:
         requests = recorder.named("provider.request")
         failed = [r for r in requests if not r["ok"]]
         assert len(failed) == 1
-        assert "provider_error" in failed[0]["error"] or "server on fire" in failed[0]["error"]
+        # The kind of failure, never the server's words for it.
+        assert failed[0]["error"] and " " not in failed[0]["error"]
+        assert "server on fire" not in json.dumps(requests)
         assert "failover" in failed[0]["attrs"]
 
     async def test_a_tool_error_is_a_failed_tool_span(self, harness, recorder: Recorder) -> None:  # type: ignore[no-untyped-def]
@@ -183,8 +198,10 @@ class TestSources:
         )
         await run_turn(store, build(provider), "read it")
         [call] = recorder.named("tool.call")
-        assert call["ok"] is False and call["error"]
-        assert "missing.txt" not in json.dumps(call["attrs"])
+        # The whole record, not just `attrs`: the error field used to carry the first
+        # 200 characters of the tool's output, which named the path.
+        assert call["ok"] is False and call["error"] == call["attrs"]["error_kind"]
+        assert "missing.txt" not in json.dumps(call)
 
     async def test_hooks_and_permissions_are_events(self, harness, recorder: Recorder, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
         from ramp.tool.hooks import Hook, HookEvent, HookRunner

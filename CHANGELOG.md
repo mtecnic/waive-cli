@@ -67,6 +67,12 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- Telemetry no longer records text. A failed tool span carried the first 200 characters
+  of the tool's output -- a command's stderr, a refusal quoting the command, a file's
+  contents -- and a failed provider or turn span the server's own message, breaking the
+  promise that the JSONL is safe to ship anywhere. `Span.fail` now takes the failure's
+  kind and records anything with a space in it as `unlabelled`, so the seam enforces it
+  rather than every call site.
 - Read-only subagents could barely use the shell. `terminal` failed 35.7% of the time
   inside one against 6.5% in main, and 146 of the 163 failures were reads refused by the
   allowlist — `wc -l`, `sed -n <range>p`, `find … | xargs wc -l`. `sed` and `xargs` are

@@ -299,7 +299,7 @@ class AgentLoop:
                 return
             except LLMError as exc:
                 turn_span.set(outcome="error", iterations=stats.iterations)
-                turn_span.fail(f"{exc.kind.value}: {exc.detail}")
+                turn_span.fail(exc.kind.value)
                 await self.store.complete_entry(entry_id, result=str(exc), failed=True)
                 await actor.publish(ev.ErrorEvent(exc, fatal=not exc.is_retryable))
                 return

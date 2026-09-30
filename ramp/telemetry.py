@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -41,6 +42,10 @@ from ramp.util.log import get_logger
 log = get_logger(__name__)
 
 Scalar = str | int | float | bool | None
+
+#: What `Span.fail` records: an error kind or an exception class name. No spaces, so no
+#: sentence -- and so no command, path or server message -- fits.
+_LABEL = re.compile(r"[A-Za-z_][\w.:-]{0,63}")
 
 
 class Sink(Protocol):
@@ -62,9 +67,18 @@ class Span:
     def set(self, **attrs: Scalar) -> None:
         self.attrs.update(attrs)
 
-    def fail(self, error: str) -> None:
+    def fail(self, kind: str) -> None:
+        """Mark the span failed, with *what kind* of failure -- never what it said.
+
+        It took the failure's text, and every caller gave it some: a failed tool call
+        recorded the first 200 characters of its output -- a command's stderr, a refusal
+        quoting the command, a file's contents -- and a provider error the server's own
+        detail. That broke the promise above, that the JSONL is safe to ship anywhere.
+        So the seam takes a label, and prose is refused here rather than trusted to every
+        call site: a sentence becomes `unlabelled`.
+        """
         self.ok = False
-        self.error = error[:200]
+        self.error = kind if _LABEL.fullmatch(kind) else "unlabelled"
 
 
 class Telemetry:
@@ -96,7 +110,7 @@ class Telemetry:
         except BaseException as exc:
             # Recorded, then re-raised untouched: a cancellation is a cancellation.
             if span.ok:
-                span.fail(f"{type(exc).__name__}: {exc}")
+                span.fail(type(exc).__name__)
             raise
         finally:
             if self._sinks:
