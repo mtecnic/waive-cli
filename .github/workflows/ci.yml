@@ -1,8 +1,8 @@
 name: CI
 
-# The gates CLAUDE.md lists, on both interpreters the project supports. 3.11 and 3.12
-# are not redundant: invariant 10 (a subprocess transport is closed, not just reaped)
-# is version-dependent -- 3.12's communicate() closes it, 3.11's does not -- so a green
+# The gates CONTRIBUTING.md lists, on both interpreters the project supports. 3.11 and
+# 3.12 are not redundant: closing a subprocess transport, not just reaping it, is
+# version-dependent -- 3.12's communicate() closes it, 3.11's does not -- so a green
 # suite on one proves nothing about the other.
 
 on:

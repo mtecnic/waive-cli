@@ -1,17 +1,30 @@
+<div align="center">
+
 # ramp
+
+**Real Agents Maximizing Productivity**
+
+### An agentic coding harness in the spirit of Claude Code, for the models you run yourself.
 
 [![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/mtecnic/ramp)](https://github.com/mtecnic/ramp/releases)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Licence](https://img.shields.io/github/license/mtecnic/ramp)](LICENSE)
+![vLLM](https://img.shields.io/badge/vLLM-ready-6f42c1)
+![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
+![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
 
-### An agentic coding harness in the spirit of Claude Code, for the models you run yourself.
+[Quick start](#quick-start) · [Why ramp](#why-ramp) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
-**ramp** — *Real Agents Maximizing Productivity* — lives in your terminal, reads your
-code, edits it, runs your tests, fans work out to parallel subagents in their own git
-worktrees, and rolls back anything you don't like. The difference is where the thinking
-happens: on a vLLM or llama.cpp box on your desk or your LAN. No API bill, no code
-leaving the building, no rate limit but your GPU.
+</div>
+
+---
+
+ramp lives in your terminal. It reads your code, edits it, runs your tests, fans work out
+to parallel subagents in their own git worktrees, and checkpoints your tree so a bad turn
+is one `ramp undo` away. The difference is where the thinking happens: on a vLLM or
+llama.cpp box on your desk or your LAN. **No API bill, no code leaving the building, no
+rate limit but your GPU.**
 
 ```bash
 ramp setup    # find every model server on your network and give each one a job
@@ -24,35 +37,16 @@ ramp tui      # start working
 
 ## Why ramp
 
-- **Local-first, not local-tolerated.** Built day to day against a LAN of vLLM boxes and
-  a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup`
-  reads your network's neighbour table, finds every OpenAI-compatible server in under a
-  second, times each model, and proposes which one drives, which one runs subagents and
-  which one summarises.
-- **The workflow you already know.** A real TUI with markdown, collapsible tool output
-  and diffs; slash commands; plan mode; shift+tab to dial autonomy up or down;
-  `@screenshot.png` in a prompt; hooks; MCP servers; skills. It reads the `CLAUDE.md`,
-  `AGENTS.md` or `.cursorrules` your repo already has, and the skills already in
-  `~/.claude/skills`.
-- **Subagents that can't trample each other.** Hand out up to a dozen tasks in one
-  call. Readers investigate in parallel — on a different box than the main model when
-  you have one — and each writer works in its own git worktree, seeded from your
-  working tree, whose diff comes back as a patch.
-- **Undo for everything.** A checkpoint is taken before the first edit of every turn,
-  and `ramp undo` puts the tree back.
-- **Honest about context.** Local windows are finite and ramp treats them that way:
-  token counts come from the server's own tokenizer, room for the answer is reserved up
-  front, and a request that cannot fit is never sent.
-- **Fails over instead of falling over.** Every role is an ordered chain across boxes,
-  and a dead endpoint costs one slow request rather than every request. Hosted
-  providers — OpenRouter, OpenAI, Anthropic, Gemini, Vertex, Bedrock — slot in as a
-  fallback or a primary with one command.
-- **Works while you don't.** `ramp run --json` for scripts and CI, `ramp goal --until`
-  to keep going until a command passes, `ramp goal --metric` to climb a benchmark,
-  `ramp cron` and `ramp watch` for unattended work.
-- **Safe by construction.** Every tool call is journaled before it runs, secrets files
-  are unreadable in every mode, and a cloned repo's config cannot execute anything until
-  you `ramp trust` it.
+| | |
+|---|---|
+| 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
+| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks; MCP servers; skills. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
+| 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. Readers can run on a different box from the main model, and each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. |
+| ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, ramp snapshots your git tree, and `ramp undo` puts the files back. |
+| 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
+| 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
+| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
+| 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it. |
 
 ## Quick start
 
@@ -64,76 +58,104 @@ ramp setup                                # find every server here, assign the r
 ramp run "add a --verbose flag and a test for it"
 ramp run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
 ramp tui                                  # interactive
-ramp providers add openrouter             # or openai, anthropic, gemini, deepseek, groq
+ramp providers add openrouter             # or openai, anthropic, gemini, deepseek, groq, mistral, together
 ```
 
-The script installs uv if it is missing — asking first — syncs the environment from
-`uv.lock`, and links `.venv/bin/ramp` into `~/.local/bin`. `--dev` adds the test
-tooling and the chromium the browser tests drive, `--pip` skips uv entirely, and
-`--uninstall` reverses all of it.
+**Requirements:** Python 3.11+, **git** (checkpoints, subagent worktrees and the archive
+all use it) and **ripgrep** (for `search_files`). The installer stops without git and
+warns without ripgrep, printing the command that installs it. ramp does the same at the
+point of use: when a package, a program or a shell command is missing, it names the
+command that fixes *this* environment, so the agent can act on it instead of guessing.
 
-The only non-Python requirement is **ripgrep**, for `search_files`. The installer checks
-for it and prints the install command rather than failing, and ramp does the same at
-the point of use: when something is missing — a package, a program, a shell command
-that came back `command not found` — it names the command that fixes *this*
-environment, so the agent can act on it instead of guessing.
+<details>
+<summary><b>Installer options</b></summary>
+
+The script syncs the environment from `uv.lock` and links `.venv/bin/ramp` into
+`~/.local/bin` (or `$RAMP_BIN_DIR`). It installs uv if it is missing — asking first on a
+terminal, silently falling back to pip when nobody is there to ask.
+
+| Flag | Does |
+|---|---|
+| `--browser` | Also install chromium for the `browser` tool |
+| `--dev` | Test tooling, plus the chromium the browser tests drive |
+| `--scan` | Run `ramp scan --auto --yes` when the install finishes |
+| `--pip` | Skip uv entirely |
+| `--yes`, `-y` | Answer yes to every question |
+| `--uninstall` | Remove the link, `.venv` and any `uv tool` install; `~/.ramp` is left alone |
+
+</details>
+
+> [!TIP]
+> `ramp setup` is `ramp scan --auto`: it probes, benchmarks, proposes roles and writes
+> nothing until you accept. Add `--no-bench` to skip the timing, or `--yes` to accept
+> without the prompt.
 
 Worked examples: [first-run](examples/first-run/), [providers](examples/providers/).
 
 ## What's in the box
 
-- **Edits code with 20 built-in tools** (`ramp tools` lists the 17 a default run
-  offers; `delegate`, `exit_plan` and `ask_user` are withheld until something wires
-  them up). `read_file`, `write_file`, `patch`,
+- **Edits code with 20 built-in tools.** `read_file`, `write_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`. MCP servers add theirs on top,
-  connected in the background so a slow server never delays the first turn.
-  ([mcp](examples/mcp/))
-- **Sees images.** `@shot.png` in a prompt becomes an image part at the send site, and
-  `read_file` on a PNG or JPEG returns the picture rather than bytes. Vision turns
-  disable thinking, because a reasoning model shown a screenshot spends its budget
-  deliberating and returns nothing. ([headless-and-json](examples/headless-and-json/))
-- **Finds the models on your network.** `ramp scan` reads the kernel's neighbour
-  table, opens TCP connections to the hosts that answered, and asks only the survivors
-  for `/v1/models`. ([first-run](examples/first-run/))
+  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 17 offered
+  without a session attached; `delegate` is withheld from subagents, `ask_user` from
+  unattended runs, and `exit_plan` appears in plan mode. MCP servers add theirs on top,
+  connected in the background — a slow one delays the first request by at most
+  `tool.mcp_startup_wait` (3 s). ([mcp](examples/mcp/))
+- **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
+  model sees, and extracts the text of PDF, docx, xlsx, pptx and rtf. `@shot.png` in a
+  prompt attaches an image. Vision turns disable thinking, because a reasoning model
+  shown a screenshot spends its budget deliberating and returns nothing.
+  ([headless-and-json](examples/headless-and-json/))
+- **Finds the models on your network.** `ramp scan` seeds from the kernel's neighbour
+  table, the cache and your configured providers, opens TCP connections to what
+  answered, and asks only the survivors for `/v1/models`. ([first-run](examples/first-run/))
 - **Drives a browser.** Playwright Chromium, addressed by role and name: the tool
   returns an aria snapshot — literally `button "Sign in"` — and the model clicks
   `role="button", name="Sign in"`. The snapshot is the address book, so nothing goes
   stale on a re-render. ([browser](examples/browser/))
 - **Delegates into git worktrees.** A writing subagent gets a real worktree seeded
   from your *working* tree, untracked files included, and its diff is applied back.
-  Two subagents told to edit one file are not merged: both run, the first
-  patch lands, and the second comes back as a named skip the parent has to answer for.
-  ([delegation](examples/delegation/))
+  Two subagents told to edit one file are not merged: both run, the first patch lands,
+  and the second comes back as a named skip the parent has to answer for. Each subagent
+  gives up after `agent.delegate_timeout` (300 s). ([delegation](examples/delegation/))
+- **Plans before it acts.** `ramp run --plan` and `/plan` withhold every mutating tool;
+  the model investigates, writes a plan, and `--execute` hands it off.
+  ([plan-mode](examples/plan-mode/))
 - **Remembers across sessions.** Full-text search over every message, durable facts
   through `memory`, `ramp memory distill` to ask what a finished session taught, and an
   append-only JSONL archive in a git repo you own.
   ([memory-and-distill](examples/memory-and-distill/), [archive](examples/archive/))
-- **Reads procedures instead of being told them.** 41 packaged skills, plus anything
-  in `~/.claude/skills`, `~/.agents/skills`, `~/.openclaw/skills` and `.ramp/skills`.
-  Only the index is in the system prompt; a body is fetched when a task matches it.
-  `ramp skills add` fetches, scans, shows you the diff, and installs when you say so.
+- **Reads procedures instead of being told them.** 41 packaged skills, plus the profile's
+  own, `skills.paths`, `~/.claude/skills`, `~/.agents/skills`, `~/.openclaw/skills`, and
+  a trusted project's `.ramp/skills`. Only the index is in the system prompt; a body is
+  fetched when a task matches it. `ramp skills add` fetches a skill, scans it, shows what
+  it contains and what the scan found, and installs it when you say so; skill edits a
+  session proposes wait for `ramp skills review`, which shows the diff.
   ([skills](examples/skills/))
-- **Is hard to lose work with.** A checkpoint is taken before the first mutation of a
-  turn, `ramp undo` rolls the tree back to it, and the tool inbox is written before the
-  side effect rather than after. ([permissions](examples/permissions/))
+- **Is hard to lose work with.** Inside a git work tree, a checkpoint is taken before the
+  first tool call of a turn that is not a pure read, and `ramp undo` rolls the files back
+  to it (ignored files and shell side effects are outside its reach). The tool inbox is
+  written before the side effect rather than after. ([permissions](examples/permissions/))
 - **Counts context honestly.** `POST /tokenize` for the count and `max_model_len` for
   the window, both from the server; a `~` in the UI marks any number that was estimated
-  instead. ([tui-basics](examples/tui-basics/))
+  instead. `/context` shows where the window is going. ([tui-basics](examples/tui-basics/))
 - **Works toward a number.** `ramp goal --metric` runs your measurement after each turn
   and keeps the turn only when the number improved. ([goal-loops](examples/goal-loops/))
 - **Runs unattended.** `ramp cron` for a schedule, `ramp watch` for file changes; both
   take prompts that must be self-contained, because nobody is there to answer a
   question. ([cron](examples/cron/))
+- **Tells you what happened.** `ramp usage` for tokens per model, `ramp audit` for every
+  permission decision, `ramp friction` for what the harness refused, broke or dead-ended
+  on. ([telemetry-and-usage](examples/telemetry-and-usage/))
 
 ## How a request flows
 
 ```mermaid
 flowchart LR
-  P["prompt<br/>ramp run · ramp tui · cron"] --> A["session actor<br/>session/actor.py"]
+  P["prompt<br/>run · tui · goal · watch · cron"] --> A["session actor<br/>session/actor.py"]
   A --> L["agent loop<br/>agent/loop.py"]
-  L --> B["budget<br/>session/budget.py"]
+  L --> B["budget: measure, compact, trim<br/>session/budget.py"]
   B --> C["role chain<br/>provider/fallback.py"]
   C --> E["endpoint + wire<br/>provider/endpoint.py · provider/wire/*"]
   E --> S["stream parser<br/>provider/stream.py · eventstream.py"]
@@ -142,25 +164,27 @@ flowchart LR
   V --> R2["--json<br/>cli/jsonl.py"]
   V --> R3["headless<br/>cli/headless.py"]
   L --> T["tool call"]
-  T --> PM["permission<br/>permission/manager.py"]
-  PM --> H["hooks<br/>tool/hooks.py"]
-  H --> I["durable inbox<br/>session/store.py"]
-  I --> X["execute<br/>tool/registry.py"]
-  X --> L
+  T --> I["durable inbox<br/>session/store.py"]
+  I --> X["registry<br/>tool/registry.py"]
+  X --> PM["permission<br/>permission/manager.py"]
+  PM --> H["pre_tool hook<br/>tool/hooks.py"]
+  H --> RUN["run"]
+  RUN --> L
 ```
 
 A prompt from `cli/main.py` reaches a session, and a session is an asyncio actor: it
 owns its state, takes commands on one queue and publishes typed events on another.
 There are no locks anywhere in `ramp/session/`. The loop asks `session/budget.py`
-whether the request fits before it is built, picks the chain for the role, and streams
-through the endpoint and the wire that dialect needs. The parser turns bytes into
-events, and every renderer — the TUI, `--json`, the headless printer — consumes the
-same event stream, so what you see in one you can parse in another.
+whether the request fits — compacting and trimming history when it does not — picks the
+chain for the role, and streams through the endpoint and the wire that dialect needs.
+The parser turns bytes into events, and every renderer — the TUI, `--json`, the
+headless printer — consumes the same event stream, so what you see in one you can parse
+in another.
 
-A tool call takes the second leg: the registry resolves it, the permission manager
-decides or asks, hooks may block it, the call is written to the durable inbox as
-`executing`, and only then does it run. Interrupted calls are reported on restart, not
-replayed.
+A tool call takes the second leg. It is written to the durable inbox as `executing`
+first, so even a refused call leaves a record; then the registry parses it, the
+permission manager decides or asks, a `pre_tool` hook may block it, and only then does
+it run. Interrupted calls are reported on restart, not replayed.
 
 Worked examples: [headless-and-json](examples/headless-and-json/),
 [tui-basics](examples/tui-basics/).
@@ -170,32 +194,39 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 ```mermaid
 flowchart TB
   subgraph config
-    PR["providers[]: name · url · api · api_key"]
+    PR["providers[]: name · url · api · auth · api_key"]
   end
   PR --> EP["Endpoint (transport)<br/>httpx, timeouts, stall detection, auth"]
   EP --> W{"api:"}
   W -->|"openai (default)<br/>vLLM · llama.cpp · OpenRouter · OpenAI"| WO["wire/openai.py"]
   W -->|anthropic| WA["wire/anthropic.py"]
-  W -->|"gemini · vertex (auth: gcloud)"| WG["wire/gemini.py"]
-  W -->|"bedrock (SigV4, region)"| WB["wire/bedrock.py"]
+  W -->|"gemini · Vertex with auth: gcloud"| WG["wire/gemini.py"]
+  W -->|"bedrock · SigV4 or bearer key"| WB["wire/bedrock.py"]
   WO & WA & WG & WB --> BYTES["bytes on the wire<br/>tests replay recorded SSE here"]
   BYTES --> EVT["one event type for every dialect"]
 ```
 
-A provider is a name, a URL and an `api:`. `Endpoint` is transport — the client,
-timeouts, the wait for first output, error classification — and the wire is dialect:
-the URL it builds, the headers it signs, the body it sends, and how the response bytes
-become events. Vertex takes `auth: gcloud` and uses the ADC credentials already on the
-box; Bedrock signs with the AWS chain and needs a `region`. Keys may be written plain,
-or as `$ENV:NAME`, or as `$KEYRING:service/user`; `ramp config` prints the reference and
-never the value.
+A provider is a name, a URL and an `api:` — `openai`, `anthropic`, `gemini` or
+`bedrock`. `Endpoint` is transport — the client, timeouts, the wait for first output,
+error classification — and the wire is dialect: the URL it builds, the headers it signs,
+the body it sends, and how the response bytes become events. Every local server speaks
+the OpenAI-compatible API, so adding one is a URL.
+
+- **Vertex** is `api: gemini` with `auth: gcloud`, using the ADC credentials already on
+  the box.
+- **Bedrock** is `api: bedrock`, signed with the AWS credential chain (`auth: aws`,
+  optionally a `profile:`) or a bearer key from `AWS_BEARER_TOKEN_BEDROCK`. The region
+  comes from the provider, then `AWS_REGION`, then the AWS profile.
+- **Keys** may be written plain, as `$ENV:NAME`, or as `$KEYRING:service/user` (with the
+  `ramp[keyring]` extra). `ramp providers list` prints where a key comes from and never
+  the value, and a key that cannot be resolved marks only that provider unavailable.
 
 ```mermaid
 flowchart LR
-  N["neighbour table<br/>hosts that exist"] --> T["TCP handshake<br/>kill dead ports"]
+  N["neighbour table, cache,<br/>configured providers"] --> T["TCP handshake<br/>kill dead ports"]
   T --> H["GET /v1/models<br/>survivors only"]
-  H --> B["--auto: short completion<br/>per model, timed"]
-  B --> R["propose roles<br/>main · subagent · mechanical"]
+  H --> B["bench, on by default:<br/>16-token decode + ~3k-token prefill"]
+  B --> R["--auto: propose roles<br/>main · subagent · mechanical"]
   R --> Y{"accept?"}
   Y -->|yes| C["write config"]
   Y -->|no| Z["write nothing"]
@@ -203,15 +234,16 @@ flowchart LR
 ```
 
 Scanning is staged because probing every port over HTTP asks a question the TCP
-handshake already answered. Measured over one /24 with 26 neighbours across ten ports: 260
-connect probes in 0.37 s, then 12 HTTP probes in 0.20 s. The default port list is 13
-long today, so the same sweep is a third larger. A short completion per model is timed
-unless you pass `--no-bench`; `--auto` adds one 16-token
-completion per model to rank them. Roles are assigned lexicographically and the reasons
-are printed: `main` takes the largest window, `subagent` prefers a box `main` is not on,
-`mechanical` must still hold what `main` produces because its input is main's
-transcript. Nothing is written until you accept it, and a hosted provider is never
-assigned a role — a scan of your LAN should not silently start spending money.
+handshake already answered. Measured over one /24 with 26 neighbours across ten ports:
+260 connect probes in 0.37 s, then 12 HTTP probes in 0.20 s. The default port list is 13
+long today, so the same sweep is a third larger. Each model is then benchmarked — a
+16-token decode and a short prefill — unless you pass `--no-bench`. `--auto` turns the
+results into a role proposal: `main` takes the largest window, `subagent` prefers a box
+`main` is not on, and `mechanical` must still hold what `main` produces because its
+input is main's transcript. The reasons are printed, nothing is written until you accept
+(`--yes` accepts for you), and an address that is not on your LAN is never assigned a
+role — a scan should not silently start spending money. `--prune` drops local providers
+that no longer answer; `--deep` sweeps the whole range.
 
 ```yaml
 providers:
@@ -230,7 +262,9 @@ model:
 
 Each role is an ordered chain: the first entry is the primary and the rest are that
 role's fallbacks. Every chain member is resolved against what its endpoint actually
-serves before it is needed, so failover does not discover the name was wrong.
+serves before it is needed, so failover does not discover the name was wrong. In the
+TUI, `/model 192.0.2.42` borrows a model from another box for one session without
+touching your config.
 
 Worked examples: [providers](examples/providers/), [first-run](examples/first-run/).
 
@@ -238,15 +272,17 @@ Worked examples: [providers](examples/providers/), [first-run](examples/first-ru
 
 ```mermaid
 flowchart TD
-  S["checkpoint"] --> T["run a turn"]
-  T --> M["run --metric CMD"]
+  S["measure a baseline"] --> T["run a turn"]
+  T --> G{"touched the metric's files,<br/>or --until failed?"}
+  G -->|yes| U["revert to best · plateau + 1"]
+  G -->|no| M["run --metric CMD"]
   M --> Q{"strictly better?"}
   Q -->|yes| K["keep · new best · reset plateau"]
-  Q -->|no| U["revert to best · plateau + 1"]
-  K --> P{"target reached or<br/>plateau limit?"}
+  Q -->|no| U
+  K --> P{"target, plateau limit<br/>or turn budget reached?"}
   U --> P
   P -->|no| T
-  P -->|yes| E["stop, report best"]
+  P -->|yes| E["settle on the best tree, report it"]
 ```
 
 ```bash
@@ -256,32 +292,55 @@ ramp goal "shrink the p50" --metric "python bench.py" --minimize --target 120 --
 
 `--until CMD` makes the stopping condition objective: without it, ramp spends a turn of
 its own asking the model whether the work is done, because a model asked to declare
-itself finished mid-answer says "done" about unfinished work. `--metric CMD` reads a
-number from stdout after every turn; a turn is kept only when it is strictly better,
-and otherwise the tree is reverted to the best one seen. `--plateau K` stops after K
-turns with no improvement. `/goal` does the same inside the TUI.
+itself finished mid-answer says "done" about unfinished work.
+
+`--metric CMD` needs exactly one of `--minimize` or `--maximize`. The command must exit
+0; ramp reads the last `metric=<n>` it prints, or failing that the last number. A turn
+is kept only when it is strictly better, and otherwise the tree is reverted to the best
+one seen. A turn that edits a file the metric command names is reverted without being
+measured, and with `--metric`, `--until` becomes a gate every kept turn must pass.
+`--plateau K` (default 3) stops after K turns without improvement; `--turns` (default
+25) is the overall budget.
+
+`/goal` runs the `--until` form inside the TUI; the metric loop is a shell command.
 
 Worked example: [goal-loops](examples/goal-loops/).
 
 ## Safety
 
-- **Four modes**, named `plan`, `manual`, `normal` and `auto` on `--mode` and in the
-  TUI badge; `safe` and `dev` are accepted as aliases for `manual` and `normal`.
-  `safe` asks before anything that writes or runs, `dev` allows edits
-  inside the workspace and asks for the rest, `auto` asks for almost nothing, and
-  `plan` withholds every mutating tool so investigating stays possible.
-- **Rules are `action` + `path_pattern` + `policy`,** matched in order, and a rule can
-  allow or deny a whole class of calls without changing the mode.
-- **A project `.ramp.yaml` may only lower the mode,** never raise it, and its
-  executable keys — hooks, skill paths, providers, archive, the web URL — do nothing
-  until `ramp trust` has been run in that directory. Cloning a repository must not be
-  code execution.
-- **Protected paths are denied to every tool in every mode.** Secrets files are never
-  read or written by a tool, and the shell classifier honours the same registry, so
-  `read_file .env` and `cat .env` give one answer. Only `permission.unprotect` lifts it.
-- **Child processes get an allowlisted environment,** never `os.environ`. Harness-owned
-  spawns (git, ripgrep) keep the full environment on purpose: their arguments are
-  ramp's, not the model's.
+**One dial for autonomy.** Four modes, least to most autonomous:
+
+| Mode | `--mode` also takes | Config file | Reads | Edits in workspace | Shell | Network | Delete |
+|---|---|---|---|---|---|---|---|
+| `plan` | | `plan` | ✅ | notes files only | ask | ✅ | ❌ |
+| `manual` | `safe` | `safe` | ✅ | ask | ask | ask | ❌ |
+| `normal` | `dev` | `dev` | ✅ | ✅ | ask | ✅ | ask |
+| `auto` | | `auto` | ✅ | ✅ | ✅ | ✅ | ask |
+
+shift+tab in the TUI steps one mode toward `auto` and wraps back to `plan`; `/mode`
+jumps straight to one. Plan mode withholds every mutating tool outright rather than
+asking, which is why it can run unattended. Writes outside the workspace are refused in
+every mode; the session's scratch directory is the one exception.
+
+- **Rules are `action` + `path_pattern` + `policy`,** and the most specific rule wins,
+  not the first or last written. A rule can allow or deny a class of calls without
+  changing the mode.
+- **Protected paths come in two tiers.** Secrets files — `.env`, keys, credentials — are
+  never read or written by any tool in any mode, and the shell classifier honours the
+  same registry, so `read_file .env` and `cat .env` give one answer. Guarded files —
+  `.git/config` and hooks, ramp's own config and database, shell startup files — may be
+  read but never written. Symlinks are resolved first. Only `permission.unprotect` in
+  your own config lifts either.
+- **A project `.ramp.yaml` may only lower the mode,** never raise it, its `policy: auto`
+  rules are dropped, and its executable keys — hooks, skill paths and `.ramp/skills`,
+  providers, archive, the web URL, plan notes, profile — do nothing until `ramp trust`
+  has been run in that directory. Changing them asks again. Cloning a repository must
+  not be code execution.
+- **Child processes get an allowlisted environment,** never `os.environ`
+  (`terminal.env_passthrough` widens it). Harness-owned spawns (git, ripgrep) keep the
+  full environment on purpose: their arguments are ramp's, not the model's.
+- **Tool output is redacted before it is stored,** so a credential a command prints does
+  not reach the model or the database (`security.redact_tool_results`, on by default).
 - **Shell-risk findings are harness-owned labels** from a closed set, never command
   text, because the dialog that renders them is the user's approval prompt and a
   finding carrying attacker text would be a channel into it.
@@ -292,13 +351,13 @@ Worked example: [goal-loops](examples/goal-loops/).
   that order.
 - **Loop hygiene advises, never vetoes.** A repeated call earns an escalating reminder
   in the transcript and the model decides what to do about it.
-- **A listener a command leaves behind is reported, not killed** — by process and
-  session id, so you can decide.
-- `ramp audit <SESSION>` prints every permission decision a session caused, subagents
-  included.
-- **The archive is not encrypted and not filtered.** It mirrors conversations verbatim
-  into a git repository you own; `ramp archive scan` warns about credential-shaped
-  strings but never edits or blocks.
+- **A listener a command leaves behind is reported, not killed** — its process, pid and
+  address, attributed by session, with a `kill` hint (Linux).
+- `ramp audit` prints every permission decision a session caused, subagents included;
+  `--denied` narrows it to refusals.
+- **The archive is not encrypted.** It mirrors conversations verbatim — after the
+  redaction above — into a git repository you own; every sync scans for
+  credential-shaped strings and warns, but never edits or blocks.
 
 Worked examples: [permissions](examples/permissions/), [hooks](examples/hooks/),
 [project-config](examples/project-config/).
@@ -311,14 +370,15 @@ ramp run --plan "how does compaction decide what to drop"
 ramp continue "and now write the changelog entry"
 ramp tui
 ramp scan --auto
-ramp models --roles
+ramp models --all
 ramp check ramp/session/budget.py
 ramp undo --dry-run
 ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 20 top-level commands and 8 groups, 54 leaves in all.
+The CLI is 20 top-level commands and 8 groups, 54 leaves in all. `ramp --version` prints
+the version.
 
 | Command | What it does | Example |
 |---|---|---|
@@ -332,7 +392,7 @@ The CLI is 20 top-level commands and 8 groups, 54 leaves in all.
 | `ramp setup` | Find the models here and assign the roles — run this first | `ramp setup` |
 | `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save`, `ramp scan --prune` |
 | `ramp discover` | Probe one endpoint and list its models | `ramp discover 192.0.2.10:8000` |
-| `ramp models` | List models and which role each one runs | `ramp models --roles` |
+| `ramp models` | List models and which role each one runs | `ramp models --all` |
 | `ramp tools` | List the tools available to the agent | `ramp tools` |
 | `ramp sessions` | List or search previous sessions | `ramp sessions --search budget` |
 | `ramp checkpoints` | List checkpoints ramp has taken | `ramp checkpoints --limit 5` |
@@ -342,6 +402,9 @@ The CLI is 20 top-level commands and 8 groups, 54 leaves in all.
 | `ramp friction` | What the harness refused, broke or dead-ended on | `ramp friction --since 7d` |
 | `ramp profiles` | List the profiles that exist | `ramp profiles` |
 | `ramp trust` | Allow a project's `.ramp.yaml` to act | `ramp trust --show` |
+
+<details>
+<summary><b>Command groups</b> — model, config, providers, mcp, skills, memory, cron, archive</summary>
 
 | Command | What it does |
 |---|---|
@@ -390,11 +453,18 @@ The CLI is 20 top-level commands and 8 groups, 54 leaves in all.
 | `ramp archive status` | Where the archive is, and what is waiting for it |
 | `ramp archive scan` | Look for credential-shaped strings in what is pending |
 
-`ramp run --json` streams one JSON object per line and exits `0` on success, `1` on
-error, `2` on a usage mistake, `3` when the iteration limit was hit and `130` when it
-was cancelled.
+</details>
 
-Inside the TUI:
+**`ramp run` in scripts.** The prompt can come from stdin. `--json` streams one JSON
+object per line and closes with a `summary` object; the exit code is `0` on success, `1`
+on error, `2` on a usage mistake, `3` when the iteration limit was hit and `130` when it
+was cancelled. `--quiet` prints only the answer, `--tools` narrows the toolsets,
+`--reasoning` sets how often it thinks, and `--extend` lets a long task earn more
+iterations past the per-turn ceiling. `ramp continue` resumes the newest session in the
+current profile.
+
+<details open>
+<summary><b>Inside the TUI</b></summary>
 
 | Command | Usage | What it does |
 |---|---|---|
@@ -423,7 +493,9 @@ Inside the TUI:
 | `/density` | `/density [compact\|normal\|airy\|auto]` | How much room the transcript gets |
 | `/processes` | `/processes [log\|kill <id>]` | Background processes the agent started |
 
-`/help` also answers to `?`, and `/clear` to `/new`.
+`/help` also answers to `?`, `/clear` to `/new`, and `/model` to `/models`.
+
+</details>
 
 Worked examples: [headless-and-json](examples/headless-and-json/),
 [tui-basics](examples/tui-basics/), [plan-mode](examples/plan-mode/).
@@ -432,8 +504,9 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
-(`RAMP_MODEL__REASONING=low`). `ramp config --explain` describes all 82 keys — they
-fall into 18 groups — and `ramp config --path` says which files were read.
+(`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
+`ramp config --explain` describes all 82 keys — they fall into 18 groups — and
+`ramp config --path` prints where the global file lives.
 
 ```yaml
 model:
@@ -441,13 +514,17 @@ model:
     main: [lan/Qwen3.8-27B-NVFP4]
     mechanical: [lan/Qwen3.8-27B-NVFP4]
   reasoning: hybrid          # off | low | hybrid | high -- how often it thinks
-  reasoning_effort: default  # how hard, when it does
+  reasoning_effort: default  # how hard, when it does (subagents default to low)
   max_response_tokens: 0     # 0 derives it from the window
+  retry_attempts: 3          # passes over the whole chain before giving up
 
 permission:
-  mode: dev
+  mode: dev                  # the config file says safe | dev | auto | plan
   rules:
-    - action: write
+    - action: write          # whole-file writes...
+      path_pattern: "**/*.lock"
+      policy: deny
+    - action: edit           # ...and patches: two actions, so two rules
       path_pattern: "**/*.lock"
       policy: deny
 
@@ -456,25 +533,32 @@ archive:
   detail: simple
 ```
 
+**Project instructions.** ramp reads `AGENTS.md`, `CLAUDE.md`, `RAMP.md`,
+`.cursorrules` and `.github/copilot-instructions.md` from the workspace root — every one
+that exists — and each file's untracked `*.local.md` companion straight after it. A
+file may take a share of the window (12,000 to 60,000 characters); anything cut is
+reported on the session card and the headless session line, never dropped silently.
+
 **Hooks** are commands ramp runs at seven points: `session_start`, `user_prompt`,
 `pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and `session_end`. Each gets a
-JSON payload on stdin. Exit 2 blocks the thing that is about to happen — a tool call, a
-prompt, the end of a turn — and stderr becomes the reason the model is shown; anything
-a hook prints as `{"context": "..."}` on stdout is added to the conversation. Hooks
-declared in a project `.ramp.yaml` wait for `ramp trust`.
+JSON payload on stdin. Exit 2 from `pre_tool`, `user_prompt` or `turn_complete` blocks
+the thing about to happen, and what the hook printed (or a JSON `reason`) becomes the
+reason the model is shown. A `user_prompt` hook that prints `{"context": "..."}` adds
+that text to the prompt. Hooks declared in a project `.ramp.yaml` wait for `ramp trust`.
 
 **Telemetry** is a seam, not a service: `telemetry.sinks` takes `jsonl`, `log` and
-`otlp`, empty means measured and discarded, and `ramp usage --since 7d --by model`
-reads what was recorded. Records carry numbers and names — tokens, durations, model
-refs, tool names — never message text.
+`otlp`, and empty means measured and discarded. Records carry numbers and names —
+tokens, durations, model refs, tool names, and a failure's *kind* — never message text.
+`ramp usage` does not depend on it: it reads token counts from the session store.
 
 **Web access** goes through a Sorted instance at `web.url`. For a different engine, set
-`web.enabled: false` and register a search MCP server instead. A public
-instance is configured out of the box, so `web_search` works without an account.
+`web.enabled: false` and register a search MCP server instead. A public instance is
+configured out of the box, so `web_search` works without an account.
 
 **Plan mode** (`ramp run --plan`, `ramp tui --plan`, `/plan`) withholds every mutating
 tool. The model investigates, writes a plan, and calls `exit_plan`; `--execute` then
-runs it, and `--auto` or `--safe` set what it may do while it does.
+runs it. `--auto`, `--safe` (the `manual` mode) or `--mode` alongside `--plan` imply
+`--execute` and set what it may do while it does.
 
 Worked examples: [providers](examples/providers/), [hooks](examples/hooks/),
 [telemetry-and-usage](examples/telemetry-and-usage/), [mcp](examples/mcp/),
@@ -482,10 +566,14 @@ Worked examples: [providers](examples/providers/), [hooks](examples/hooks/),
 
 ## Design choices
 
-Most of ramp exists because a specific run went wrong. The budget module exists because
-one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is derived
-from the window because 5,949 recorded tool calls showed what responses actually need.
-Each choice below was decided against something that happened.
+> [!NOTE]
+> Most of ramp exists because a specific run went wrong. The budget module exists
+> because one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is
+> derived from the window because 5,949 recorded tool calls showed what responses
+> actually need. Each choice below was decided against something that happened.
+
+<details>
+<summary><b>Read the design choices</b> — the provider seam, actors, durability, budgets, routing, delegation, hooks, MCP, telemetry</summary>
 
 **The provider seam is the byte stream.** Tests feed recorded SSE bytes through the
 real parser; a fake that sits above it and yields ready-made chunks proves nothing. The
@@ -511,11 +599,13 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 `context/skills.py`.
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
-advertised window — but `model.context_window_cap` is what the budget actually spends
-against, and it defaults to 65,536. On a 262,144-token box that is deliberate and it is
-also surprising: raise it, or set a per-provider `context_window`, to use the whole
-window. Where a number had to be estimated the UI marks it with `~` rather than
-presenting an estimate as a measurement. *Evidence:* `provider/endpoint.py`.
+advertised window. On a local endpoint, `model.context_window_cap` is what the budget
+actually spends against, and it defaults to 65,536 — deliberate, because a client
+sharing a box cannot see its KV-cache headroom, and also surprising on a 262,144-token
+box: raise it, or set a per-provider `context_window`, to use the whole window. Hosted
+endpoints are never capped. Where a number had to be estimated the UI marks it with `~`
+rather than presenting an estimate as a measurement. *Evidence:* `provider/endpoint.py`,
+`provider/registry.py`.
 
 **One place answers "does this fit?".** Every site that builds a request costs it in
 one module, because the alternative was each site deciding for itself and most not
@@ -529,12 +619,12 @@ at about 90 %. Estimating overshot the real payload by 42 %, and that slack came
 the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 
 **`max_tokens` is derived from the window** — from the budget's window, so the
-`context_window_cap` above feeds it. A quarter of that, floored at 16,384 and
-capped at 65,536, and the same number the budget reserves — an accounting that reserves
-one figure while the request asks for another is fiction. *Evidence:* across 5,949
-recorded tool calls the largest `write_file` carried 38,762 characters of arguments and
-the largest stored reasoning 86,066, and both come out of one completion budget.
-`session/budget.py`, `agent/loop.py`.
+`context_window_cap` above feeds it. A quarter of that, floored at 16,384 and capped at
+65,536 (so 16,384 under the default cap), and the same number the budget reserves — an
+accounting that reserves one figure while the request asks for another is fiction.
+*Evidence:* across 5,949 recorded tool calls the largest `write_file` carried 38,762
+characters of arguments and the largest stored reasoning 86,066, and both come out of
+one completion budget. `session/budget.py`, `agent/loop.py`.
 
 **Retryable means retried, but failover comes first.** Trying the next endpoint costs
 nothing; only when every endpoint has refused, and at least one refused for a reason
@@ -547,7 +637,8 @@ output has been committed. *Evidence:* `provider/fallback.py`.
 parameter. At temperature 0 with a fixed seed the levels are distinct: baseline 9,425
 characters of reasoning, low 3,433, medium 5,284, high 9,216. An earlier measurement
 sent it top-level, read the result through temperature noise, and concluded depth was
-not controllable. *Evidence:* `provider/wire/openai.py`, `agent/reasoning.py`.
+not controllable. `/think` and `/effort` change both live. *Evidence:*
+`agent/reasoning.py`, `provider/request.py`, `provider/wire/base.py`.
 
 **Routing is per role, not per process.** `main`, `subagent` and `mechanical` each name
 an ordered list, and the first entry is that role's primary. Ranking `mechanical` onto
@@ -586,9 +677,9 @@ secrets files are unreadable by any tool in any mode. *Evidence:* `tool/shell_ri
 `permission/findings.py`, `util/env.py`, `permission/protected.py`.
 
 **Hooks are a contract, not a plugin API.** Seven events, JSON on stdin, exit 2 blocks
-`pre_tool`, `user_prompt` and `turn_complete`, stdout may add context. A project's hooks
-do not run until the directory is trusted. *Evidence:* `tool/hooks.py`,
-`config/trust.py`.
+`pre_tool`, `user_prompt` and `turn_complete`, and a `user_prompt` hook may add context.
+A project's hooks do not run until the directory is trusted. *Evidence:*
+`tool/hooks.py`, `config/trust.py`.
 
 **MCP servers are stdio or streamable HTTP,** with OAuth (RFC 9728 discovery, RFC 8414
 metadata, RFC 7591 dynamic registration, RFC 8707 resource indicators, PKCE) and a
@@ -596,26 +687,33 @@ per-server trust setting that decides whether its tools may run unasked. *Eviden
 `mcp/client.py`, `mcp/oauth.py`, `mcp/transport.py`.
 
 **Telemetry records numbers and names, never text.** A span carries the model ref, the
-tool name, token counts and durations; the sink is a seam so the default can be
-nothing. *Evidence:* `telemetry.py`.
+tool name, token counts and durations, and a failed span records the *kind* of failure
+— `Span.fail` refuses anything with a space in it, so a command's stderr or a server's
+message cannot ride along. The sink is a seam so the default can be nothing.
+*Evidence:* `telemetry.py`.
+
+</details>
 
 [ARCH.md](ARCH.md) is the frozen spec, and [docs/CURRENT.md](docs/CURRENT.md) records
 every deviation from it and the known debt.
 
 ## Status
 
-**Measured here.** The daily drivers are LAN vLLM boxes — the primary a Qwen3.8-27B
-with a 262,144-token window — and a llama.cpp host. The scan timings above, the
-`max_tokens` study across 5,949 recorded tool calls, and the 273-overflow session are
-all from this hardware. Streamable-HTTP MCP is exercised against a FastMCP server on
-loopback. The JSONL telemetry sink and `ramp usage` run daily.
+> [!IMPORTANT]
+> **Measured here.** The daily drivers are LAN vLLM boxes — the primary a Qwen3.8-27B
+> with a 262,144-token window — and a llama.cpp host. The scan timings above, the
+> `max_tokens` study across 5,949 recorded tool calls, and the 273-overflow session are
+> all from this hardware. The JSONL telemetry sink and `ramp usage` run daily.
 
-**Not yet verified.** The OTLP sink has never met a collector. MCP OAuth has only been
-run against a fake authorization server. The Anthropic, Gemini and Bedrock wires are
-proven on recorded traffic; the live tests for them need keys
-(`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`) and are
-opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12. There is
-no PyPI package — the name is taken — so installation is from this repository.
+> [!WARNING]
+> **Not yet verified.** The OTLP sink has never met a collector. MCP OAuth has only been
+> run against a fake authorization server, and streamable-HTTP MCP was run once by hand
+> against a FastMCP server on loopback; the suite uses a fake transport. The Anthropic,
+> Gemini and Bedrock wires are proven on recorded traffic; the live tests for them need
+> keys (`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`)
+> and are opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12.
+> There is no PyPI package — the name is taken — so installation is from this
+> repository.
 
 ## Examples
 
@@ -680,6 +778,9 @@ Design was studied in these projects and rebuilt here. None of their source is i
 
 ### Skills in the box
 
+<details>
+<summary>41 packaged skills: who wrote each one, and where it came from</summary>
+
 31 of the 41 packaged skills are other people's work; each file's frontmatter carries author, licence and source, and this table is checked against that frontmatter by the test suite. Every upstream repository below is MIT-licensed, confirmed against the GitHub API on 2026-09-09; each source cell links to the path the frontmatter names, at `main` where it still exists and at a permalink to hermes-agent commit `4fcbe2d` for the five `skills/github/` entries that commit `c49fa88b` (2026-08-30) merged into `skills/software-development/github`.
 
 | Skill | Author | Source | Licence |
@@ -716,6 +817,8 @@ Design was studied in these projects and rebuilt here. None of their source is i
 | `web-fetch` | FEUAZUR | [hermes-agent/optional-skills/research/scrapling](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/scrapling) | MIT |
 | `web-search` | gamedevCloudy | [hermes-agent/optional-skills/research/duckduckgo-search](https://github.com/NousResearch/hermes-agent/tree/main/optional-skills/research/duckduckgo-search) | MIT |
 
+</details>
+
 The other 10 — `background-services`, `checking-deliverables`, `checkpoints-and-undo`, `delegating-work`, `external-side-effects`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are ramp's own.
 
 ### Dependencies and standards
@@ -747,17 +850,16 @@ uv run python evals/run.py            # the agent task corpus, against a live mo
 
 The three gate scripts must stay clean; each answers a different question, and the
 third exists because `RetryPolicy`, `Escalator` and `prune_inbox` all passed the first
-two while doing nothing at all.
+two while doing nothing at all. `RAMP_TEST_ENDPOINT` points the live tests at your own
+server.
 
 `uv tool install --editable .` is a second environment: it resolves its own
 dependencies, so a change to `pyproject.toml` leaves the `ramp` on your PATH stale
 while `uv run ramp` is current. The installer's symlink into `~/.local/bin` avoids
-that.
+that, and removes a `uv tool` install it finds.
 
 GitHub topics: agent, coding-agent, llm, local-first, vllm, llama-cpp,
 openai-compatible, anthropic, gemini, bedrock, mcp, tui, textual, python, cli.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
 ## Contributing, security, changelog
 
