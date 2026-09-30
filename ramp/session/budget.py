@@ -70,15 +70,33 @@ RESPONSE_SHARE = 4
 RESPONSE_CAP = 65536
 
 
-def response_ceiling(window: int) -> int:
+def response_ceiling(window: int, max_output: int | None = None) -> int:
     """How many tokens one response may use, derived from the window.
 
-    A quarter of it, never below `RESPONSE_FLOOR` and never above `RESPONSE_CAP`, so
+    A quarter of it, never above `RESPONSE_CAP` nor the model's own output limit, so
     three quarters of any window is always left for the conversation.
+
+    `RESPONSE_FLOOR` used to be a floor here, and on a small window that inverted the
+    promise above: an 8,192-token window reserved 16,384 for the answer, capacity came
+    out at zero, and every request was trimmed to its last four messages -- the user's
+    task was gone two tool rounds in. Every server that does not report its window
+    (Ollama, LM Studio, OpenAI) got exactly that, through the 8,192 fallback. The window
+    now wins; `MIN_RESPONSE` is the only floor, and a window whose quarter falls below
+    `RESPONSE_FLOOR` is announced instead (`small_window`), because the measured reason
+    for the floor -- a large `write_file` cut off mid-JSON -- is still true there.
     """
     if window <= 0:
-        return RESPONSE_FLOOR
-    return min(max(RESPONSE_FLOOR, window // RESPONSE_SHARE), RESPONSE_CAP)
+        ceiling = RESPONSE_FLOOR
+    else:
+        ceiling = min(max(MIN_RESPONSE, window // RESPONSE_SHARE), RESPONSE_CAP)
+    if max_output:
+        ceiling = min(ceiling, max_output)
+    return ceiling
+
+
+def small_window(window: int) -> bool:
+    """Whether a derived ceiling here is below what a large tool call has needed."""
+    return 0 < window // RESPONSE_SHARE < RESPONSE_FLOOR
 
 
 @dataclass(slots=True)

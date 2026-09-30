@@ -657,9 +657,11 @@ at about 90 %. Estimating overshot the real payload by 42 %, and that slack came
 the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 
 **`max_tokens` is derived from the window** — from the budget's window, so the
-`context_window_cap` above feeds it. A quarter of that, floored at 16,384 and capped at
-65,536 (so 16,384 under the default cap), and the same number the budget reserves — an
-accounting that reserves one figure while the request asks for another is fiction.
+`context_window_cap` above feeds it. A quarter of that, capped at 65,536 and at the
+model's own output limit when its provider reports one (so 16,384 under the default
+cap), and the same number the budget reserves — an accounting that reserves one figure
+while the request asks for another is fiction. It used to be floored at 16,384, which on
+an 8,192-token window reserved more than the window; below 64k ramp now says so instead.
 *Evidence:* across 5,949 recorded tool calls the largest `write_file` carried 38,762
 characters of arguments and the largest stored reasoning 86,066, and both come out of
 one completion budget. `session/budget.py`, `agent/loop.py`.

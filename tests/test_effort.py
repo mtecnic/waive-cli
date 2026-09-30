@@ -127,10 +127,27 @@ class TestTheCeilingFitsALongCodeWrite:
         """Three quarters of any window is always left for the conversation."""
         from ramp.session.budget import RESPONSE_FLOOR, response_ceiling
 
-        for window in (131_072, 163_840, 262_144):
-            assert response_ceiling(window) <= window // 4
-        # Below the floor's reach the share stops applying; the floor wins.
-        assert response_ceiling(32_768) == RESPONSE_FLOOR
+        for window in (8_192, 16_384, 32_768, 65_536, 131_072, 163_840, 262_144):
+            assert response_ceiling(window) <= window // 4, window
+        # The floor used to win below its reach, so a 32k window reserved 16k and an 8k
+        # one reserved 16k -- more than the window. The window wins now.
+        assert response_ceiling(32_768) == 8_192
+        assert response_ceiling(65_536) == RESPONSE_FLOOR, "a 64k box is unchanged"
+
+    def test_a_small_window_leaves_room_for_the_conversation(self) -> None:
+        """Every server that reports no window got the 8,192 fallback, and the floor then
+        reserved 16,384 of it: capacity zero, and each request trimmed to its last four
+        messages -- the user's task gone two tool rounds in."""
+        from ramp.session.budget import Budget, response_ceiling
+
+        for window in (8_192, 32_768):
+            assert Budget(window=window, reserve=response_ceiling(window)).capacity > 0, window
+
+    def test_a_model_output_limit_caps_it(self) -> None:
+        from ramp.session.budget import response_ceiling
+
+        assert response_ceiling(200_000, max_output=8_192) == 8_192
+        assert response_ceiling(200_000, max_output=None) == 50_000
 
     def test_it_is_bounded_on_a_very_large_window(self) -> None:
         from ramp.session.budget import RESPONSE_CAP, response_ceiling
@@ -155,3 +172,33 @@ class TestTheCeilingFitsALongCodeWrite:
 
         asked = provider.requests[0]["max_tokens"]
         assert asked == response_ceiling(loop.max_response_tokens or 262_144) or asked > 8192
+
+
+class TestTheWindowIsAnnounced:
+    """An unmeasured window and a small one were log lines only, and both change what
+    the agent can do. They reach the user now, once."""
+
+    async def test_an_unreported_window_is_said_and_names_the_fix(self, harness) -> None:  # type: ignore[no-untyped-def]
+        from ramp.provider.request import ModelInfo
+        from ramp.session import events as ev
+        from tests.scripted import ScriptedProvider, run_turn, text_turn
+
+        store, build, _ = harness
+        loop = build(ScriptedProvider(text_turn("one"), text_turn("two")))
+        loop.providers._discovered["test"].models = [ModelInfo(id="test", context_window=None)]
+
+        first = await run_turn(store, loop, "hi", session_id="s1")
+        warnings = [e.text for e in first if isinstance(e, ev.StatusEvent) and e.level == "warning"]
+        assert any("does not report its context window" in w and "context_window" in w for w in warnings)
+        assert any("8,192-token window" in w for w in warnings), "and it is a small one"
+
+        second = await run_turn(store, loop, "again", session_id="s2")
+        assert not [e for e in second if isinstance(e, ev.StatusEvent) and "window" in e.text]
+
+    async def test_a_measured_large_window_says_nothing(self, harness) -> None:  # type: ignore[no-untyped-def]
+        from ramp.session import events as ev
+        from tests.scripted import ScriptedProvider, run_turn, text_turn
+
+        store, build, _ = harness
+        events = await run_turn(store, build(ScriptedProvider(text_turn("ok"))), "hi")
+        assert not [e for e in events if isinstance(e, ev.StatusEvent) and "window" in e.text]

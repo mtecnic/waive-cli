@@ -218,6 +218,12 @@ class TestModelListing:
 
         assert model.context_window == 163840
 
+    def test_groq_names_it_context_window(self) -> None:
+        """Groq's listing uses `context_window`; unread, every Groq model fell back to the
+        8,192 guess on windows of 131,072."""
+        payload = {"data": [{"id": "llama-3.3-70b-versatile", "context_window": 131072}]}
+        assert parse_models_payload(payload)[0].context_window == 131072
+
     def test_a_top_level_window_still_wins(self) -> None:
         payload = {"data": [{"id": "m", "max_model_len": 262144, "meta": {"n_ctx": 4096}}]}
         assert parse_models_payload(payload)[0].context_window == 262144

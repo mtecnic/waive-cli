@@ -190,6 +190,8 @@ class AgentLoop:
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     _preflown: bool = field(default=False, init=False, repr=False)
+    #: Model refs whose window has been reported to the user in this session.
+    _windows_announced: set[str] = field(default_factory=set, init=False, repr=False)
     #: The tool-set digest of the previous request, to notice when the cached
     #: prompt prefix ends. Per loop, so it resets with the session.
     _last_tools_digest: str | None = field(default=None, init=False)
@@ -387,6 +389,8 @@ class AgentLoop:
     ) -> ev.TurnComplete:
         session_id = actor.session_id
         resolved = await self.providers.resolve(self.model_ref, role=self.role)
+        for warning in self._window_warnings(resolved):
+            await actor.publish(ev.StatusEvent(warning, "warning"))
         # Before the build, which freezes on its first call. What the ref resolved to is
         # only known here, and it is the same for every later turn of the session.
         self.context_builder.served_model = resolved.ref
@@ -848,7 +852,32 @@ class AgentLoop:
         """
         if self.max_response_tokens > 0:
             return self.max_response_tokens
-        return budgeting.response_ceiling(resolved.context_window)
+        return budgeting.response_ceiling(resolved.context_window, resolved.max_output)
+
+    def _window_warnings(self, resolved: ResolvedModel) -> list[str]:
+        """What the user should know about this model's window, once per session.
+
+        Both were log lines only, and both change what the agent can do: an unmeasured
+        window is a guess the whole budget rests on, and a small one cannot fit a large
+        file written in a single reply.
+        """
+        if resolved.ref in self._windows_announced:
+            return []
+        self._windows_announced.add(resolved.ref)
+        notes = []
+        if not resolved.context_window_measured:
+            notes.append(
+                f"{resolved.ref}: the server does not report its context window, so ramp "
+                f"is assuming {resolved.context_window:,} tokens. Set `context_window` on "
+                f"provider {resolved.provider!r} to the size the server really loads."
+            )
+        if self.max_response_tokens <= 0 and budgeting.small_window(resolved.context_window):
+            notes.append(
+                f"{resolved.ref}: a {resolved.context_window:,}-token window leaves "
+                f"{self._response_ceiling(resolved):,} tokens per reply, so a large file "
+                "written in one call may be cut off. 65,536 or more works best."
+            )
+        return notes
 
     async def _maybe_demote(
         self, session_id: str, history: list[Message], usage: Budget

@@ -127,7 +127,10 @@ def _context_window(entry: dict[str, Any]) -> int | None:
     is the real constraint, the second is what the weights could support. That box reports
     163,840 loaded against 1,048,576 trained, and sending it a million tokens would fail.
     """
-    direct = _first_int(entry, "max_model_len", "context_length", "max_context_length")
+    # `context_window` is Groq's name for it.
+    direct = _first_int(
+        entry, "max_model_len", "context_length", "max_context_length", "context_window"
+    )
     if direct is not None:
         return direct
     meta = entry.get("meta")

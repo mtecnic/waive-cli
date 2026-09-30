@@ -67,6 +67,15 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- Small and unreported context windows no longer starve the conversation. The reply
+  reserve was a quarter of the window floored at 16,384, so an 8,192-token window -- the
+  fallback for every server that does not report one: Ollama, LM Studio, OpenAI --
+  reserved more than the window, capacity came out at zero, and every request was trimmed
+  to its last four messages. It is now a quarter of the window at every size (clamped to
+  the model's output limit where its listing gives one), and two things that were log
+  lines only are said in the session: a window the server did not report, with the
+  `context_window` setting that fixes it, and a window small enough that a large file in
+  one reply may be cut off. Groq's `context_window` field is read.
 - `auto` mode kept asking about the same kind of command. There, only a shell-risk
   finding raises a question, and "Always this" was remembered against the exact command
   text -- 203 distinct commands in 208 recorded prompts, and zero reuses in `auto` -- so

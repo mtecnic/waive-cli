@@ -46,6 +46,9 @@ class ResolvedModel:
     endpoint: Endpoint
     context_window: int
     context_window_measured: bool
+    #: The largest response the model will produce, when its listing says -- hosted
+    #: providers cap it apart from the window. `None` for local servers.
+    max_output: int | None = None
     #: Which role asked for this. Carried on the resolution rather than threaded through
     #: `stream`/`complete` as a parameter, because every call site already passes a
     #: ResolvedModel and none of them should have to learn a new argument.
@@ -319,9 +322,11 @@ class ProviderRegistry:
         info = result.find_model(model_name) if result.healthy else None
         configured = self.config.provider_by_name(provider_name)
 
+        max_output = None
         if info is not None:
             model_id = info.id
             window = info.context_window
+            max_output = info.max_output
         else:
             # Not in the listing: still try it. A server may serve a model it does not
             # advertise, and refusing outright would be worse than a clean 400 later.
@@ -379,6 +384,7 @@ class ProviderRegistry:
             endpoint=endpoint,
             context_window=context_window,
             context_window_measured=measured or override is not None,
+            max_output=max_output,
             role=role,
         )
 
