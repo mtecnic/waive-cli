@@ -476,7 +476,7 @@ class TestASessionRecordsWhatWillRunIt:
         from ramp.cli.runtime import Runtime
 
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "model:\n  roles:\n    main:\n      - test/big\n      - test/small\n",
             encoding="utf-8",
         )
@@ -492,7 +492,7 @@ class TestASessionRecordsWhatWillRunIt:
         from ramp.cli.runtime import Runtime
 
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "model:\n  default: test/configured\n  roles:\n    main:\n      - test/big\n",
             encoding="utf-8",
         )

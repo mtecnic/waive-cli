@@ -237,7 +237,7 @@ async def runtime_with(tmp_path: Path, isolated_home: Path, workspace: Path):  #
 
     async def build(answers: list[str], *, config_extra: str = ""):  # type: ignore[no-untyped-def]
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n" + config_extra
+            "providers:\n  - name: test\n    url: http://test.lan\n" + config_extra
         )
         runtime = await Runtime.create(workdir=workspace, home=isolated_home)
         queue = list(answers)
@@ -252,7 +252,7 @@ async def runtime_with(tmp_path: Path, isolated_home: Path, workspace: Path):  #
 
         runtime.providers._endpoints["test"]._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         runtime.providers._discovered["test"] = DiscoveryResult(
-            address="http://test.invalid", healthy=True, models=[ModelInfo(id="test", context_window=100000)]
+            address="http://test.lan", healthy=True, models=[ModelInfo(id="test", context_window=100000)]
         )
         return runtime, seen
 
@@ -361,7 +361,7 @@ class TestCli:
 
         from ramp.cli.main import app
 
-        (isolated_home / "config.yaml").write_text("providers:\n  - name: test\n    url: http://test.invalid\n")
+        (isolated_home / "config.yaml").write_text("providers:\n  - name: test\n    url: http://test.lan\n")
         monkeypatch.chdir(workspace)
         skills_dir = isolated_home / "profiles" / "default" / "skills"
         write_skill_file(skills_dir, "release", "Cut a release", "1. tag")

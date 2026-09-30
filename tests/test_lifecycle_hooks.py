@@ -270,7 +270,7 @@ class TestSessionEnd:
         home = tmp_path / "ramp-home"
         home.mkdir(exist_ok=True)
         (home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             f"hooks:\n  - event: session_end\n    command: \"{RECORD.format(log=log)}\"\n"
         )
         monkeypatch.setenv("HOME", str(tmp_path / "user-home"))

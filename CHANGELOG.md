@@ -67,6 +67,10 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- Hosted OpenAI-style providers no longer receive `chat_template_kwargs`. It carries
+  the reasoning dials as a vLLM/llama.cpp template variable, and it went as-is to
+  openai, groq, mistral, deepseek and together, where a strict API refuses a field it
+  does not know. It is dropped for any non-local address; local servers keep it.
 - A provider URL ending in `/v1` works. Every other tool writes a server as
   `http://localhost:11434/v1`, and ramp appended its own `/v1/...`, so that form asked
   for `/v1/v1/models` and reported "not reachable yet: HTTP 404". The two copies of the

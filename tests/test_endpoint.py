@@ -307,6 +307,41 @@ class TestNonStreaming:
         assert completion.usage.total_tokens == 15
 
 
+class TestTheTemplateBlockStaysLocal:
+    """`chat_template_kwargs` is a vLLM/llama.cpp Jinja variable, not an API field. It went
+    as-is to every OpenAI-style host, where a strict API refuses an unknown field."""
+
+    @staticmethod
+    async def sent_body(url: str) -> dict:  # type: ignore[type-arg]
+        seen: list[dict] = []  # type: ignore[type-arg]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content))
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+        endpoint = Endpoint("e", url, client=client)
+        request = ChatRequest(
+            model="m", messages=[], extra={"chat_template_kwargs": {"enable_thinking": False}, "seed": 7}
+        )
+        await endpoint.complete_nonstreaming(request)
+        await endpoint.aclose()
+        return seen[0]
+
+    @pytest.mark.parametrize("url", ["https://api.groq.com/openai", "https://api.openai.com"])
+    async def test_a_hosted_endpoint_does_not_get_it(self, url: str) -> None:
+        body = await self.sent_body(url)
+        assert "chat_template_kwargs" not in body
+        assert body["seed"] == 7, "everything else in extra still goes"
+
+    @pytest.mark.parametrize("url", ["http://127.0.0.1:8000", "http://192.0.2.24:8000", "http://gpubox:8000"])
+    async def test_a_local_server_still_does(self, url: str) -> None:
+        body = await self.sent_body(url)
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
 class TestHealth:
     async def test_any_answer_below_500_counts_as_up(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:

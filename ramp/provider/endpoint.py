@@ -19,6 +19,7 @@ import httpx
 
 from ramp.error.classifier import classify_exception, classify_status
 from ramp.error.types import LLMError, LLMErrorKind
+from ramp.provider.hosts import is_local_address
 from ramp.provider.request import ChatRequest, ModelInfo
 from ramp.provider.stream import (
     Completion,
@@ -27,7 +28,7 @@ from ramp.provider.stream import (
     TextDelta,
 )
 from ramp.provider.wire import wire_for
-from ramp.provider.wire.base import Auth, Wire, encode_body
+from ramp.provider.wire.base import Auth, Wire, encode_body, passthrough_extra
 from ramp.provider.wire.openai import (
     CHAT_PATH,
     MODELS_PATH,
@@ -220,6 +221,21 @@ class Endpoint:
 
     # --- chat ----------------------------------------------------------------------
 
+    def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
+        """The wire's body, minus what only a local template engine understands.
+
+        `chat_template_kwargs` carries the reasoning dials, and it is a vLLM/llama.cpp
+        extension: a Jinja variable, not an API field. The native wires already translate
+        it and never forward it, but the OpenAI wire sent it as-is to every OpenAI-style
+        host -- openai, groq, mistral, deepseek, together -- and a strict API refuses a
+        body with a field it does not know. Local means a local address, the same test
+        that keeps a hosted provider out of role assignment.
+        """
+        body = self.wire.payload(request, stream=stream)
+        if self.wire.name == "openai" and not is_local_address(self.url):
+            body = passthrough_extra(body)
+        return body
+
     async def stream_chat(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """Stream one turn, yielding parser events and ending with ``CompletionDone``.
 
@@ -235,7 +251,7 @@ class Endpoint:
             return
 
         url = self.wire.chat_url(self.url, request.model, stream=True)
-        body = encode_body(self.wire.payload(request, stream=True))
+        body = encode_body(self._payload(request, stream=True))
 
         try:
             await self._refresh_auth()
@@ -305,7 +321,7 @@ class Endpoint:
         box legitimately takes longer than a probe is allowed to.
         """
         url = self.wire.chat_url(self.url, request.model, stream=False)
-        body = encode_body(self.wire.payload(request, stream=False))
+        body = encode_body(self._payload(request, stream=False))
         try:
             await self._refresh_auth()
             response = await self._client.post(

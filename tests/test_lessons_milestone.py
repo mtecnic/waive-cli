@@ -37,7 +37,7 @@ class TestCompactionCanActuallySummarise:
         runtime = await Runtime.create(workdir=workspace, home=isolated_home)
         sent = []
         try:
-            endpoint = Endpoint("test", "http://test.invalid")
+            endpoint = Endpoint("test", "http://test.lan")
 
             async def capture(request):  # type: ignore[no-untyped-def]
                 sent.append(request)

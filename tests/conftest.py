@@ -77,11 +77,11 @@ async def harness(tmp_path: Path, workspace: Path):  # type: ignore[no-untyped-d
 
     def build(provider: ScriptedProvider, **kwargs: object) -> AgentLoop:
         client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handler))
-        config = Config(providers=[ProviderConfig(name="test", url="http://test.invalid")])
+        config = Config(providers=[ProviderConfig(name="test", url="http://test.lan")])
         providers = ProviderRegistry(config, tmp_path / "cache")
         providers._endpoints["test"]._client = client  # serve scripted bytes
         providers._discovered["test"] = DiscoveryResult(
-            address="http://test.invalid",
+            address="http://test.lan",
             healthy=True,
             models=[ModelInfo(id="test", context_window=100000)],
         )

@@ -154,7 +154,7 @@ class TestMemory:
         from ramp.cli.runtime import Runtime
 
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "memory:\n  budget: 12000\n",
             encoding="utf-8",
         )
@@ -170,7 +170,7 @@ class TestMemory:
         from ramp.cli.main import app
 
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "memory:\n  budget: 60\n",
             encoding="utf-8",
         )
@@ -613,7 +613,7 @@ class TestSkillIndexBudgetConfig:
         from ramp.cli.runtime import Runtime
 
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "skills:\n  index_budget: 1234\n",
             encoding="utf-8",
         )

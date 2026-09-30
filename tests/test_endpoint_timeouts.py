@@ -35,7 +35,7 @@ class PacedStream(httpx.AsyncByteStream):
 
 def endpoint(handler: Callable[[httpx.Request], httpx.Response], **kwargs: float) -> Endpoint:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return Endpoint("test", "http://test.invalid", client=client, **kwargs)
+    return Endpoint("test", "http://test.lan", client=client, **kwargs)
 
 
 async def complete(ep: Endpoint) -> Completion:

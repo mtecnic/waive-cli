@@ -224,7 +224,7 @@ def with_test_provider(config_text: str) -> str:
     """
     raw = yaml.safe_load(config_text) if config_text.strip() else {}
     data: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
-    data["providers"] = [{"name": "test", "url": "http://test.invalid"}]
+    data["providers"] = [{"name": "test", "url": "http://test.lan"}]
     model = data.get("model")
     model = dict(model) if isinstance(model, dict) else {}
     model["default"] = "test/test"

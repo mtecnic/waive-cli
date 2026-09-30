@@ -54,7 +54,7 @@ async def seeded(isolated_home: Path) -> str:
     from ramp.config.profile import ensure_profile
 
     (isolated_home / "config.yaml").write_text(
-        "providers:\n  - name: test\n    url: http://test.invalid\n", encoding="utf-8"
+        "providers:\n  - name: test\n    url: http://test.lan\n", encoding="utf-8"
     )
     paths = ensure_profile("default", home=isolated_home)
     store = SessionStore(paths.sessions_db)

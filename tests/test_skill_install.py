@@ -331,7 +331,7 @@ def cli_env(tmp_path: Path, github: Path, isolated_home: Path, monkeypatch: pyte
     """The CLI's installer pointed at the local github."""
     from ramp.cli import main as cli
 
-    (isolated_home / "config.yaml").write_text("providers:\n  - name: test\n    url: http://test.invalid\n")
+    (isolated_home / "config.yaml").write_text("providers:\n  - name: test\n    url: http://test.lan\n")
     original = cli._installer
 
     def patched():  # type: ignore[no-untyped-def]

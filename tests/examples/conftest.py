@@ -60,7 +60,7 @@ def _patch_runtime_create(
         endpoint._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         await previous.aclose()
         runtime.providers._discovered["test"] = DiscoveryResult(
-            address="http://test.invalid", healthy=True, models=[TEST_MODEL]
+            address="http://test.lan", healthy=True, models=[TEST_MODEL]
         )
         return runtime
 

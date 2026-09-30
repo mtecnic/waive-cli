@@ -409,7 +409,7 @@ class TestAnUnresolvableKey:
 
         monkeypatch.delenv("NOPE_KEY", raising=False)
         (isolated_home / "config.yaml").write_text(
-            "providers:\n  - name: test\n    url: http://test.invalid\n"
+            "providers:\n  - name: test\n    url: http://test.lan\n"
             "  - name: hosted\n    url: https://api.example.com\n    api_key: $ENV:NOPE_KEY\n",
             encoding="utf-8",
         )

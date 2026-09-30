@@ -422,7 +422,7 @@ class TestTemplate:
         assert (isolated_home / "config.yaml").is_file()
         provider = scripted_cli("_template", text_turn("hello from the template"), workspace=ws)
         rewritten = yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8"))
-        assert rewritten["providers"] == [{"name": "test", "url": "http://test.invalid"}]
+        assert rewritten["providers"] == [{"name": "test", "url": "http://test.lan"}]
         assert rewritten["model"]["default"] == "test/test" and rewritten["model"]["roles"] == {}
         assert rewritten["agent"]["max_iterations"] == 20, "everything else is kept"
 
@@ -487,7 +487,7 @@ class TestHelpers:
     def test_with_test_provider_from_nothing(self) -> None:
         raw = yaml.safe_load(with_test_provider(""))
         assert raw == {
-            "providers": [{"name": "test", "url": "http://test.invalid"}],
+            "providers": [{"name": "test", "url": "http://test.lan"}],
             "model": {"default": "test/test", "roles": {}},
         }
 
