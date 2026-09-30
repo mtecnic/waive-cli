@@ -21,6 +21,12 @@ line of defence and `git pull` rewrites the file silently; if raising the mode w
 merely part of the digest, answering "trust" to "the hooks changed" would also silently
 approve "and it no longer asks before shell". Two questions, two mechanisms.
 
+The same holds for every key that *weakens a protection* -- `WEAKENING_KEYS`. They were
+neither gated nor clamped, so an untrusted project could lift `.env` protection, accept
+every shell-risk finding, hand the model's shell the whole environment and switch off
+tool-output redaction, all on sight. Trust is the wrong gate for them for the reason
+above, so a project file may never set them at all; the user's own config still can.
+
 The record lives in `~/.ramp/trusted.yaml`, keyed by the canonical directory, never in
 a profile: the project can select the profile, so the lookup must happen first.
 
@@ -54,6 +60,16 @@ GATED_KEYS: tuple[str, ...] = (
     "web.url",
     "permission.plan_notes",
     "profile",
+    "telemetry.otlp_endpoint",
+)
+
+#: Dotted keys a project config may never set, trusted or not: each one lifts a
+#: protection. `security.redact_tool_results` may still be set to `True`.
+WEAKENING_KEYS: tuple[str, ...] = (
+    "permission.unprotect",
+    "permission.accept_findings",
+    "terminal.env_passthrough",
+    "security.redact_tool_results",
 )
 
 #: Permission modes from least to most autonomous. A project file may move left, never right.
@@ -74,12 +90,14 @@ class ProjectManifest:
     web_url: str | None = None
     plan_notes: tuple[str, ...] = ()
     profile: str | None = None
+    otlp_endpoint: str | None = None
 
     @property
     def is_empty(self) -> bool:
         return not (
             self.hooks or self.skill_paths or self.project_skills or self.providers
             or self.archive or self.web_url or self.plan_notes or self.profile
+            or self.otlp_endpoint
         )
 
     def digest(self) -> str:
@@ -93,6 +111,10 @@ class ProjectManifest:
             "plan_notes": self.plan_notes,
             "profile": self.profile,
         }
+        # Only when set: a key that is always present would change the digest of every
+        # project already trusted, and re-ask about hooks nobody touched.
+        if self.otlp_endpoint:
+            payload["otlp_endpoint"] = self.otlp_endpoint
         return "sha256:" + hashlib.sha256(
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -117,6 +139,8 @@ class ProjectManifest:
             lines.append(f"plan mode may write: {', '.join(self.plan_notes)}")
         if self.profile:
             lines.append(f"profile: {self.profile} (its MCP servers are started)")
+        if self.otlp_endpoint:
+            lines.append(f"telemetry sent to {self.otlp_endpoint}")
         return lines
 
 
@@ -146,6 +170,7 @@ def extract_manifest(project_raw: Mapping[str, Any], workdir: Path) -> ProjectMa
     providers = project_raw.get("providers") or []
     web = project_raw.get("web") or {}
     permission = project_raw.get("permission") or {}
+    telemetry = project_raw.get("telemetry") or {}
     return ProjectManifest(
         hooks=tuple(str(h.get("command", "")) if isinstance(h, dict) else str(h) for h in hooks),
         skill_paths=tuple(str(p) for p in (skills.get("paths") or [])),
@@ -159,6 +184,7 @@ def extract_manifest(project_raw: Mapping[str, Any], workdir: Path) -> ProjectMa
         web_url=web.get("url"),
         plan_notes=tuple(str(n) for n in (permission.get("plan_notes") or [])),
         profile=project_raw.get("profile"),
+        otlp_endpoint=telemetry.get("otlp_endpoint") if isinstance(telemetry, Mapping) else None,
     )
 
 
@@ -177,8 +203,20 @@ def strip_gated(project_raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def clamp_permissions(project_raw: Mapping[str, Any], below: Mapping[str, Any]) -> dict[str, Any]:
-    """A project file may only lower `permission.mode`, and may not add `auto` rules."""
+    """A project file may only lower `permission.mode`, may not add `auto` rules, and may
+    not set any of `WEAKENING_KEYS`."""
     out: dict[str, Any] = {k: (dict(v) if isinstance(v, Mapping) else v) for k, v in project_raw.items()}
+    for key in WEAKENING_KEYS:
+        head, _, tail = key.partition(".")
+        block = out.get(head)
+        if not isinstance(block, dict) or tail not in block:
+            continue
+        if key == "security.redact_tool_results" and block[tail] is True:
+            continue  # asking for redaction is strengthening, and allowed
+        log.warning("project config may not set %s; it lifts a protection", key)
+        block.pop(tail)
+        if not block:
+            out.pop(head)
     permission = out.get("permission")
     if not isinstance(permission, dict):
         return out
@@ -278,6 +316,6 @@ def project_trust(
 
 
 __all__ = [
-    "GATED_KEYS", "MODE_RANK", "TRUST_FILE", "ProjectManifest", "TrustReport",
+    "GATED_KEYS", "MODE_RANK", "TRUST_FILE", "WEAKENING_KEYS", "ProjectManifest", "TrustReport",
     "TrustStore", "clamp_permissions", "extract_manifest", "project_trust", "strip_gated",
 ]

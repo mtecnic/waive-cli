@@ -46,7 +46,7 @@ ramp tui      # start working
 | 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
 | 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
-| 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it. |
+| 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
 
 ## Quick start
 
@@ -330,12 +330,14 @@ every mode; the session's scratch directory is the one exception.
   same registry, so `read_file .env` and `cat .env` give one answer. Guarded files —
   `.git/config` and hooks, ramp's own config and database, shell startup files — may be
   read but never written. Symlinks are resolved first. Only `permission.unprotect` in
-  your own config lifts either.
+  your own config lifts either — a project's config cannot.
 - **A project `.ramp.yaml` may only lower the mode,** never raise it, its `policy: auto`
-  rules are dropped, and its executable keys — hooks, skill paths and `.ramp/skills`,
-  providers, archive, the web URL, plan notes, profile — do nothing until `ramp trust`
-  has been run in that directory. Changing them asks again. Cloning a repository must
-  not be code execution.
+  rules are dropped, and it can never lift a protection — `permission.unprotect`,
+  `permission.accept_findings`, `terminal.env_passthrough` and turning off redaction are
+  ignored in a project file, trusted or not. Its executable keys — hooks, skill paths
+  and `.ramp/skills`, providers, archive, the web URL, the telemetry endpoint, plan
+  notes, profile — do nothing until `ramp trust` has been run in that directory, and
+  changing them asks again. Cloning a repository must not be code execution.
 - **Child processes get an allowlisted environment,** never `os.environ`
   (`terminal.env_passthrough` widens it). Harness-owned spawns (git, ripgrep) keep the
   full environment on purpose: their arguments are ramp's, not the model's.

@@ -67,6 +67,15 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- **Security:** an untrusted project `.ramp.yaml` could lift protections on sight.
+  `permission.unprotect`, `permission.accept_findings`, `terminal.env_passthrough` and
+  `security.redact_tool_results` were neither trust-gated nor clamped, so a cloned
+  repository could make `.env` readable, accept every shell-risk finding, hand the
+  model's shell the whole environment and switch off tool-output redaction. A project
+  file may now never set them, trusted or not -- the same rule as raising the mode, for
+  the same reason: approving "the hooks changed" must not also approve "and `.env` is
+  readable". `telemetry.otlp_endpoint`, a network destination, is now trust-gated and
+  shown in the trust prompt. Digests of already-trusted projects are unchanged.
 - Telemetry no longer records text. A failed tool span carried the first 200 characters
   of the tool's output -- a command's stderr, a refusal quoting the command, a file's
   contents -- and a failed provider or turn span the server's own message, breaking the
