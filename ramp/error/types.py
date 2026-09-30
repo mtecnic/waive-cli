@@ -141,13 +141,17 @@ class LLMError(Exception):
     #: Seconds the server asked us to wait (`Retry-After`), honoured by the chain and
     #: the endpoint's cooldown, capped by `RetryPolicy.max_server_delay`.
     retry_after: float | None = None
+    #: Overrides the kind's retryability when the response itself settles it: a 400 or
+    #: 404 that is not an overflow is the same request refused the same way on every
+    #: attempt, and retrying it three times with backoff only delayed the message.
+    retryable: bool | None = None
 
     def __post_init__(self) -> None:
         Exception.__init__(self, self.detail)
 
     @property
     def is_retryable(self) -> bool:
-        return self.kind.is_retryable
+        return self.kind.is_retryable if self.retryable is None else self.retryable
 
     @property
     def should_failover(self) -> bool:

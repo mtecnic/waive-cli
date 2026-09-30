@@ -210,3 +210,39 @@ class TestTheServerSaysHowLong:
             ("b", LLMError(LLMErrorKind.RATE_LIMIT, "y", retry_after=5.0)),
         ])
         assert combined.retry_after == 5.0
+
+
+class TestARequestRefusedAsSentIsNotRetried:
+    """A 400 or 404 that is not an overflow is the same request refused the same way on
+    every attempt. It was a retryable provider error, so a vLLM started without its
+    tool-calling flags answered three times, with backoff, before anyone saw why."""
+
+    async def test_a_400_is_tried_once_and_says_why(self) -> None:
+        import httpx
+
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(400, json={"error": {"message": (
+                '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'
+            )}})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        endpoint = Endpoint("lan", "http://gpubox:8000", client=client)
+        with pytest.raises(LLMError) as raised:
+            await drain(FallbackChain([endpoint], retry=instant()))
+        await endpoint.aclose()
+        assert len(calls) == 1
+        assert "--enable-auto-tool-choice" in str(raised.value)
+
+    def test_the_classification(self) -> None:
+        from ramp.error.classifier import classify_status
+
+        for status in (400, 404, 405, 422):
+            error = classify_status(status, '{"error": {"message": "no"}}')
+            assert not error.is_retryable and error.should_failover, status
+        assert classify_status(500, "boom").is_retryable
+        assert classify_status(408, "slow").is_retryable
+        overflow = classify_status(400, "maximum context length is 65536 tokens")
+        assert overflow.kind is LLMErrorKind.CONTEXT_OVERFLOW

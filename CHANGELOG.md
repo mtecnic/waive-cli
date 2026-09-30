@@ -67,6 +67,13 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- The first errors a newcomer meets say what to do next. A dead server named its
+  address and asks whether the model server is running, where it said only "All
+  connection attempts failed"; a 401 names the `--key-env` setting; a 404 says the
+  endpoint may not serve that model and how to list what it does. A 400, 404, 405 or
+  422 that is not a context overflow is no longer retried three times with backoff --
+  the same request is refused the same way every time, and vLLM's own message (such as
+  the missing `--enable-auto-tool-choice`) arrived only after the delay.
 - Hosted OpenAI-style providers no longer receive `chat_template_kwargs`. It carries
   the reasoning dials as a vLLM/llama.cpp template variable, and it went as-is to
   openai, groq, mistral, deepseek and together, where a strict API refuses a field it

@@ -878,7 +878,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~4,000 tests, hermetic, random order
+uv run pytest tests/                  # ~4,200 tests, hermetic, random order
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
 uv run mypy ramp/

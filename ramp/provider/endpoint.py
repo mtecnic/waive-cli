@@ -221,6 +221,26 @@ class Endpoint:
 
     # --- chat ----------------------------------------------------------------------
 
+    def _explained(self, error: LLMError, model: str) -> LLMError:
+        """The error, with the next step for the three a newcomer meets first.
+
+        What reached the user was `[network] (lan) All connection attempts failed` --
+        no URL, no hint that nothing was listening -- and a bare 401 or 404. The endpoint
+        is the one place that knows both the address and the model asked for.
+        """
+        if error.kind is LLMErrorKind.NETWORK:
+            error.detail += f" -- nothing answered at {self.url}; is the model server running?"
+        elif error.kind is LLMErrorKind.AUTH:
+            error.detail += (
+                f" -- check the key for provider {self.name!r}: "
+                f"`ramp providers add {self.name} --url {self.url} --key-env <VAR>`"
+            )
+        elif error.status_code == 404:
+            error.detail += (
+                f" -- {self.url} may not serve {model!r}; `ramp models --all` lists what it does"
+            )
+        return error
+
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
         """The wire's body, minus what only a local template engine understands.
 
@@ -264,7 +284,10 @@ class Endpoint:
             ) as response:
                 if response.status_code != 200:
                     text = (await response.aread()).decode("utf-8", "replace")
-                    raise classify_status(response.status_code, text, self.name, response.headers)
+                    raise self._explained(
+                        classify_status(response.status_code, text, self.name, response.headers),
+                        request.model,
+                    )
 
                 events = self.wire.events(response)
                 # The server answers with headers at once and the first chunk after
@@ -286,7 +309,7 @@ class Endpoint:
         except LLMError:
             raise
         except httpx.HTTPError as exc:
-            raise classify_exception(exc, self.name) from exc
+            raise self._explained(classify_exception(exc, self.name), request.model) from exc
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -333,10 +356,13 @@ class Endpoint:
                 timeout=self._generation_timeout() if timeout is None else timeout,
             )
         except httpx.HTTPError as exc:
-            raise classify_exception(exc, self.name) from exc
+            raise self._explained(classify_exception(exc, self.name), request.model) from exc
 
         if response.status_code != 200:
-            raise classify_status(response.status_code, response.text, self.name, response.headers)
+            raise self._explained(
+                classify_status(response.status_code, response.text, self.name, response.headers),
+                request.model,
+            )
 
         try:
             payload: Any = response.json()

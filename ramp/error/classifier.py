@@ -63,6 +63,10 @@ NON_OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
+#: Statuses that mean "this request, as sent, will not pass" -- retrying it cannot help.
+REFUSED_AS_SENT = frozenset({400, 404, 405, 422})
+
+
 def is_context_overflow(message: str) -> bool:
     """Whether an error message means the prompt did not fit. One predicate for the
     HTTP path and the in-stream error envelope, so the two cannot disagree."""
@@ -128,6 +132,9 @@ def classify_status(
         provider,
         status_code,
         retry_after=wait,
+        # The request is wrong, not the moment: the same body is refused the same way
+        # on every attempt. Failover still applies -- another box may serve the model.
+        retryable=False if status_code in REFUSED_AS_SENT else None,
     )
 
 

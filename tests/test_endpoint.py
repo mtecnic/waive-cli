@@ -385,3 +385,46 @@ class TestServerDetection:
 
         payload = {"data": [{"id": "m", "max_model_len": 8192}]}
         assert _guess_server(parse_models_payload(payload)) == "openai-compatible"
+
+
+class TestAnErrorSaysWhatToDoNext:
+    """The first three errors a newcomer meets reached them bare: `[network] (lan) All
+    connection attempts failed`, with no address and no hint that nothing was listening."""
+
+    @staticmethod
+    async def error_from(handler: object, url: str = "http://gpubox:8000") -> LLMError:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))  # type: ignore[arg-type]
+        endpoint = Endpoint("lan", url, client=client)
+        try:
+            with pytest.raises(LLMError) as raised:
+                await endpoint.complete_nonstreaming(ChatRequest(model="qwen", messages=[]))
+        finally:
+            await endpoint.aclose()
+        return raised.value
+
+    async def test_nothing_listening_names_the_address(self) -> None:
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+
+        message = str(await self.error_from(refuse))
+        assert "http://gpubox:8000" in message and "is the model server running" in message
+
+    async def test_a_401_names_the_key_setting(self) -> None:
+        message = str(await self.error_from(lambda r: httpx.Response(401, json={"error": "bad key"})))
+        assert "--key-env" in message and "'lan'" in message
+
+    async def test_a_404_says_the_model_may_not_be_served(self) -> None:
+        message = str(await self.error_from(lambda r: httpx.Response(404, json={"error": {"message": "The model `qwen` does not exist."}})))
+        assert "may not serve 'qwen'" in message and "ramp models --all" in message
+
+    async def test_the_stream_path_explains_too(self) -> None:
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+        endpoint = Endpoint("lan", "http://gpubox:8000", client=client)
+        with pytest.raises(LLMError) as raised:
+            async for _ in endpoint.stream_chat(ChatRequest(model="qwen", messages=[])):
+                pass
+        await endpoint.aclose()
+        assert "is the model server running" in str(raised.value)
