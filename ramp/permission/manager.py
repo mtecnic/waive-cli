@@ -168,6 +168,7 @@ class PermissionScope:
     def clear(self) -> None:
         self._granted.clear()
         self._denied.clear()
+        self._kinds.clear()
 
     def granted(self) -> list[tuple[str, str | None, tuple[str, ...]]]:
         """What has been approved for the rest of this session, with the finding
@@ -179,6 +180,11 @@ class PermissionScope:
         rows = [
             (action, resource, tuple(sorted(f.kind.value for f in covered)))
             for action, resource, covered in self._granted
+        ]
+        # A kind grant has no command to show, so it is listed by what it covers.
+        rows += [
+            (action, "any " + " or ".join(sorted(programs)), tuple(sorted(f.kind.value for f in covered)))
+            for action, programs, covered in self._kinds
         ]
         return sorted(rows, key=lambda row: (row[0], row[1] or "", row[2]))
 

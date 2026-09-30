@@ -315,12 +315,48 @@ Worked example: [goal-loops](examples/goal-loops/).
 | `plan` | | `plan` | ✅ | notes files only | ask | ✅ | ❌ |
 | `manual` | `safe` | `safe` | ✅ | ask | ask | ask | ❌ |
 | `normal` | `dev` | `dev` | ✅ | ✅ | ask | ✅ | ask |
-| `auto` | | `auto` | ✅ | ✅ | ✅ | ✅ | ask |
+| `auto` | | `auto` | ✅ | ✅ | ✅ [unless flagged](#when-auto-still-asks) | ✅ | ask |
 
 shift+tab in the TUI steps one mode toward `auto` and wraps back to `plan`; `/mode`
 jumps straight to one. Plan mode withholds every mutating tool outright rather than
 asking, which is why it can run unattended. Writes outside the workspace are refused in
 every mode; the session's scratch directory is the one exception.
+
+### When `auto` still asks
+
+`auto` runs shell commands unasked — unless the risk classifier flags one. A finding is
+a fact about *this command* that no mode or rule saw, so it turns the answer back into a
+question:
+
+| Finding | Typical trigger |
+|---|---|
+| `destructive` | `rm -rf`, `git checkout -- <files>`, `git reset --hard`, `dd of=` |
+| `publishes` | `git push`, `npm publish`, `docker push`, `curl -X POST` to another machine |
+| `fetches_and_executes` | `curl … \| bash`, `bash <(curl …)` |
+| `env_injection` | `sudo`, `LD_PRELOAD=…`, `env -i` |
+| `opaque_shell` | a command ramp cannot read: `eval "$x"`, one that does not parse |
+
+A send to your own machine is not publishing: `curl` or `wget` whose every URL is
+loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. Deleting through a tool
+asks in `auto` too. A command that touches a protected path — `cat .env`, `ls ~/.ssh`,
+`echo … >> ~/.bashrc` — is not asked about at all: it is refused, in every mode (see
+below).
+
+The prompt offers four answers:
+
+- **Allow once** — this call only.
+- **Always this** — for the rest of the session. When a `destructive` or `publishes`
+  finding is the only reason for the question, this covers the *program* behind it —
+  approving `git checkout -- a.py` also covers `git checkout -- b.py`, but not
+  `git push` — and the prompt says exactly what it will cover. For the other findings,
+  and in modes where the shell asks anyway, it covers the exact command.
+- **Deny**.
+- **Auto mode** — switch the session to `auto` and allow this call.
+
+`/approve` lists what is standing and `/approve clear` drops it; `/approve bash publishes`
+pre-approves a finding for the session. To stop being asked about one for good, name it
+in `permission.accept_findings` in your own config — a project's config cannot.
+`ramp audit` shows every question and answer, under the mode it was asked in.
 
 - **Rules are `action` + `path_pattern` + `policy`,** and the most specific rule wins,
   not the first or last written. A rule can allow or deny a class of calls without

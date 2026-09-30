@@ -482,3 +482,14 @@ class TestAlwaysCoversTheKindInAuto:
         await m.check_request(classified("git checkout -- a.py"))
         assert (await m.check_request(classified("git checkout -- b.py"))).prompted
         assert (await m.check_request(classified("git checkout -- a.py"))).reason_code == "session_grant"
+
+    async def test_a_kind_grant_is_listed_and_cleared_like_any_other(self) -> None:
+        # "A standing grant the user cannot see or revoke is a permission system that
+        # only appears to be one" -- /approve lists `scope.granted()` and /approve clear
+        # calls `scope.clear()`, and neither knew about kind grants at first.
+        m, _ = manager(PermissionConfig(mode="auto"), handler=RecordingHandler(answer=True, remember=True))
+        await m.check_request(classified("git checkout -- a.py"))
+        assert ("bash", "any git checkout", ("destructive",)) in m.scope.granted()
+        m.scope.clear()
+        assert m.scope.granted() == []
+        assert (await m.check_request(classified("git checkout -- b.py"))).prompted
