@@ -67,6 +67,20 @@ behind each entry and the reference it was modelled on.
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
 
 ### Fixed
+- `auto` mode kept asking about the same kind of command. There, only a shell-risk
+  finding raises a question, and "Always this" was remembered against the exact command
+  text -- 203 distinct commands in 208 recorded prompts, and zero reuses in `auto` -- so
+  approving `git checkout -- a.py` did nothing for `git checkout -- b.py`. When a
+  finding is the only reason for the question and it is `destructive` or `publishes`,
+  "always" now covers that program (git with its subcommand) with those findings, and
+  the prompt says so. Every other finding, and every prompt the action raises on its
+  own, keeps the exact-command meaning.
+- A `curl` or `wget` that sends only to loopback is no longer `publishes`. Talking to
+  the model server on this machine asked twelve times a month; a LAN address still
+  counts, as does a command with no URL or one URL that leaves.
+- `ramp audit` recorded the mode as of the answer, not the question. The dialog's
+  "Auto mode" button turns the dial while the question is open, so ordinary `dev`
+  prompts were logged as `auto` ones.
 - **Security:** an untrusted project `.ramp.yaml` could lift protections on sight.
   `permission.unprotect`, `permission.accept_findings`, `terminal.env_passthrough` and
   `security.redact_tool_results` were neither trust-gated nor clamped, so a cloned

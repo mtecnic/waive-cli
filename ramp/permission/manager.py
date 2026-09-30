@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ramp.config.preset import preset_policy
 from ramp.config.schema import PermissionConfig, PermissionMode, PermissionPolicy
-from ramp.permission.findings import Finding, kinds_of, render_glossary
+from ramp.permission.findings import Finding, FindingKind, kinds_of, render_glossary
 from ramp.permission.rules import PermissionRule, RuleSet
 from ramp.util.log import get_logger
 
@@ -42,6 +43,9 @@ class PermissionRequest:
     #: What the shell-risk classifier saw (`ramp/tool/shell_risk.py`). Static labels,
     #: never command text; rendered into the prompt and kept in the audit record.
     findings: tuple[Finding, ...] = ()
+    #: The programs behind those findings (`Verdict.triggers`): what "always" on this
+    #: prompt may cover beyond the exact command. `None` or empty keeps it exact.
+    triggers: tuple[str, ...] | None = None
 
     def describe(self) -> str:
         target = f" {self.resource}" if self.resource else ""
@@ -74,6 +78,11 @@ class PermissionDecision:
     #: Whether a person was actually asked.
     prompted: bool = False
 
+
+#: Findings whose program says what the risk is, so approving one `git checkout --`
+#: may cover the next. Not the others: approving one `curl | bash` says nothing about
+#: the next script, and an opaque command is one nobody could read.
+WIDENABLE: frozenset[FindingKind] = frozenset({FindingKind.DESTRUCTIVE, FindingKind.PUBLISHES})
 
 #: Every way a decision can be reached. The SQL CHECK in `session/store.py` lists the
 #: same words; a test asserts the two cannot drift.
@@ -114,6 +123,23 @@ class PermissionScope:
         # every finding -- deny is the safe direction.
         self._granted: set[tuple[str, str | None, frozenset[Finding]]] = set()
         self._denied: set[tuple[str, str | None]] = set()
+        # "Always" on a prompt that only a finding raised, keyed by the programs behind
+        # it rather than the command text -- see `PermissionManager._widens`.
+        self._kinds: set[tuple[str, frozenset[str], frozenset[Finding]]] = set()
+
+    def remember_kind(
+        self, action: str, triggers: tuple[str, ...], findings: tuple[Finding, ...]
+    ) -> None:
+        self._kinds.add((action, frozenset(triggers), frozenset(findings)))
+
+    def lookup_kind(
+        self, action: str, triggers: tuple[str, ...], findings: tuple[Finding, ...]
+    ) -> bool:
+        wanted = frozenset(findings)
+        return any(
+            granted_action == action and frozenset(triggers) <= programs and wanted <= covered
+            for granted_action, programs, covered in self._kinds
+        )
 
     def remember(
         self,
@@ -209,7 +235,11 @@ class PermissionManager:
         self._sink = sink
 
     async def _emit(
-        self, decision: PermissionDecision, request: PermissionRequest, session_id: str | None
+        self,
+        decision: PermissionDecision,
+        request: PermissionRequest,
+        session_id: str | None,
+        mode: str | None = None,
     ) -> None:
         if self._sink is None:
             return
@@ -219,7 +249,7 @@ class PermissionManager:
             tool_name=request.tool_name,
             action=request.action,
             resource=request.resource,
-            mode=self.mode,
+            mode=mode or self.mode,
             allowed=decision.allowed,
             reason=decision.reason_code,
             prompted=decision.prompted,
@@ -310,8 +340,13 @@ class PermissionManager:
         record is written before the decision is returned, like the inbox row before
         a tool runs: a crash after an allow still shows the allow.
         """
+        # The mode the question was asked under, taken before any prompt. The dialog's
+        # "Auto mode" answer turns the dial while the question is open, and reading the
+        # mode afterwards logged six ordinary `dev` prompts as `auto` ones -- which is
+        # exactly the question the audit exists to answer.
+        mode = self.mode
         decision = await self._decide(request)
-        await self._emit(decision, request, session_id)
+        await self._emit(decision, request, session_id, mode)
         return decision
 
     async def _decide(self, request: PermissionRequest) -> PermissionDecision:
@@ -343,10 +378,20 @@ class PermissionManager:
         rule = self.rules.match(action, resource)
         policy = rule.policy if rule is not None else preset_policy(self.mode, action)
         from_rule = rule is not None
+        widen = False
         if policy == "auto" and findings and not self.accepts(findings):
             # A rule or preset is a statement about the action; a finding is a fact
             # about this command the rule never saw.
             policy = "ask"
+            widen = self._widens(request)
+            if widen and self.scope.lookup_kind(action, request.triggers or (), findings):
+                return PermissionDecision(
+                    allowed=True,
+                    policy="auto",
+                    remembered=True,
+                    findings=findings,
+                    reason_code="session_grant",
+                )
 
         if policy == "auto":
             return PermissionDecision(
@@ -365,9 +410,34 @@ class PermissionManager:
                 reason_code="rule_match" if from_rule else "preset_deny",
             )
 
-        return await self._ask(request)
+        return await self._ask(request, widen=widen)
 
-    async def _ask(self, request: PermissionRequest) -> PermissionDecision:
+    @staticmethod
+    def _widens(request: PermissionRequest) -> bool:
+        """Whether "always" here may cover this *kind* of command, not only this text.
+
+        Only when the action alone would have run -- a finding is the whole reason for
+        the question -- and every finding is one whose program names the risk. An exact
+        command key almost never matched again: of 208 prompts on record, 203 were for
+        distinct commands, and in `auto` mode a remembered answer was reused zero times,
+        so "always" asked again for the next `git checkout -- <another file>`.
+        """
+        return bool(request.triggers) and all(f.kind in WIDENABLE for f in request.findings)
+
+    @staticmethod
+    def _with_scope_note(request: PermissionRequest) -> PermissionRequest:
+        """The question, saying what "always" will cover -- it is wider than the command
+        on screen, and a grant nobody was told about is not one they gave."""
+        programs = " or ".join(f"`{p}`" for p in request.triggers or ())
+        note = (
+            f'"Always this" covers any {programs} flagged {", ".join(request.kinds)}, '
+            "for this session"
+        )
+        return dataclasses.replace(
+            request, detail=f"{request.detail}\n{note}" if request.detail else note
+        )
+
+    async def _ask(self, request: PermissionRequest, *, widen: bool = False) -> PermissionDecision:
         if self._handler is None:
             if self.non_interactive:
                 named = f" ({', '.join(request.kinds)})" if request.findings else ""
@@ -411,8 +481,13 @@ class PermissionManager:
             self._ask_lock = asyncio.Lock()
 
         async with self._ask_lock:
-            # Someone may have answered this exact question while we queued.
+            # Someone may have answered this exact question -- or this kind -- while we
+            # queued.
             remembered = self.scope.lookup(request.action, request.resource, request.findings)
+            if remembered is None and widen and self.scope.lookup_kind(
+                request.action, request.triggers or (), request.findings
+            ):
+                remembered = True
             if remembered is not None:
                 return PermissionDecision(
                     allowed=remembered,
@@ -422,10 +497,14 @@ class PermissionManager:
                     findings=request.findings,
                     reason_code="session_grant" if remembered else "user_denied",
                 )
-            allowed, remember = await self._handler(request)
+            allowed, remember = await self._handler(
+                self._with_scope_note(request) if widen else request
+            )
 
         if remember:
             self.scope.remember(request.action, request.resource, allowed, request.findings)
+            if allowed and widen:
+                self.scope.remember_kind(request.action, request.triggers or (), request.findings)
 
         return PermissionDecision(
             allowed=allowed,

@@ -83,6 +83,7 @@ class TerminalTool(ToolBase[TerminalInput]):
             resource=args.command,
             tool_name=self.name,
             findings=verdict.findings,
+            triggers=verdict.triggers,
         )
 
     # `mutates` stays True: the registry must keep withholding the shell by default,

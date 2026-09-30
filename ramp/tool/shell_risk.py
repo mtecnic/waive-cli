@@ -34,9 +34,11 @@ and hermes-agent's `tools/approval.py`.
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ramp.permission.findings import Finding, FindingKind, kinds_of
 from ramp.permission.protected import ProtectedPaths
@@ -96,9 +98,38 @@ WRITERS: dict[str, str] = {
 COPIERS = frozenset({"cp", "mv", "ln", "install"})
 
 
+class _Found(set[Finding]):
+    """The findings, remembering which program raised each one.
+
+    The classifier adds findings from dozens of places; attributing them here, as they
+    arrive, means none of those places has to know. `context` is a stack of the
+    segment being judged -- recursion into a substitution pushes its own -- and a
+    finding added with no segment open (a parse failure, the depth limit) is recorded
+    against `None`: unattributed.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.context: list[str | None] = [None]
+        self.sources: set[str | None] = set()
+
+    def add(self, item: Finding) -> None:
+        # Every program that raises a finding, not only the first to raise each kind:
+        # in `git checkout -- a && rm -rf b` the `rm` repeats `destructive`, and
+        # recording only first arrivals let an approval of `git checkout` cover it.
+        self.sources.add(self.context[-1])
+        super().add(item)
+
+
 @dataclass(frozen=True, slots=True)
 class Verdict:
     findings: tuple[Finding, ...]
+    #: The program -- `git` with its subcommand -- behind each finding, as a key for
+    #: remembering an approval of *this kind* of command. `None` when some finding
+    #: cannot be pinned to a program, so the approval stays tied to the exact command.
+    #: Never rendered as a finding: findings are the closed-set labels the dialog
+    #: shows, and these are words from the command.
+    triggers: tuple[str, ...] | None = ()
 
     @property
     def clean(self) -> bool:
@@ -117,16 +148,17 @@ def classify(
     command: str, *, workdir: Path, protected: ProtectedPaths | None = None
 ) -> Verdict:
     """Everything in ``command`` a person would want to be asked about."""
-    found: set[Finding] = set()
+    found = _Found()
     _Judge(workdir, protected, found).command(command, depth=0)
     # A deny-tier protected finding subsumes the ask-tier one for the same kind.
     if PROTECTED_DENY in found:
         found.discard(PROTECTED_ASK)
-    return Verdict(tuple(sorted(found)))
+    triggers = None if None in found.sources else tuple(sorted(s for s in found.sources if s))
+    return Verdict(tuple(sorted(found)), triggers if found else ())
 
 
 class _Judge:
-    def __init__(self, workdir: Path, protected: ProtectedPaths | None, found: set[Finding]) -> None:
+    def __init__(self, workdir: Path, protected: ProtectedPaths | None, found: _Found) -> None:
         self.workdir = Path(workdir)
         self.protected = protected
         self.found = found
@@ -154,51 +186,58 @@ class _Judge:
         self.subst_fetch = substitutions_fetch or procsub_fetch
         previous: str | None = None
         for seg in parsed.segments:
-            if seg.words is None:
-                self.found.add(OPAQUE)
-                previous = None
-                continue
-            raw_program = seg.program or ""
-            downstream_of_fetch = bool(seg.piped_from_previous and previous in FETCHERS)
-            downstream_of_other = bool(
-                seg.piped_from_previous and previous is not None and not downstream_of_fetch
-            )
-            # A shell fed a fetched substitution (`bash <(curl x)`, `eval "$(curl x)"`)
-            # is a fetch-and-execute whatever wrappers sit in front of it.
-            if raw_program in EXECUTORS and self.subst_fetch:
-                self.found.add(FETCHES)
-            self.fetch_context = downstream_of_fetch or self.subst_fetch
-            for name, _value in seg.assignments:
-                if _injects(name):
-                    self.found.add(ENV_INJECTION)
-            for redirect in seg.redirects:
-                self._redirect(redirect.op, redirect.target, cwd)
-            if seg.heredoc_body is not None and seg.program in SHELLS:
-                self.command(seg.heredoc_body, depth=depth + 1)
-            if not seg.words:
-                previous = None
-                continue
-            words = self._peel(list(seg.words), depth)
-            if words is None:
-                previous = None
-                continue
-            if "$" in words[0]:
-                self.found.add(OPAQUE)
-                previous = None
-                continue
-            program = _basename(words[0])
-            if _runs_input(program, words):
-                if downstream_of_fetch:
-                    self.found.add(FETCHES)
-                elif downstream_of_other:
+            # Whose segment this is, for `Verdict.triggers`: every finding added from
+            # here on is attributed to it, recursion into substitutions included.
+            self.found.context.append(_basename(seg.program or "") or None)
+            try:
+                if seg.words is None:
                     self.found.add(OPAQUE)
-            self._segment(program, words, cwd, fetched, depth)
+                    previous = None
+                    continue
+                raw_program = seg.program or ""
+                downstream_of_fetch = bool(seg.piped_from_previous and previous in FETCHERS)
+                downstream_of_other = bool(
+                    seg.piped_from_previous and previous is not None and not downstream_of_fetch
+                )
+                # A shell fed a fetched substitution (`bash <(curl x)`, `eval "$(curl x)"`)
+                # is a fetch-and-execute whatever wrappers sit in front of it.
+                if raw_program in EXECUTORS and self.subst_fetch:
+                    self.found.add(FETCHES)
+                self.fetch_context = downstream_of_fetch or self.subst_fetch
+                for name, _value in seg.assignments:
+                    if _injects(name):
+                        self.found.add(ENV_INJECTION)
+                for redirect in seg.redirects:
+                    self._redirect(redirect.op, redirect.target, cwd)
+                if seg.heredoc_body is not None and seg.program in SHELLS:
+                    self.command(seg.heredoc_body, depth=depth + 1)
+                if not seg.words:
+                    previous = None
+                    continue
+                words = self._peel(list(seg.words), depth)
+                if words is None:
+                    previous = None
+                    continue
+                if "$" in words[0]:
+                    self.found.add(OPAQUE)
+                    previous = None
+                    continue
+                program = _basename(words[0])
+                self.found.context[-1] = _signature(program, words)
+                if _runs_input(program, words):
+                    if downstream_of_fetch:
+                        self.found.add(FETCHES)
+                    elif downstream_of_other:
+                        self.found.add(OPAQUE)
+                self._segment(program, words, cwd, fetched, depth)
 
-            if program == "cd":
-                cwd = self._chdir(words, cwd)
-            if program in FETCHERS:
-                fetched.update(_fetch_targets(words))
-            previous = program
+                if program == "cd":
+                    cwd = self._chdir(words, cwd)
+                if program in FETCHERS:
+                    fetched.update(_fetch_targets(words))
+                previous = program
+            finally:
+                self.found.context.pop()
 
     # -- one segment -------------------------------------------------------------------
 
@@ -364,14 +403,20 @@ class _Judge:
             if operands[:1] and operands[0] in ("apply", "destroy"):
                 self.found.add(PUBLISHES)
         elif program == "curl":
-            if any(f in flags for f in ("-d", "-F", "-T", "--json", "--upload-file", "--form")) or any(
-                f.startswith("--data") for f in flags
-            ) or _method(words) in ("POST", "PUT", "PATCH", "DELETE"):
+            if (
+                any(f in flags for f in ("-d", "-F", "-T", "--json", "--upload-file", "--form"))
+                or any(f.startswith("--data") for f in flags)
+                or _method(words) in ("POST", "PUT", "PATCH", "DELETE")
+            ) and not _loopback_only(operands):
                 self.found.add(PUBLISHES)
         elif program == "wget":
-            if any(f.startswith(("--post-data", "--post-file")) for f in flags) or any(
-                f.startswith("--method=") and f.split("=", 1)[1].upper() != "GET" for f in flags
-            ):
+            if (
+                any(f.startswith(("--post-data", "--post-file")) for f in flags)
+                or any(
+                    f.startswith("--method=") and f.split("=", 1)[1].upper() != "GET"
+                    for f in flags
+                )
+            ) and not _loopback_only(operands):
                 self.found.add(PUBLISHES)
         elif program in ("pip", "pip3", "pipx", "uv"):
             verb = operands[:2] if program == "uv" else operands[:1]
@@ -547,6 +592,37 @@ class _Judge:
 
 def _basename(word: str) -> str:
     return word.lstrip("\\").rsplit("/", 1)[-1]
+
+
+def _signature(program: str, words: list[str]) -> str:
+    """What "this kind of command" means for a remembered approval: the program, and
+    for git the subcommand -- `git push` and `git checkout` are different questions."""
+    if program == "git":
+        return f"git {git_subcommand(words) or ''}".rstrip()
+    return program
+
+
+def _loopback_only(operands: list[str]) -> bool:
+    """Whether every URL a curl or wget sends to is on this machine.
+
+    Sending a body to `127.0.0.1:8000` is how a local model server is spoken to, and
+    flagging it `publishes` asked, twelve times in a month, about data that never left
+    the machine. Deliberately loopback only: a LAN address is another machine. No URL
+    at all, or one that cannot be read, is not loopback -- the finding stands.
+    """
+    urls = [op for op in operands if "://" in op or op.startswith(("localhost", "127.", "[::1]"))]
+    if not urls:
+        return False
+    for url in urls:
+        host = urlsplit(url if "://" in url else f"http://{url}").hostname or ""
+        if host == "localhost":
+            continue
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 def _first_program(command: str) -> str | None:
