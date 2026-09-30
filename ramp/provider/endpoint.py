@@ -313,8 +313,8 @@ class Endpoint:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Everything else, classified rather than allowed to escape. This is the
-            # class of bug CLAUDE.md already records once: `response.json()` raises
+            # Everything else, classified rather than allowed to escape. This class of
+            # bug has shipped here once already, in discovery: `response.json()` raises
             # `JSONDecodeError`, which is a `ValueError`, and a `ValueError` passed
             # straight through every `httpx.HTTPError` and `LLMError` handler between
             # here and the top of the caller. `FallbackChain.stream` catches only

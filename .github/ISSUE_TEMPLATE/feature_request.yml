@@ -1,0 +1,16 @@
+name: Feature request
+description: Something ramp should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you were trying to do, and where ramp got in the way. A real session beats a hypothetical.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: "ramp extends in this order: a skill, an MCP server, a CLI command, and only then a new built-in tool. Say which rung this needs."

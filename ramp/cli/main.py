@@ -1270,14 +1270,21 @@ def model_scan(
 def sessions_command(
     limit: Annotated[int, typer.Option("--limit", "-n")] = 20,
     search: Annotated[str | None, typer.Option("--search", help="Full-text search")] = None,
+    export: Annotated[
+        str | None,
+        typer.Option("--export", help="Print one session as JSONL, secrets masked, for a bug report"),
+    ] = None,
 ) -> None:
-    """List or search previous sessions."""
-    _run(_sessions(limit, search))
+    """List or search previous sessions, or export one."""
+    _run(_sessions(limit, search, export))
 
 
-async def _sessions(limit: int, search: str | None) -> None:
+async def _sessions(limit: int, search: str | None, export: str | None = None) -> None:
     runtime = await Runtime.create()
     try:
+        if export is not None:
+            await _export_session(runtime, export)
+            return
         if search:
             hits = await runtime.store.search(search, limit=limit)
             if not hits:
@@ -2792,6 +2799,48 @@ async def _memory_distill(session: str | None, dry_run: bool, apply: bool, force
         return 0
     finally:
         await runtime.aclose()
+
+
+async def _export_session(runtime: Runtime, prefix: str) -> None:
+    """One session as JSONL: a header line, then every message in archive form.
+
+    For bug reports, where "what did it do" was answerable only by resuming the session
+    or opening the database. `to_archive` is the lossless form -- reasoning, tool calls,
+    token counts, timestamps -- and every string in it goes through `redact`, because
+    the point of an export is to be pasted somewhere public.
+    """
+    import json
+
+    from ramp import __version__
+    from ramp.util.secrets import redact
+
+    try:
+        session_id = await _resolve_session(runtime, prefix)
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    session = await runtime.store.get_session(session_id)
+    count = await runtime.store.count_messages(session_id)
+    messages = await runtime.store.get_messages(session_id, limit=max(count, 1))
+
+    def masked(value: object) -> object:
+        if isinstance(value, str):
+            return redact(value)
+        if isinstance(value, dict):
+            return {k: masked(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [masked(v) for v in value]
+        return value
+
+    header = {
+        "session": session_id,
+        "model": session.model if session else None,
+        "messages": len(messages),
+        "ramp": __version__,
+    }
+    sys.stdout.write(json.dumps(header) + "\n")
+    for message in messages:
+        sys.stdout.write(json.dumps(masked(message.to_archive()), default=str) + "\n")
 
 
 async def _resolve_session(runtime: Runtime, session: str | None) -> str:

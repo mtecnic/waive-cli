@@ -1,0 +1,56 @@
+name: Bug report
+description: Something ramp did that it should not have, or did not do
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Two commands make most bugs reproducible in one read:
+        `ramp doctor` (your setup) and `ramp sessions --export <id>` (what happened;
+        credentials are masked, but skim it before you paste).
+        **Security problems go through the Security tab, not here.**
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      placeholder: "I asked it to ... and it ..."
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `ramp doctor`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "`ramp --version`"
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Model server
+      options: [vLLM, llama.cpp, Ollama, LM Studio, SGLang, A hosted provider, Other]
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model, and the context window it is serving
+      placeholder: "Qwen3-32B at 65536"
+  - type: dropdown
+    id: os
+    attributes:
+      label: Platform
+      options: [Linux, macOS, WSL, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: session
+    attributes:
+      label: Session export (optional)
+      description: "`ramp sessions --export <id>`, or the relevant part of it"
+      render: json

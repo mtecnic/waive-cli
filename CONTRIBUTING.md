@@ -24,7 +24,7 @@ uv run mypy ramp/
 uv run python scripts/deadcode.py      # unreferenced symbols
 uv run python scripts/duplication.py   # the same logic in two files
 uv run python scripts/uncalled.py      # wired but never invoked
-uv run pytest tests/                   # hermetic, random order, ~3 minutes
+uv run pytest tests/                   # hermetic, random order, ~5 minutes
 ```
 
 The three scripts exist because each failure mode shipped once. A deliberate duplicate

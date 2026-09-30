@@ -8,6 +8,13 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp sessions --export <id>`: one session as JSONL -- a header, then every message in
+  the lossless archive form -- with credential-shaped strings masked, for bug reports.
+  "What did it do?" was answerable only by resuming the session or opening the database.
+- Issue templates that ask for `ramp doctor` output and a session export, a pull-request
+  checklist of the gates, and a code of conduct. `SECURITY.md` routes reports through
+  GitHub's private reporting -- the address it named could not receive mail -- and says
+  which versions are supported and what leaves the machine.
 - `ramp doctor`: everything a first run depends on, in one place. git and ripgrep,
   the platform (native Windows fails with "use WSL"), the config file and superseded
   keys, every provider -- a key that is not set is named as such, not reported as a
@@ -578,7 +585,7 @@ The first tagged state: every module of `ARCH.md` built and wired -- provider di
 and role assignment across a LAN, the actor-per-session loop with real token budgets,
 durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
-eval corpus -- and the invariants each one carries, recorded in `CLAUDE.md`.
+eval corpus -- and the invariants each one carries.
 
 [Unreleased]: https://github.com/mtecnic/ramp/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/mtecnic/ramp/compare/v0.1.0...v0.2.0
