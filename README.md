@@ -88,7 +88,9 @@ terminal, silently falling back to pip when nobody is there to ask.
 > [!TIP]
 > `ramp setup` is `ramp scan --auto`: it probes, benchmarks, proposes roles and writes
 > nothing until you accept. Add `--no-bench` to skip the timing, or `--yes` to accept
-> without the prompt.
+> without the prompt. Then `ramp doctor` checks the rest — git and ripgrep, every
+> provider, each role's context window, and one tiny tool call to the main model — and
+> says what to do about anything it finds.
 
 Worked examples: [first-run](examples/first-run/), [providers](examples/providers/).
 
@@ -415,7 +417,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 20 top-level commands and 8 groups, 54 leaves in all. `ramp --version` prints
+The CLI is 21 top-level commands and 8 groups, 55 leaves in all. `ramp --version` prints
 the version.
 
 | Command | What it does | Example |
@@ -428,6 +430,7 @@ the version.
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |
 | `ramp setup` | Find the models here and assign the roles — run this first | `ramp setup` |
+| `ramp doctor` | Check everything a first run depends on, and say what to do about each | `ramp doctor` |
 | `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save`, `ramp scan --prune` |
 | `ramp discover` | Probe one endpoint and list its models | `ramp discover 192.0.2.10:8000` |
 | `ramp models` | List models and which role each one runs | `ramp models --all` |

@@ -8,6 +8,13 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp doctor`: everything a first run depends on, in one place. git and ripgrep,
+  the platform (native Windows fails with "use WSL"), the config file and superseded
+  keys, every provider -- a key that is not set is named as such, not reported as a
+  server that did not answer -- each role's model, window and reply room, and one tiny
+  tool call to the main model, the check nothing else made: a vLLM without
+  `--enable-auto-tool-choice` lists models and answers plain prompts fine, and refuses
+  only when the first real task arrives. Exits 1 when something is broken.
 - Two skills the recorded history argued for, and no more. `external-side-effects` guards
   what `ramp undo` cannot reverse once it has left the machine; `checking-deliverables` is
   verification for work with no test suite. A twenty-skill proposal was measured against

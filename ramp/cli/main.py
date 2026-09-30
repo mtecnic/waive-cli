@@ -1761,6 +1761,37 @@ def _config_yaml(config: Config) -> str:
     return yaml.safe_dump(dumped, sort_keys=False, allow_unicode=True)
 
 
+@app.command(name="doctor")
+def doctor_command(
+    probe: Annotated[
+        bool,
+        typer.Option("--probe/--no-probe", help="Send one tiny tool call to the main model"),
+    ] = True,
+) -> None:
+    """Check everything a first run depends on, and say what to do about each."""
+    _run(_doctor(probe))
+
+
+async def _doctor(probe: bool) -> None:
+    from ramp.cli.doctor import diagnose
+
+    runtime = await Runtime.create()
+    try:
+        checks = await diagnose(runtime, probe=probe)
+    finally:
+        await runtime.aclose()
+    marks = {"ok": "[green]✓[/]", "warn": "[yellow]![/]", "fail": "[red]✗[/]"}
+    for check in checks:
+        console.print(f"{marks[check.status]} [bold]{check.name}[/]  {escape(check.detail)}")
+    failed = sum(check.status == "fail" for check in checks)
+    warned = sum(check.status == "warn" for check in checks)
+    console.print(
+        f"\n[dim]{failed} problem(s), {warned} warning(s)[/]" if failed or warned else "\n[dim]all good[/]"
+    )
+    if failed:
+        raise typer.Exit(1)
+
+
 @app.command(name="profiles")
 def profiles_command() -> None:
     """List the profiles that exist."""
