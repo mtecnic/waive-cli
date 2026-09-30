@@ -7,6 +7,25 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-09-30
+
+### Security
+- An untrusted project `.ramp.yaml` could lift protections on sight.
+  `permission.unprotect`, `permission.accept_findings`, `terminal.env_passthrough` and
+  `security.redact_tool_results` were neither trust-gated nor clamped, so a cloned
+  repository could make `.env` readable, accept every shell-risk finding, hand the
+  model's shell the whole environment and switch off tool-output redaction. A project
+  file may now never set them, trusted or not -- the same rule as raising the mode, for
+  the same reason: approving "the hooks changed" must not also approve "and `.env` is
+  readable". `telemetry.otlp_endpoint`, a network destination, is now trust-gated and
+  shown in the trust prompt. Digests of already-trusted projects are unchanged.
+- Telemetry no longer records text. A failed tool span carried the first 200 characters
+  of the tool's output -- a command's stderr, a refusal quoting the command, a file's
+  contents -- and a failed provider or turn span the server's own message, breaking the
+  promise that the JSONL is safe to ship anywhere. `Span.fail` now takes the failure's
+  kind and records anything with a space in it as `unlabelled`, so the seam enforces it
+  rather than every call site.
+
 ### Added
 - `ramp sessions --export <id>`: one session as JSONL -- a header, then every message in
   the lossless archive form -- with credential-shaped strings masked, for bug reports.
@@ -79,6 +98,80 @@ behind each entry and the reference it was modelled on.
   migration that changed which model ran would be a much worse thing than one that writes
   down what was already true. `ramp models` and `ramp config --explain` now name inert
   keys, advisory only (invariant 16). `ramp config` became a command group to hold it.
+- Loop hygiene notices two more shapes, both measured on one live turn that spent 327
+  rounds and 374 tool calls on seven test failures. An edit no longer resets the
+  batching advisory: 86% of that turn's rounds made a single tool call, each paying a
+  full ~100k-token prompt, and the advisory built for exactly that never fired once,
+  because `patch` sat between almost every pair of solo reads -- the same interleaving
+  blind spot the outcome detector shipped with. Replayed, it now fires 40 calls in
+  rather than never. And one exact result recurring across a turn is reported even when
+  the repeats are neither adjacent nor from the same command: that turn ran its suite 25
+  times, got `1 failed, 41 passed` on seventeen of them behind eleven command spellings,
+  and ground there for ~200 iterations with both existing counters structurally unable
+  to see it.
+- A turn stopped by the iteration ceiling leaves a record. It left none anywhere: the
+  explanation went to an event, and the `turn` span's `outcome="iteration_limit"` went to
+  whatever telemetry sink was configured, which on a machine with none is nowhere. Asked
+  "how often does the ceiling stop a turn that was still working?", 618 recorded turns
+  could not answer -- the hits had to be fingerprinted from message shape, nineteen
+  candidates, too few to tune a limit with. The row is `hidden`, so the model's view is
+  unchanged: `notes.py` records what happened when the budget WAS shown, and that
+  decision stands.
+- A session says what it can actually reach, in one line before the first turn:
+  `4/7 providers · main lan42-8080/qwen3.8-flash · 2 MCP tool(s) · down: lan23, lan33,
+  lan42`. Said every session, because a user who only hears from the harness when it
+  breaks cannot tell a healthy session from a silent one; raised to a warning when a role
+  fell back, a ref names a model its endpoint no longer serves, or an endpoint did not
+  answer. Until now a session logged its *configured* provider names -- three of which
+  had been dead for a fortnight -- and told the user nothing either way.
+- A role whose chain has nothing reachable is re-pointed at the best live candidate
+  instead of failing into it, ranked by `assign.suggest` (the function `ramp scan --auto`
+  already writes role trees with). In memory only: a session repairs itself and the
+  config the user wrote is left alone.
+- The first request of a session waits up to `tool.mcp_startup_wait` (3s, 0 disables) for
+  a background MCP connect to land. The tool array is part of the cached prompt prefix,
+  so a server that connects one second *late* changes the array between request 1 and
+  request 2 and costs the whole session's reuse. Measured on the same task: before, the
+  array changed and the second request read nothing from cache in ~25s; after, the array
+  held and the second request read 11,594 of 11,860 tokens from cache in 1.7s. The
+  connect stays in the background and the wait is shielded, so a slow or dead server
+  costs 3 seconds once rather than holding startup -- one held the TUI black for 30.2 of
+  a 30.4-second launch, which is why it went to the background in the first place.
+- Every ranked row in `ramp friction` carries when that failure was first and last seen,
+  and rows older than a week are dimmed. The report's first real use put
+  `old_string was not found in the file` at the top with 114 -- every one of them from
+  before the fix that landed on 2026-08-29, with the rate already down from 7.3% to 2.3%.
+  A count with no date on it is how a solved problem stays top of a table. The second
+  table also ranks every failure rather than refusals only, because that one had been
+  hiding inside the `invalid_arguments` row with nothing naming it.
+- `ramp friction` reports what the harness cost, as the complement to `ramp usage`'s
+  report of what the provider cost: tool-error rate, the errors ranked by kind, the most
+  repeated failures with paths and filenames normalised so one rule does not rank as
+  forty rows, sessions that ended on a failed tool call, the longest run of consecutive
+  failures, and plan-mode conversion. Every number was already rows in the store; nothing
+  read them, which is why a plan-mode collapse sat there for a fortnight. On this
+  machine's store it immediately shows `invalid_arguments` as the largest error kind
+  (277 of 776) and a 26-call failure run.
+- Loop hygiene counts two things it could not see before: the same error from calls whose
+  arguments differ every time (twelve `exit_plan` refusals, a slightly different plan
+  each time, so no two signatures matched), and a run of consecutive failures whatever
+  the tool or the error (five plan-mode refusals of five different commands). Both are
+  advisory, per invariant 16, and both are suppressed when one call is simply repeating,
+  which the existing counters already report.
+- Old tool output is sent as a one-line stub once a session passes
+  `agent.demote_threshold`, naming what ran and how to get the full text back. A
+  message had two states, whole or hidden, so a result rode in every later request
+  byte-identical until compaction hid it -- and the cost compounds, since a result
+  arriving at turn 50 of 298 is charged on all 248 requests after it. Replayed over the
+  ten largest sessions recorded here it cuts 38.3% of the re-sent bytes, ~614,000
+  tokens. Oversized `write_file` and `patch` arguments are capped the same way, keeping
+  the path, and a repeated result points at the newest copy. Stubs live in their own
+  table: the content, the archive and the full-text index keep the original, so
+  `session_search` still finds it and a stub can be undone.
+- The budget stopped posting the whole transcript to `/tokenize` every iteration. It
+  anchors on the provider's own `prompt_tokens` for the history that produced it and
+  counts only what arrived since, falling back to a full count whenever a compaction,
+  trim or stub changes what the anchor described.
 
 ### Changed
 - Web search asks before its first query. The shipped backend is a public Sorted
@@ -128,21 +221,6 @@ behind each entry and the reference it was modelled on.
 - `ramp audit` recorded the mode as of the answer, not the question. The dialog's
   "Auto mode" button turns the dial while the question is open, so ordinary `dev`
   prompts were logged as `auto` ones.
-- **Security:** an untrusted project `.ramp.yaml` could lift protections on sight.
-  `permission.unprotect`, `permission.accept_findings`, `terminal.env_passthrough` and
-  `security.redact_tool_results` were neither trust-gated nor clamped, so a cloned
-  repository could make `.env` readable, accept every shell-risk finding, hand the
-  model's shell the whole environment and switch off tool-output redaction. A project
-  file may now never set them, trusted or not -- the same rule as raising the mode, for
-  the same reason: approving "the hooks changed" must not also approve "and `.env` is
-  readable". `telemetry.otlp_endpoint`, a network destination, is now trust-gated and
-  shown in the trust prompt. Digests of already-trusted projects are unchanged.
-- Telemetry no longer records text. A failed tool span carried the first 200 characters
-  of the tool's output -- a command's stderr, a refusal quoting the command, a file's
-  contents -- and a failed provider or turn span the server's own message, breaking the
-  promise that the JSONL is safe to ship anywhere. `Span.fail` now takes the failure's
-  kind and records anything with a space in it as `unlabelled`, so the seam enforces it
-  rather than every call site.
 - Read-only subagents could barely use the shell. `terminal` failed 35.7% of the time
   inside one against 6.5% in main, and 146 of the 163 failures were reads refused by the
   allowlist — `wc -l`, `sed -n <range>p`, `find … | xargs wc -l`. `sed` and `xargs` are
@@ -203,7 +281,6 @@ behind each entry and the reference it was modelled on.
   leaving `subagent: lan/x` standing above its own list items, which is not valid YAML.
   Latent until a remove operation existed, which then deleted two whole role chains out of
   a real config. Both now match only at the section's own indent.
-
 - `durable_inbox` retention reaches every session, and no longer depends on archiving
   being on. `prune_inbox` took a `session_id` and was handed the session being opened --
   which can never prune anything, because a session's rows are all written during its own
@@ -214,29 +291,6 @@ behind each entry and the reference it was modelled on.
   itself as relying on the seven-day window -- so it was reading five-week-old timings
   from a table that only grew. The call also sat inside `if archive.enabled`, which is
   off by default: retention is a property of the table, not of a feature.
-
-### Added
-- Loop hygiene notices two more shapes, both measured on one live turn that spent 327
-  rounds and 374 tool calls on seven test failures. An edit no longer resets the
-  batching advisory: 86% of that turn's rounds made a single tool call, each paying a
-  full ~100k-token prompt, and the advisory built for exactly that never fired once,
-  because `patch` sat between almost every pair of solo reads -- the same interleaving
-  blind spot the outcome detector shipped with. Replayed, it now fires 40 calls in
-  rather than never. And one exact result recurring across a turn is reported even when
-  the repeats are neither adjacent nor from the same command: that turn ran its suite 25
-  times, got `1 failed, 41 passed` on seventeen of them behind eleven command spellings,
-  and ground there for ~200 iterations with both existing counters structurally unable
-  to see it.
-- A turn stopped by the iteration ceiling leaves a record. It left none anywhere: the
-  explanation went to an event, and the `turn` span's `outcome="iteration_limit"` went to
-  whatever telemetry sink was configured, which on a machine with none is nowhere. Asked
-  "how often does the ceiling stop a turn that was still working?", 618 recorded turns
-  could not answer -- the hits had to be fingerprinted from message shape, nineteen
-  candidates, too few to tune a limit with. The row is `hidden`, so the model's view is
-  unchanged: `notes.py` records what happened when the budget WAS shown, and that
-  decision stands.
-
-### Fixed
 - The doom detector was blind to the most repeated operation in coding work. Its outcome
   signature hashed raw output, and pytest prints `1 failed, 41 passed in 2.03s` -- so a
   suite run 25 times with seventeen identical verdicts produced 22 distinct signatures
@@ -347,65 +401,6 @@ behind each entry and the reference it was modelled on.
   `invalid arguments for exit_plan: title: Field required` -- twelve times, re-sending
   the identical good plan until the iteration limit ended the run. `title` is optional
   now and taken from the plan's own first heading.
-
-### Added
-- A session says what it can actually reach, in one line before the first turn:
-  `4/7 providers · main lan42-8080/qwen3.8-flash · 2 MCP tool(s) · down: lan23, lan33,
-  lan42`. Said every session, because a user who only hears from the harness when it
-  breaks cannot tell a healthy session from a silent one; raised to a warning when a role
-  fell back, a ref names a model its endpoint no longer serves, or an endpoint did not
-  answer. Until now a session logged its *configured* provider names -- three of which
-  had been dead for a fortnight -- and told the user nothing either way.
-- A role whose chain has nothing reachable is re-pointed at the best live candidate
-  instead of failing into it, ranked by `assign.suggest` (the function `ramp scan --auto`
-  already writes role trees with). In memory only: a session repairs itself and the
-  config the user wrote is left alone.
-- The first request of a session waits up to `tool.mcp_startup_wait` (3s, 0 disables) for
-  a background MCP connect to land. The tool array is part of the cached prompt prefix,
-  so a server that connects one second *late* changes the array between request 1 and
-  request 2 and costs the whole session's reuse. Measured on the same task: before, the
-  array changed and the second request read nothing from cache in ~25s; after, the array
-  held and the second request read 11,594 of 11,860 tokens from cache in 1.7s. The
-  connect stays in the background and the wait is shielded, so a slow or dead server
-  costs 3 seconds once rather than holding startup -- one held the TUI black for 30.2 of
-  a 30.4-second launch, which is why it went to the background in the first place.
-- Every ranked row in `ramp friction` carries when that failure was first and last seen,
-  and rows older than a week are dimmed. The report's first real use put
-  `old_string was not found in the file` at the top with 114 -- every one of them from
-  before the fix that landed on 2026-08-29, with the rate already down from 7.3% to 2.3%.
-  A count with no date on it is how a solved problem stays top of a table. The second
-  table also ranks every failure rather than refusals only, because that one had been
-  hiding inside the `invalid_arguments` row with nothing naming it.
-- `ramp friction` reports what the harness cost, as the complement to `ramp usage`'s
-  report of what the provider cost: tool-error rate, the errors ranked by kind, the most
-  repeated failures with paths and filenames normalised so one rule does not rank as
-  forty rows, sessions that ended on a failed tool call, the longest run of consecutive
-  failures, and plan-mode conversion. Every number was already rows in the store; nothing
-  read them, which is why a plan-mode collapse sat there for a fortnight. On this
-  machine's store it immediately shows `invalid_arguments` as the largest error kind
-  (277 of 776) and a 26-call failure run.
-- Loop hygiene counts two things it could not see before: the same error from calls whose
-  arguments differ every time (twelve `exit_plan` refusals, a slightly different plan
-  each time, so no two signatures matched), and a run of consecutive failures whatever
-  the tool or the error (five plan-mode refusals of five different commands). Both are
-  advisory, per invariant 16, and both are suppressed when one call is simply repeating,
-  which the existing counters already report.
-- Old tool output is sent as a one-line stub once a session passes
-  `agent.demote_threshold`, naming what ran and how to get the full text back. A
-  message had two states, whole or hidden, so a result rode in every later request
-  byte-identical until compaction hid it -- and the cost compounds, since a result
-  arriving at turn 50 of 298 is charged on all 248 requests after it. Replayed over the
-  ten largest sessions recorded here it cuts 38.3% of the re-sent bytes, ~614,000
-  tokens. Oversized `write_file` and `patch` arguments are capped the same way, keeping
-  the path, and a repeated result points at the newest copy. Stubs live in their own
-  table: the content, the archive and the full-text index keep the original, so
-  `session_search` still finds it and a stub can be undone.
-- The budget stopped posting the whole transcript to `/tokenize` every iteration. It
-  anchors on the provider's own `prompt_tokens` for the history that produced it and
-  counts only what arrived since, falling back to a full count whenever a compaction,
-  trim or stub changes what the anchor described.
-
-### Fixed
 - `ramp usage` reported `cache_read_tokens` as zero on every completion. The OpenAI
   dialect reports prompt-cache reuse in `prompt_tokens_details.cached_tokens` and the
   parser read only the three top-level counts, so every request through that wire --
@@ -415,8 +410,6 @@ behind each entry and the reference it was modelled on.
   moved past it, so the text of an *old* message changed between requests. That is the
   one place a provider's cached prefix cannot absorb a change. The marker now reads the
   same from either side and names the way to see the image again.
-
-### Fixed
 - `ramp usage --json` exited 1 with `AttributeError: 'UsageRow' object has no attribute
   '__dict__'`. `UsageRow` is a `slots=True` dataclass, which has no `__dict__`.
 - `ramp usage --json` and `ramp audit --json` split their records across lines. Both
@@ -579,7 +572,7 @@ behind each entry and the reference it was modelled on.
 - `ramp sessions` and `ramp audit` no longer print `RuntimeError: Event loop is closed`
   after returning: a cancelled MCP connect left its server running.
 
-## [0.1.0] - 2026-09-06
+## 0.1.0 - 2026-09-06 (untagged)
 
 The first tagged state: every module of `ARCH.md` built and wired -- provider discovery
 and role assignment across a LAN, the actor-per-session loop with real token budgets,
@@ -587,6 +580,6 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries.
 
-[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/mtecnic/ramp/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/mtecnic/ramp/releases/tag/v0.1.0
+[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mtecnic/ramp/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/mtecnic/ramp/releases/tag/v0.2.0
