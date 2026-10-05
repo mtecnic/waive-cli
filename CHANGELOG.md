@@ -18,6 +18,13 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- The agent stopped mid-task after announcing its next step ("Adding the auto-start.")
+  without taking it. The per-step note that carries the todo list was appended as a
+  user message, and a request ending on a user turn invites a reply -- which ends the
+  turn. Replayed on the requests that stopped: 4/8 kept working with the note as its
+  own message, 8/8 with it inside the last tool result, which is where it goes now.
+  It rode on nearly every request of a todo-heavy task, which is why a session that
+  used the list more stopped more.
 - A stop pressed before the model's first token waited for that token: the cancel was
   checked only when an event arrived, so a turn still reading a ~10k-token prompt took
   4.7 seconds to stop, longer on a bigger prompt or a slower box. Each read now races

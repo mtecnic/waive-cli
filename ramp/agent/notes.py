@@ -180,5 +180,21 @@ def message(text: str) -> dict[str, Any]:
 
 
 def append(messages: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
-    """Append a note to a rendered message list, if there is one."""
-    return [*messages, message(text)] if text else messages
+    """Add a note to a rendered message list, if there is one -- inside the last tool
+    result when there is one, as a message of its own only when there is not.
+
+    It was always a message of its own, and that message has the user's role. Ending a
+    request on a user turn invites a reply to it, and mid-task a reply is a turn that
+    ends: the model wrote "Adding the auto-start." and stopped, three times in one
+    session. Replayed on the exact request that stopped, 8 samples each against the
+    model it ran on: the note as a trailing user message kept working 4/8, no note 7/8,
+    the note inside the last tool result 8/8. The prefix still says who is speaking.
+    A tool result that is not plain text (an image) is left alone.
+    """
+    if not text:
+        return messages
+    last = messages[-1] if messages else None
+    if last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
+        folded = {**last, "content": f"{last['content']}\n\n{PREFIX}\n{text}"}
+        return [*messages[:-1], folded]
+    return [*messages, message(text)]

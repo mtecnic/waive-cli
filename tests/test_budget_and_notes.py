@@ -154,6 +154,27 @@ class TestTheNote:
         assert "[~] test it" in text
         assert "1/2 done" in text
 
+    def test_mid_task_the_note_rides_in_the_last_tool_result(self) -> None:
+        """As a trailing user message the note invited a reply, and a reply ends the
+        turn: replayed on a request that stopped mid-task, 4/8 kept working with the
+        note as its own message, 8/8 with it inside the last tool result."""
+        rendered = [
+            {"role": "user", "content": "fix the build"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "tests: 3 failed"},
+        ]
+        out = notes.append(rendered, "Your task list (0/2 done)")
+        assert len(out) == 3 and out[-1]["role"] == "tool"
+        assert out[-1]["content"] == f"tests: 3 failed\n\n{notes.PREFIX}\nYour task list (0/2 done)"
+        assert out[-1]["tool_call_id"] == "c1"
+        assert rendered[-1]["content"] == "tests: 3 failed", "the input is not mutated"
+
+    def test_with_no_tool_result_to_ride_in_it_is_its_own_message(self) -> None:
+        start = [{"role": "user", "content": "fix the build"}]
+        assert notes.append(start, "note")[-1] == notes.message("note")
+        picture = [{"role": "tool", "tool_call_id": "c1", "content": [{"type": "image_url"}]}]
+        assert notes.append(picture, "note")[-1] == notes.message("note"), "an image result is left alone"
+
     def test_the_note_says_it_is_not_the_user(self) -> None:
         """Unmarked, the model reads it as the user speaking and apologises to them
         about its own iteration budget."""
