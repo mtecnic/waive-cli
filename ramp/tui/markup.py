@@ -9,13 +9,23 @@ square bracket is parsed as a tag:
 ...silently swallows ``[id]`` and can leave the rest of the line mis-styled. The old
 ``_summary()`` did exactly this, and the redesign puts far more model-derived text on
 screen, so it would have widened a latent bug into a common one.
+
+**The escape is Textual's rule, not Rich's.** This used ``rich.markup.escape``, which
+escapes only a bracket that opens something Rich would read as a tag -- ``[`` followed
+by a letter, ``#``, ``/`` or ``@``. Textual 8 parses markup itself and reads more as a
+tag than that: a model's shell command containing
+``args: ["--no-sandbox","--autoplay-policy=no-user-gesture-required"]`` passed through
+the old escape untouched and crashed the TUI with ``MarkupError: Expected markup
+value``, mid-session. Textual's own ``escape`` has the same gap. Textual's parser
+consumes exactly one backslash before a ``[`` and treats every other backslash
+literally, so a backslash before *every* bracket is a complete escape -- checked
+against the parser over 50,000 random strings of brackets, backslashes, tags and
+quotes, with no mismatch.
 """
 
 from __future__ import annotations
 
 import re
-
-from rich.markup import escape as _rich_escape
 
 # What FTS5 snippet() wraps a match in. Deliberately non-greedy and bracket-free inside,
 # so a snippet containing an unmatched bracket degrades to plain escaped text rather
@@ -24,8 +34,8 @@ _SNIPPET_MATCH = re.compile(r"(\[[^\[\]]*\])")
 
 
 def safe(text: str) -> str:
-    """Escape square brackets so ``text`` renders literally inside markup."""
-    return _rich_escape(text)
+    """Escape every square bracket so ``text`` renders literally inside Textual markup."""
+    return text.replace("[", "\\[")
 
 
 def join(*parts: str, separator: str = " · ") -> str:

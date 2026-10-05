@@ -135,7 +135,10 @@ class ToolOutput(Collapsible):
         # rather than "read_file" plus the first line of a string written for the
         # model. Callers outside the event stream (a /diff preview, a process log)
         # pass their own name and get the old shape.
-        summary = headline or f"{safe(name)}  {_summary(content, diff)}"
+        # `headline` is plain text, and partly the tool's own output -- a failure's
+        # reason is its first line -- so it is escaped here like everything else that
+        # came from the model. Unescaped, a failed command's output crashed the screen.
+        summary = safe(headline) if headline else f"{safe(name)}  {_summary(content, diff)}"
         timing = styled("faint", f"  {_duration(duration_ms)}") if _duration(duration_ms) else ""
         title = f"{mark}{styled('muted', summary)}{timing}"
 

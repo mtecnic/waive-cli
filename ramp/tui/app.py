@@ -1133,7 +1133,7 @@ class RampApp(App[None]):
             if turn.verified is None
             else (" · verified" if turn.verified else " · check still failing")
         )
-        changed = f" · {', '.join(turn.files_changed[:4])}" if turn.files_changed else ""
+        changed = f" · {safe(', '.join(turn.files_changed[:4]))}" if turn.files_changed else ""
         self.call_later(self.write, f"— goal turn {turn.number}{mark}{changed} —")
 
     @property
@@ -1155,7 +1155,7 @@ class RampApp(App[None]):
             try:
                 await self._render(event)
             except Exception as exc:
-                await self.write(f"render error: {exc}", "error")
+                await self.write(safe(f"render error: {exc}"), "error")
 
     async def _render(self, event: ev.SessionEvent) -> None:
         match event:
@@ -1250,13 +1250,15 @@ class RampApp(App[None]):
 
             case ev.DoomLoopEvent(tool_name=name, repeat_count=count):
                 await self.write(
-                    f"{name} repeated {count} times without progress", "warning"
+                    f"{safe(name)} repeated {count} times without progress", "warning"
                 )
 
             case ev.PermissionDecisionEvent(allowed=False, prompted=False) as denial:
                 await self.write(
-                    f"denied: {denial.action} {denial.resource or ''} — "
-                    f"{denial.reason.replace('_', ' ')}",
+                    safe(
+                        f"denied: {denial.action} {denial.resource or ''} — "
+                        f"{denial.reason.replace('_', ' ')}"
+                    ),
                     "warning",
                 )
 
@@ -1268,7 +1270,10 @@ class RampApp(App[None]):
                 )
 
             case ev.StatusEvent(text=text, level=level):
-                await self.write(text, level)
+                # Plain text from the loop, often quoting a tool or a server. `write`
+                # takes markup, and these four handlers fed it raw: each crashed the
+                # screen on a model's own output.
+                await self.write(safe(text), level)
 
             case ev.TurnComplete() as complete:
                 self.last_context = _context_text(complete)
@@ -1294,7 +1299,7 @@ class RampApp(App[None]):
                 self._suggest_next(complete.text, list(complete.files_changed))
                 if complete.files_changed:
                     await self.write(
-                        f"changed: {', '.join(complete.files_changed)}  ·  "
+                        f"changed: {safe(', '.join(complete.files_changed))}  ·  "
                         "ctrl+r diff · ctrl+u undo",
                         "success",
                     )
@@ -1302,12 +1307,12 @@ class RampApp(App[None]):
             case ev.TurnCancelled(reason=reason):
                 self._resolve_turn(TurnResult())
                 await self._finish_turn()
-                await self.write(reason, "warning")
+                await self.write(safe(reason), "warning")
 
             case ev.ErrorEvent() as error:
                 self._resolve_turn(TurnResult())
                 await self._finish_turn()
-                await self.write(error.message, "error")
+                await self.write(safe(error.message), "error")
 
             case _:
                 pass

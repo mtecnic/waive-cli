@@ -18,6 +18,16 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- The TUI crashed with `MarkupError: Expected markup value` when a model's own text
+  contained square brackets in a form Textual reads as a tag -- a shell command with
+  `args: ["--no-sandbox","--autoplay-policy=no-user-gesture-required"]` took a session
+  down. Model text was escaped with Rich's rule, which Textual's parser does not share
+  (Textual's own `escape` has the same gap), and several places did not escape at all:
+  a failed tool's title, status lines, errors, permission denials, the files-changed
+  line, and a dozen slash-command messages. `safe()` now escapes every bracket, checked
+  against Textual's parser over 50,000 random strings, and a test renders every event
+  type and every tool with hostile text. The headless renderer had the same holes
+  through Rich -- a stray `[/]` in a server error raised -- and escapes them too.
 - The agent stopped mid-task after announcing its next step ("Adding the auto-start.")
   without taking it. The per-step note that carries the todo list was appended as a
   user message, and a request ending on a user turn invites a reply -- which ends the

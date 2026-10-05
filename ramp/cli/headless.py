@@ -143,7 +143,7 @@ class HeadlessRenderer(EventConsumer):
             case ev.DoomLoopEvent(tool_name=name, repeat_count=count):
                 self._close_all()
                 self.console.print(
-                    f"[yellow]⚠ {name} repeated {count} times without progress[/]"
+                    f"[yellow]⚠ {escape(name)} repeated {count} times without progress[/]"
                 )
 
             case ev.PermissionDecisionEvent(allowed=False, prompted=False) as denial:
@@ -151,8 +151,8 @@ class HeadlessRenderer(EventConsumer):
                 # remembered answer, an unattended run. The prompted ones were on screen.
                 self._close_all()
                 self.console.print(
-                    f"[yellow]denied: {denial.action} {denial.resource or ''} — "
-                    f"{denial.reason.replace('_', ' ')}[/]"
+                    f"[yellow]denied: {escape(denial.action)} {escape(denial.resource or '')} — "
+                    f"{escape(denial.reason.replace('_', ' '))}[/]"
                 )
 
             case ev.HookFiredEvent(event=name, blocked=blocked, output=output):
@@ -160,29 +160,31 @@ class HeadlessRenderer(EventConsumer):
                     verb = "blocked by" if blocked else "ran"
                     detail = f" -- {output.strip()[:120]}" if output.strip() else ""
                     colour = "yellow" if blocked else "dim"
-                    self.console.print(f"[{colour}]{verb} {name} hook{detail}[/]")
+                    self.console.print(f"[{colour}]{escape(f'{verb} {name} hook{detail}')}[/]")
 
             case ev.StatusEvent(text=text, level=level):
                 if not self.quiet:
                     colour = {"warning": "yellow", "error": "red"}.get(level, "dim")
-                    self.console.print(f"[{colour}]{text}[/]")
+                    # Plain text, often quoting a tool or a server: escaped, or a stray
+                    # `[/]` in it raises MarkupError and takes the run down.
+                    self.console.print(f"[{colour}]{escape(text)}[/]")
 
             case ev.TurnComplete() as complete:
                 self._close_all()
                 if complete.files_changed and not self.quiet:
                     self.console.print(
-                        f"[green]changed:[/] {', '.join(complete.files_changed)}"
+                        f"[green]changed:[/] {escape(', '.join(complete.files_changed))}"
                     )
                 if not self.quiet:
                     self.console.print(_summary_line(complete), style="dim")
 
             case ev.TurnCancelled(reason=reason):
                 self._close_all()
-                self.console.print(f"[yellow]cancelled: {reason}[/]")
+                self.console.print(f"[yellow]cancelled: {escape(reason)}[/]")
 
             case ev.ErrorEvent() as error:
                 self._close_all()
-                self.console.print(f"[red]error: {error.message}[/]")
+                self.console.print(f"[red]error: {escape(error.message)}[/]")
 
             case _:
                 pass

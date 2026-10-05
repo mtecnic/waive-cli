@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ramp.permission.findings import Finding, FindingKind
+from ramp.tui.markup import safe
 
 if TYPE_CHECKING:
     from ramp.tui.app import RampApp
@@ -228,7 +229,7 @@ async def _manage_models(app: RampApp) -> None:
                     global_config_path(), app.runtime.config, chosen.provider
                 )
                 if not outcome.removed:
-                    await app.write(f"[$ramp-warning]{chosen.provider} was not in the config[/]")
+                    await app.write(f"[$ramp-warning]{safe(chosen.provider)} was not in the config[/]")
                     continue
                 await app.write(
                     f"[$ramp-success]removed {chosen.provider}[/] "
@@ -242,7 +243,7 @@ async def _manage_models(app: RampApp) -> None:
                 app.runtime.providers.remove(chosen.provider)
                 refresh = True
         except ConfigWriteError as exc:
-            await app.write(f"[$ramp-error]could not write config:[/] {exc}")
+            await app.write(f"[$ramp-error]could not write config:[/] {safe(str(exc))}")
             return
 
 
@@ -279,12 +280,12 @@ async def _model_from_address(app: RampApp, address: str) -> None:
     host, _, port = address.strip().partition(":")
     ports = [int(port)] if port.isdigit() else None
     where = f"{host}:{port}" if ports else host
-    await app.write(f"[$ramp-faint]scanning {where}…[/]")
+    await app.write(f"[$ramp-faint]scanning {safe(where)}…[/]")
 
     try:
         found = await app.runtime.providers.probe_host(host, ports)
     except OSError as exc:
-        await app.write(f"[$ramp-error]could not reach {host}:[/] {exc}")
+        await app.write(f"[$ramp-error]could not reach {safe(host)}:[/] {safe(str(exc))}")
         return
 
     choices: list[tuple[str, str, str]] = []
@@ -442,7 +443,6 @@ async def _steps(app: RampApp, rest: str) -> None:
     """
     from ramp.config.loader import global_config_path
     from ramp.config.write import ConfigWriteError, set_scalar
-    from ramp.tui.markup import safe
 
     agent = app.runtime.config.agent
     loop = app.loop
@@ -588,7 +588,7 @@ async def _undo(app: RampApp, rest: str) -> None:
     try:
         restored = await restore(app.runtime.store, record, app.runtime.workdir)
     except CheckpointError as exc:
-        await app.write(f"[$ramp-error]{exc}[/]")
+        await app.write(f"[$ramp-error]{safe(str(exc))}[/]")
         return
     await app.write(f"[$ramp-success]✓ reverted {len(restored)} file(s)[/]")
 
@@ -619,7 +619,7 @@ async def _memory(app: RampApp, rest: str) -> None:
 
     if action == "add" and value:
         app.runtime.memory.append("project", value)
-        await app.write(f"[$ramp-success]✓ remembered:[/] {value}")
+        await app.write(f"[$ramp-success]✓ remembered:[/] {safe(value)}")
         return
     if action == "forget" and value:
         removed = app.runtime.memory.remove("project", value)
@@ -668,7 +668,7 @@ async def _skills(app: RampApp, rest: str) -> None:
         if rest:
             await app.write(f"[$ramp-faint]no skill matching {rest!r}[/]")
         else:
-            await app.write(f"[$ramp-faint]no skills in {app.runtime.paths.skills_dir}[/]")
+            await app.write(f"[$ramp-faint]no skills in {safe(str(app.runtime.paths.skills_dir))}[/]")
         return
 
     # Columns here rather than in the session banner. The layout is genuinely good --
@@ -708,7 +708,7 @@ async def _compact(app: RampApp, rest: str) -> None:
 
     outcome = await app.loop.compaction.compact(messages)
     if not outcome.performed:
-        await app.write(f"[$ramp-warning]{outcome.reason}[/]")
+        await app.write(f"[$ramp-warning]{safe(outcome.reason)}[/]")
         return
 
     await app.runtime.store.add_message(
@@ -727,7 +727,7 @@ async def _search(app: RampApp, rest: str) -> None:
     Searches every project by default -- the store spans a lot of directories, most of
     them throwaway, and "how did I solve this before" rarely respects a workdir.
     """
-    from ramp.tui.markup import highlight, safe
+    from ramp.tui.markup import highlight
     from ramp.tui.theme import styled
 
     tokens = rest.split()
@@ -768,7 +768,6 @@ async def _archive(app: RampApp, rest: str) -> None:
     from ramp.archive.repo import mask_remote
     from ramp.config.loader import global_config_path
     from ramp.config.write import ConfigWriteError, set_scalar
-    from ramp.tui.markup import safe
     from ramp.tui.theme import styled
 
     config = app.runtime.config.archive
@@ -811,7 +810,6 @@ async def _init(app: RampApp, rest: str) -> None:
     line in a prompt the model may skip.
     """
     from ramp.context import init_prompt
-    from ramp.tui.markup import safe
     from ramp.tui.theme import styled
     from ramp.util.fs import atomic_write_bytes
 
@@ -826,7 +824,7 @@ async def _init(app: RampApp, rest: str) -> None:
         try:
             atomic_write_bytes(path, draft.encode("utf-8"))
         except OSError as exc:
-            await app.write(f"could not write {path.name}: {exc}", "error")
+            await app.write(safe(f"could not write {path.name}: {exc}"), "error")
             return
 
         # The prompt is frozen for prompt-cache stability, so a file that appears
@@ -955,7 +953,7 @@ async def _processes(app: RampApp, rest: str) -> None:
             return
         if action == "kill":
             await process.kill()
-            await app.write(f"[$ramp-success]killed {target}[/]")
+            await app.write(f"[$ramp-success]killed {safe(target)}[/]")
         else:
             from ramp.tui.widgets import ToolOutput
 
@@ -1117,10 +1115,10 @@ async def _approve(app: RampApp, rest: str) -> None:
 
     lines = []
     for action, resource, kinds_covered in granted:
-        label = f"  [$ramp-success]✓[/] {action}" + (f" {resource}" if resource else "")
+        label = f"  [$ramp-success]✓[/] {safe(action)}" + (f" {safe(resource)}" if resource else "")
         lines.append(label + (f" [{', '.join(kinds_covered)}]" if kinds_covered else ""))
     for action, resource in denied:
-        lines.append(f"  [$ramp-error]✗[/] {action}" + (f" {resource}" if resource else ""))
+        lines.append(f"  [$ramp-error]✗[/] {safe(action)}" + (f" {safe(resource)}" if resource else ""))
     lines.append("  [$ramp-faint]/approve clear to drop them[/]")
     await app.write("\n".join(lines))
 

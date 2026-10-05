@@ -556,3 +556,132 @@ class TestClearingTheTaskList:
         with pytest.raises(ToolError) as caught:
             await TodoTool().run(TodoInput(action="set"), context)
         assert "clear" in str(caught.value)
+
+
+class TestModelTextCannotCrashTheScreen:
+    """A model's shell command crashed the TUI mid-session: `args: ["--no-sandbox",
+    "--autoplay-policy=no-user-gesture-required"]` reached Textual's markup parser and
+    raised `MarkupError: Expected markup value`. It had been escaped -- with Rich's
+    rule, which Textual's parser does not share."""
+
+    CRASH = (
+        'const b = await chromium.launch({ executablePath: CHROME, args: '
+        '["--no-sandbox","--autoplay-policy=no-user-gesture-required"] });'
+    )
+
+    async def test_the_command_that_crashed_it_renders(self, runtime: Runtime, tmp_path: Path) -> None:
+        app = RampApp(runtime)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await app._render(ev.ToolCallStartEvent("c1", "terminal", {"command": self.CRASH}))
+            await pilot.pause()
+            result = ToolResult(
+                content='[pageerror] x[b=c] ["--y=z"] \\[esc] [$accent]v[/] [link=x]', is_error=True
+            )
+            await app._render(ev.ToolResultEvent("c1", "terminal", result))
+            await pilot.pause()
+            shot = tmp_path / "screen.svg"
+            app.save_screenshot(str(shot))
+            assert app.is_running
+        import html
+
+        screen = html.unescape(shot.read_text()).replace("\xa0", " ")
+        assert "[pageerror]" in screen, "the bracketed output is shown literally"
+
+
+def test_safe_round_trips_through_textuals_own_parser() -> None:
+    """The property, against the parser that renders it: whatever a model produces, safe()
+    makes it render as exactly itself. Seeded, so a failure replays."""
+    import random
+
+    from textual.content import Content
+
+    from ramp.tui.markup import safe
+
+    alphabet = [*'[]\\=$/"-,ab ', "[bold]", "[/]", "[$accent]", "[link=x]", "\\[", "[on red]", "[@click=x]"]
+    rng = random.Random(7)
+    for _ in range(5000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 16)))
+        assert Content.from_markup(safe(text)).plain == text, repr(text)
+    crash = TestModelTextCannotCrashTheScreen.CRASH
+    assert Content.from_markup(f"[bold]{safe(crash)}[/bold]").plain == crash
+
+
+HOSTILE = [
+    TestModelTextCannotCrashTheScreen.CRASH,
+    "[$ramp-error]looks like ours[/]",
+    "[@click=app.quit]quit[/]",
+    "[link=https://x]y[/link]",
+    'x[b=c] ["--y=z"] [/] trailing\\',
+    "src/[id]/page.tsx",
+]
+
+
+async def test_no_model_text_anywhere_on_screen_is_read_as_markup(runtime: Runtime, tmp_path: Path) -> None:
+    """Every kind of event the TUI renders, every tool, success and failure, carrying
+    text a model could produce. Two sites rendered it unescaped -- the lane through the
+    wrong escape and a failure's title through none -- and either took the screen down.
+    `[@click=app.quit]` is in the list because Textual makes it a live action: model
+    text read as markup is not only a crash but a link the user did not put there."""
+    from dataclasses import fields
+
+    from ramp.error.types import LLMError, LLMErrorKind
+    from ramp.tui.presentation import PRESENTATIONS
+
+    def built(cls, text: str):  # type: ignore[no-untyped-def]
+        kw = {}
+        for f in fields(cls):
+            kind = str(f.type)
+            kw[f.name] = 3 if "int" in kind else False if "bool" in kind else text
+        return cls(**kw)
+
+    app = RampApp(runtime)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.pause()
+        for n, text in enumerate(HOSTILE):
+            meta = {key: text for key in ("path", "command", "query", "pattern", "url", "name", "error")}
+            args = dict(meta)
+            for tool in sorted(PRESENTATIONS):
+                call = f"c{n}-{tool}"
+                await app._render(ev.ToolCallStartEvent(call, tool, args))
+                await app._render(ev.ToolResultEvent(call, tool, ToolResult(content=text, metadata=meta)))
+                await app._render(ev.ToolCallStartEvent(call + "e", tool, args))
+                await app._render(ev.ToolResultEvent(call + "e", tool, ToolResult(content=text, is_error=True, metadata=meta)))
+            await app._render(ev.StatusEvent(text, "warning"))
+            await app._render(ev.ErrorEvent(LLMError(LLMErrorKind.PROVIDER_ERROR, text, "lan")))
+            await app._render(built(ev.HookFiredEvent, text))
+            await app._render(built(ev.PermissionDecisionEvent, text))
+            await app._render(built(ev.DoomLoopEvent, text))
+            await app._render(ev.TurnComplete("s1", text, 1, files_changed=[text]))
+            await app._render(ev.TurnCancelled("s1", text))
+            await pilot.pause()
+        app.save_screenshot(str(tmp_path / "screen.svg"))
+        assert app.is_running
+
+
+def test_headless_prints_model_text_literally() -> None:
+    """The headless renderer had the same hole through Rich: status lines, errors, hook
+    output, a denied command and the `changed:` list went into markup raw. Rich raises
+    on a stray `[/]`, and a path like `src/[id]/page.tsx` lost its `[id]`."""
+    from dataclasses import fields
+
+    from rich.console import Console
+
+    from ramp.cli.headless import HeadlessRenderer
+    from ramp.error.types import LLMError, LLMErrorKind
+
+    def built(cls, text: str):  # type: ignore[no-untyped-def]
+        return cls(**{f.name: (3 if "int" in str(f.type) else False if "bool" in str(f.type) else text) for f in fields(cls)})
+
+    for text in HOSTILE:
+        console = Console(record=True, width=400, color_system=None)
+        renderer = HeadlessRenderer(console=console)
+        renderer.handle(ev.StatusEvent(text, "warning"))
+        renderer.handle(built(ev.HookFiredEvent, text))
+        renderer.handle(built(ev.PermissionDecisionEvent, text))
+        renderer.handle(built(ev.DoomLoopEvent, text))
+        renderer.handle(ev.TurnComplete("s1", "", 1, files_changed=[text]))
+        renderer.handle(ev.TurnCancelled("s1", text))
+        renderer.handle(ev.ErrorEvent(LLMError(LLMErrorKind.PROVIDER_ERROR, text, "lan")))
+        printed = console.export_text()
+        assert text.splitlines()[0][:40] in printed, f"{text!r} was not printed literally"
