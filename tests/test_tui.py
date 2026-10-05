@@ -707,3 +707,60 @@ class TestPasteCollapseRendered:
         rendered = " ".join(unescape(r) for r in rows).replace("\xa0", " ")
         assert "<User pasted #1: 80 lines," in rendered
         assert "trace line 5" not in rendered
+
+
+class TestEscapeStopsWhatIsRunning:
+    """Escape stops a turn or goal loop in flight -- and only that. Idle, it keeps its
+    old job (clearing the draft) and never quits; with a dialog open it belongs to the
+    dialog; and a stop leaves the next prompt, typed while waiting, where it was."""
+
+    class Actor:
+        def __init__(self) -> None:
+            self.cancels = 0
+
+        async def request_cancel(self) -> None:
+            self.cancels += 1
+
+        async def stop(self) -> None:  # the app stops its actor on exit
+            pass
+
+    async def test_escape_cancels_a_running_turn_and_keeps_the_draft(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            actor = self.Actor()
+            app.actor, app._busy = actor, True  # type: ignore[assignment]
+            app.prompt.text = "and then add a test"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert actor.cancels == 1
+            assert app.prompt.text == "and then add a test", "the next prompt survives a stop"
+            assert app.is_running
+            app._busy = False
+
+    async def test_idle_escape_clears_the_draft_and_does_not_quit(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.prompt.text = "half a thought"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.prompt.text == ""
+            assert app.is_running, "escape is not a second ctrl+c"
+
+    async def test_with_a_dialog_open_escape_answers_the_dialog_not_the_turn(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from ramp.permission.manager import PermissionRequest
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            actor = self.Actor()
+            app.actor, app._busy = actor, True  # type: ignore[assignment]
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm -rf build")))
+            await pilot.pause()
+            await pilot.press("escape")
+            assert await asyncio.wait_for(asking, timeout=2) == (False, False)
+            assert actor.cancels == 0, "refusing one question must not end the turn"
+            app._busy = False

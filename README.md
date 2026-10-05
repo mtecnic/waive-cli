@@ -582,6 +582,10 @@ current profile.
 
 `/help` also answers to `?`, `/clear` to `/new`, and `/model` to `/models`.
 
+**Esc stops** a running turn or goal loop at once — even before the model's first token —
+and leaves whatever you had started typing in the prompt. With nothing running it clears
+the prompt, as before; ctrl+c also stops a turn, and quits when nothing is running.
+
 </details>
 
 Worked examples: [headless-and-json](examples/headless-and-json/),

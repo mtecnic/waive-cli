@@ -27,8 +27,9 @@ What this implementation insists on, each of which was broken in the previous at
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,6 +60,7 @@ from ramp.provider.stream import (
     Completion,
     CompletionDone,
     ReasoningDelta,
+    StreamEvent,
     TextDelta,
     ToolCall,
     ToolCallStarted,
@@ -770,7 +772,7 @@ class AgentLoop:
         completion = None
         stats.output_started = False
         started = time.monotonic()
-        async for event in self.providers.stream(request, resolved):
+        async for event in _until_cancelled(self.providers.stream(request, resolved), cancel):
             _check_cancel(cancel)
 
             if isinstance(event, (TextDelta, ReasoningDelta, ToolCallStarted)):
@@ -1430,6 +1432,45 @@ class AgentLoop:
 def _check_cancel(cancel: asyncio.Event) -> None:
     if cancel.is_set():
         raise Cancelled
+
+
+async def _until_cancelled(
+    events: AsyncIterator[StreamEvent], cancel: asyncio.Event
+) -> AsyncIterator[StreamEvent]:
+    """``events``, but a cancel ends the wait for the next one instead of queueing behind it.
+
+    The token was checked when an event arrived, so a stop pressed while the server was
+    still reading the prompt waited for the first token: 4.7 seconds measured, on a
+    ~10k-token prompt, before anything happened -- longer on a bigger prompt or a slower
+    box. Each read now races the token. On a cancel the pending read is cancelled
+    rather than abandoned (invariant 13: `asyncio.wait` does not do that for you), which
+    unwinds the provider's `client.stream` context and closes the connection, so the
+    server stops generating into a socket nobody reads.
+    """
+    stream = aiter(events)
+    stopped = asyncio.ensure_future(cancel.wait())
+    try:
+        while True:
+            pending = asyncio.ensure_future(anext(stream))
+            await asyncio.wait({pending, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await pending
+                raise Cancelled
+            try:
+                event = pending.result()
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        stopped.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stopped
+        closer = getattr(stream, "aclose", None)
+        if closer is not None:
+            with contextlib.suppress(Exception):
+                await closer()
 
 
 def _relative_to(path: str, workdir: Path) -> str:

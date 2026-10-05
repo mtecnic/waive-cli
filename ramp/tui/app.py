@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from textual import on, work
+from textual.actions import SkipAction
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
@@ -312,6 +313,10 @@ class RampApp(App[None]):
     BINDINGS: ClassVar = [
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
         Binding("ctrl+c", "cancel", "Cancel", priority=True),
+        # Priority so it is seen before the prompt's own escape (clear the draft); the
+        # action skips itself whenever nothing is running or a dialog is open, so both of
+        # those keep the meaning escape always had there.
+        Binding("escape", "stop", "Stop", priority=True),
         Binding("ctrl+u", "undo", "Undo", priority=True),
         Binding("ctrl+r", "show_diff", "Diff", priority=True),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
@@ -543,12 +548,12 @@ class RampApp(App[None]):
 
         if self.goal_running:
             await self.write(
-                "a goal loop is running — ctrl+c to stop it first", "warning"
+                "a goal loop is running — esc to stop it first", "warning"
             )
             return
 
         if self._busy:
-            await self.write("still working — ctrl+c to cancel first", "warning")
+            await self.write("still working — esc to stop first", "warning")
             return
 
         expansion = expand(text, self.runtime.workdir)
@@ -577,20 +582,37 @@ class RampApp(App[None]):
         released = self._release_pending_asks()
         if released:
             await self.write(f"dismissed {released} unanswered question(s)", "warning")
+        if not await self._stop_in_flight():
+            self.exit()
 
+    async def action_stop(self) -> None:
+        """Escape: stop what is running, and only that.
+
+        Not a second ctrl+c. Idle, escape keeps its old job in the prompt -- clearing the
+        draft -- and never quits; and the draft survives a stop, because the next prompt
+        is often typed while the last one is still running. With a dialog open, escape
+        belongs to the dialog: it refuses that one question rather than ending the turn
+        it was asked from.
+        """
+        if len(self.screen_stack) > 1 or not (self.goal_running or self._busy):
+            raise SkipAction()
+        await self._stop_in_flight()
+
+    async def _stop_in_flight(self) -> bool:
+        """Stop the goal loop or the turn in flight. False when nothing was running."""
         if self.goal_running and self._goal_task is not None:
             self._goal_task.cancel()
             self._goal_task = None
             if self.actor is not None and self._busy:
                 await self.actor.request_cancel()
             await self.write("stopping the goal loop…", "warning")
-            return
+            return True
 
         if self.actor is not None and self._busy:
             await self.write("cancelling…", "warning")
             await self.actor.request_cancel()
-        else:
-            self.exit()
+            return True
+        return False
 
     async def action_suspend(self) -> None:
         """Drop to the shell. ``fg`` brings the session back exactly as it was.
@@ -654,7 +676,7 @@ class RampApp(App[None]):
         appended to an unmounted widget and the output silently vanished.
         """
         if self._busy or self.goal_running:
-            await self.write("still working — ctrl+c to stop first", "warning")
+            await self.write("still working — esc to stop first", "warning")
             return False
 
         if self.actor is not None:

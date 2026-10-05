@@ -764,7 +764,7 @@ async def _init(app: RampApp, rest: str) -> None:
         return
 
     if app._busy or app.goal_running:
-        await app.write("still working — ctrl+c to stop first", "warning")
+        await app.write("still working — esc to stop first", "warning")
         return
 
     where = f"updating {existing}" if existing else f"creating {path.name}"
@@ -940,7 +940,7 @@ async def _goal(app: RampApp, rest: str) -> None:
             "if you want it to build[/]"
         )
     if app.goal_running:
-        await app.write("[$ramp-warning]a goal loop is already running — ctrl+c to stop it[/]")
+        await app.write("[$ramp-warning]a goal loop is already running — esc to stop it[/]")
         return
 
     if "--metric" in rest.split():

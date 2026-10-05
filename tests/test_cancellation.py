@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from ramp.session.actor import SessionActor
 
 
@@ -113,3 +115,66 @@ class TestTheActorDoesNotOrphanItsTurn:
         assert unwound.is_set()
         leaked = [t for t in asyncio.all_tasks() if not t.done() and "s4" in t.get_name()]
         assert not leaked, f"still pending after stop(): {leaked}"
+
+
+class TestACancelDoesNotWaitForTheFirstToken:
+    """The token was checked when an event arrived, so a stop pressed while the server
+    was still reading the prompt waited for the first token -- 4.7s measured live on a
+    ~10k-token prompt. The read now races the token, and the read it abandons is
+    cancelled, so the provider's stream context closes the connection."""
+
+    async def test_a_silent_stream_stops_at_once_and_is_closed(self) -> None:
+        import asyncio
+        import time
+
+        from ramp.agent.loop import Cancelled, _until_cancelled
+
+        closed = asyncio.Event()
+
+        async def prefill_forever():  # type: ignore[no-untyped-def]
+            try:
+                await asyncio.sleep(3600)
+                yield "never"
+            finally:
+                closed.set()
+
+        cancel = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.05, cancel.set)
+        started = time.monotonic()
+        with pytest.raises(Cancelled):
+            async for _ in _until_cancelled(prefill_forever(), cancel):
+                pass
+        assert time.monotonic() - started < 1.0
+        assert closed.is_set(), "the abandoned read was cancelled, not left running"
+
+    async def test_events_pass_through_untouched_when_nothing_cancels(self) -> None:
+        import asyncio
+
+        from ramp.agent.loop import _until_cancelled
+
+        async def three():  # type: ignore[no-untyped-def]
+            for i in range(3):
+                await asyncio.sleep(0)
+                yield i
+
+        got = [e async for e in _until_cancelled(three(), asyncio.Event())]
+        assert got == [0, 1, 2]
+
+    async def test_a_cancel_between_events_still_stops(self) -> None:
+        import asyncio
+
+        from ramp.agent.loop import Cancelled, _until_cancelled
+
+        cancel = asyncio.Event()
+
+        async def slow():  # type: ignore[no-untyped-def]
+            yield "first"
+            cancel.set()
+            await asyncio.sleep(3600)
+            yield "second"
+
+        seen = []
+        with pytest.raises(Cancelled):
+            async for event in _until_cancelled(slow(), cancel):
+                seen.append(event)
+        assert seen == ["first"]

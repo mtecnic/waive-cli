@@ -7,6 +7,18 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- Esc stops a running turn or goal loop in the TUI. It never quits -- idle, it still
+  clears the prompt -- and a stop leaves the draft alone, since the next prompt is often
+  typed while the last one runs. With a dialog open, Esc still answers the dialog.
+
+### Fixed
+- A stop pressed before the model's first token waited for that token: the cancel was
+  checked only when an event arrived, so a turn still reading a ~10k-token prompt took
+  4.7 seconds to stop, longer on a bigger prompt or a slower box. Each read now races
+  the cancel, and the abandoned read is cancelled so the connection closes. Measured
+  live: 0.08 seconds. ctrl+c gets the same fix.
+
 ### Changed
 - Pre-launch housekeeping: module headers, README and docs wording, a refreshed skill
   link, a notices file in the package, and stale paths and docstrings brought in line
