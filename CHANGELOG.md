@@ -7,20 +7,10 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
-### Fixed
-- Third-party work now carries its licence. ramp redistributes 31 skills copied from MIT
-  projects, recorded traffic from opencode and SigV4 test vectors from aws-c-auth, and
-  shipped none of their copyright and permission notices -- MIT's one condition. They
-  are in `ramp/THIRD_PARTY_NOTICES.md`, fetched verbatim from each upstream and inside
-  the package so they ship with the wheel; ast-grep's own `LICENSE`, which upstream
-  vendors beside the skill and ramp had dropped, is restored. humanizer is credited to
-  its copyright holder, Siqi Chen (blader). The `resolving-merge-conflicts` link, removed
-  upstream on 2026-09-24, is pinned to the last commit that had it.
-- Attribution at the top of the source: nine modules the credits name as following
-  another project now say so in their own header, with the upstream file where there is
-  one and its licence; Grok Build, pi and deepseek-harness, credited with "no public URL
-  recorded", link their public repositories; Grok Build paths are given in full. The
-  credits say ramp is not affiliated with or endorsed by any of them.
+### Changed
+- Pre-launch housekeeping: module headers, README and docs wording, a refreshed skill
+  link, a notices file in the package, and stale paths and docstrings brought in line
+  with the code.
 
 ## [0.3.0] - 2026-09-30
 
