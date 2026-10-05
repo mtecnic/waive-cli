@@ -17,6 +17,9 @@ one that is read.
 Resolution happens once, in `ProviderRegistry.add`; `ProviderConfig.api_key` keeps the
 reference. An unresolvable reference is a ConfigError that names the fix, the same
 shape as the playwright message.
+
+The `$ENV:` / `$KEYRING:` reference syntax follows deepseek-harness
+(github.com/deepseek-ai/deepseek-harness, MIT).
 """
 
 from __future__ import annotations

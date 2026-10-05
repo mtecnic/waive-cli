@@ -2,6 +2,9 @@
 
 This is the only place that knows about httpx types or status codes. Everything
 downstream reasons about ``LLMErrorKind`` / ``ToolErrorKind``.
+
+`OVERFLOW_PATTERNS` is the union of pi's (github.com/earendil-works/pi, MIT) and
+opencode's (github.com/anomalyco/opencode, MIT) lists, plus ramp's own.
 """
 
 from __future__ import annotations

@@ -6,6 +6,10 @@ same ``get_hermes_home()`` contract without requiring it on ``sys.path``.
 
 When ``hermes_constants`` IS available it is used directly so profile
 resolution and any future enhancements are picked up automatically.
+
+From Hermes Agent's `skills/research/grounded-citations` (github.com/NousResearch/
+hermes-agent). MIT, Copyright (c) 2025 Nous Research; the full notice is in
+`ramp/THIRD_PARTY_NOTICES.md`.
 """
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
-Recorded provider traffic, copied from opencode (MIT, Copyright (c) 2025 opencode),
+Recorded provider traffic, copied from opencode (github.com/anomalyco/opencode; MIT,
+Copyright (c) 2025 opencode -- the full licence text is in ramp/THIRD_PARTY_NOTICES.md),
 packages/llm/test/fixtures/recordings/, recorded 2026-04-28 by that project against the real
 Anthropic, Gemini and Bedrock APIs. Response bodies are byte-for-byte: SSE for Anthropic and
 Gemini, the binary AWS event stream (base64 in the cassette, decoded here) for Bedrock. The

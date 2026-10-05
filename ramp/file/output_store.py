@@ -7,6 +7,8 @@ a summary plus a path means nothing is lost -- the agent reads the range it want
 
 Files live under the profile's cache and are pruned by age, so this cannot grow without
 bound on a long-running install.
+
+The design comes from opencode (github.com/anomalyco/opencode, MIT).
 """
 
 from __future__ import annotations

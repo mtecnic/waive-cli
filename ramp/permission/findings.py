@@ -4,7 +4,9 @@ Closed, static, harness-owned. A finding names a *kind* of risk and nothing else
 the command, not an argument, not a path. The ask dialog and the audit record render
 these descriptions, so a finding that carried attacker text would be a channel from the
 model's tool call straight into the user's approval prompt. Grok Build makes the same
-rule for its classifier findings (`auto_mode/security_findings.rs`); a test proves no
+rule for its classifier findings
+(`crates/codegen/xai-grok-workspace/src/permission/auto_mode/security_findings.rs`,
+github.com/xai-org/grok-build, Apache-2.0); a test proves no
 finding here ever contains a substring of the command it was raised for.
 
 Lives in `permission/` so the manager can render a prompt without importing `tool/`.

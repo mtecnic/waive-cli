@@ -14,6 +14,9 @@ changed skill from an unchanged one by hash. The manifest's `path` is checked to
 exactly the name on every read and write; hermes-agent's lockfile once let a crafted
 path aim `rmtree` outside the skills directory, and that is the one refusal here that
 is not a finding.
+
+The install sequence -- fetch, scan, show, confirm, install -- follows Hermes Agent's
+`tools/skills_hub_install.py` (github.com/NousResearch/hermes-agent, MIT).
 """
 
 from __future__ import annotations

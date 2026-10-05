@@ -17,6 +17,9 @@ Two guarantees the callers rely on:
 
 The rules are deliberately high-confidence and shape-based. A looser pattern that fired
 on ordinary identifiers would be ignored within a day, which is worse than not having it.
+
+The rule families follow Hermes Agent's `agent/redact.py`
+(github.com/NousResearch/hermes-agent, MIT).
 """
 
 from __future__ import annotations

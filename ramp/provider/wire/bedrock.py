@@ -8,7 +8,8 @@ turns of content blocks (`text`, `image`, `toolUse`, `toolResult`,
 `inputSchema.json`, and the response ceiling and temperature sit in
 `inferenceConfig`. Model-specific fields -- Claude's thinking budget -- ride in
 `additionalModelRequestFields`. Two cache points, after the system prompt and at the
-end of the newest user turn, where opencode's `bedrock-cache.ts` puts them; only
+end of the newest user turn, where opencode's
+`packages/llm/src/protocols/utils/bedrock-cache.ts` puts them; only
 Claude models honour them, so they are emitted only for those.
 
 Response: `application/vnd.amazon.eventstream` frames (`ramp/provider/eventstream.py`),

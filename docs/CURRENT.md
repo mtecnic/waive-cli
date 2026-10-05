@@ -192,7 +192,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    and the rename loop -- so the check has one home; `search_files` passes negated
    ripgrep globs so secret contents never surface. Rules cannot lift it;
    `permission.protect` widens, `permission.unprotect` narrows. Modelled on
-   hermes-agent `agent/file_safety.py` and Grok Build `permission/shell_access.rs`.
+   hermes-agent `agent/file_safety.py` and Grok Build `crates/codegen/xai-grok-permission-rules/src/shell_access.rs`.
    `tests/test_protected_paths.py`.
 4. **Shell risk classifier** (`ramp/tool/shell_parse.py`, `shell_risk.py`,
    `ramp/permission/findings.py`). One quote-aware parse, two judges: the read-only
@@ -205,7 +205,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    was shown so `/approve bash` covers clean commands only, and pinned access to a
    protected path is a deny tier nothing lifts. Documented non-findings: `rm file`,
    `npx`, `uvx`, `docker run`, `PYTHONPATH=src pytest`, `export FOO=bar`. Modelled on
-   Grok Build `permission/exec_risk.rs` and `bash_command_splitting.rs`, hermes-agent
+   Grok Build `crates/codegen/xai-grok-permission-rules/src/exec_risk.rs` and `bash_command_splitting.rs`, hermes-agent
    `tools/approval.py`. `tests/test_shell_risk.py`, `tests/test_shell_parse.py`,
    `tests/test_permission.py::TestFindings`.
 5. **Permission audit** (`permission_events` table, `ramp audit`). Every decision --
@@ -217,7 +217,8 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    stored redacted. The loop publishes a `PermissionDecisionEvent` from the result's
    metadata, replacing the never-published `PermissionAskEvent`; renderers show only
    the denials nobody saw a dialog for. `ramp audit [session] [--denied] [--json]`.
-   Modelled on Grok Build `permission/types.rs::PermissionEvent`.
+   Modelled on Grok Build
+   `crates/codegen/xai-grok-workspace/src/permission/types.rs::PermissionEvent`.
    `tests/test_permission_audit.py`.
 6. **Project-config trust gate** (`ramp/config/trust.py`, `ramp trust`). A project's
    `.ramp.yaml` could run hooks, index skills as instructions, replace the providers
@@ -231,7 +232,8 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    are dropped. The TUI asks once from a boot worker (trust / this run only / not
    now); headless and cron never prompt and never grant, they say what was skipped.
    `grant_project_trust` re-derives exactly the gated objects and a parity test keeps
-   it equal to a trusted `create`. Modelled on Grok Build `plugins/trust.rs`.
+   it equal to a trusted `create`. Modelled on Grok Build
+   `crates/codegen/xai-grok-agent/src/plugins/trust.rs`.
    `tests/test_trust.py`.
 7. **Redaction where the model reads, and key references.** The loop redacts
    `ToolResult.content` with a non-reusable `«redacted:<rule>»` sentinel before the
@@ -337,8 +339,8 @@ this session's explorer reports; each step below names what it was modelled on.
    adversarial streams: fragmented and interleaved calls, a cut-off call, an error
    event, a drop before `message_stop`. The consumer OAuth flow both references
    carried -- Claude Code's client id, a mandatory "You are Claude Code" system block,
-   a `claude-cli` user agent -- impersonates another client, and opencode removed it
-   at Anthropic's request; it is not implemented. Keys go in `api_key`, with the
+   a `claude-cli` user agent -- impersonates another client, and opencode has since
+   removed it; it is not implemented. Keys go in `api_key`, with the
    `$ENV:`/`$KEYRING:` forms from Tier 1.
 
 3. **Gemini, and Vertex through the user's own credentials** (`ramp/provider/wire/

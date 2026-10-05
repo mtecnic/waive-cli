@@ -1,7 +1,7 @@
 ---
 name: humanizer
 description: "Rewrite AI-sounding text so it reads like the writer, meaning intact"
-author: blader
+author: Siqi Chen (blader)
 license: MIT
 source: blader/humanizer/SKILL.md
 ---

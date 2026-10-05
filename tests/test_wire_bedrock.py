@@ -3,8 +3,10 @@
 The response fixtures under tests/fixtures/native/bedrock--*.bin are the real binary
 event streams Bedrock sent (SOURCE.txt there), CRCs and all; they go through
 httpx.MockTransport into the real `Endpoint`, the real frame decoder and the real
-assembler. The signer is checked against the worked example in AWS's SigV4
-documentation, whose signature is published.
+assembler. The signer is checked against AWS's own SigV4 test suite --
+awslabs/aws-c-auth, tests/aws-signing-test-suite/v4 (get-vanilla-query and
+post-x-www-form-urlencoded), Apache-2.0; its notice and licence text are in
+`ramp/THIRD_PARTY_NOTICES.md`.
 """
 
 from __future__ import annotations

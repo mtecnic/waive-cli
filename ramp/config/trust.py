@@ -30,7 +30,8 @@ above, so a project file may never set them at all; the user's own config still 
 The record lives in `~/.ramp/trusted.yaml`, keyed by the canonical directory, never in
 a profile: the project can select the profile, so the lookup must happen first.
 
-Modelled on Grok Build `plugins/trust.rs`.
+Modelled on Grok Build's `crates/codegen/xai-grok-agent/src/plugins/trust.rs`
+(github.com/xai-org/grok-build, Apache-2.0).
 """
 
 from __future__ import annotations

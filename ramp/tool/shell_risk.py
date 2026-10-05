@@ -27,7 +27,8 @@ Deliberate non-findings, so their absence is a decision and not an oversight:
   sees operands, not directory contents; `search_files` closes that hole with ripgrep
   exclusions, and this is a guardrail, not a boundary.
 
-Modelled on Grok Build's `permission/exec_risk.rs` and `bash_command_splitting.rs`
+Modelled on Grok Build's `exec_risk.rs` and `bash_command_splitting.rs`
+(`crates/codegen/xai-grok-permission-rules/src/`, github.com/xai-org/grok-build, Apache-2.0)
 and hermes-agent's `tools/approval.py`.
 """
 

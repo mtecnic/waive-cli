@@ -21,6 +21,9 @@ thinking uses, and are re-attached part by part.
 
 Auth is `x-goog-api-key` for the Gemini API, or `Authorization: Bearer` from the user's
 own Application Default Credentials for Vertex (`auth: gcloud`, `ramp/provider/gcloud.py`).
+
+The JSON-schema subset Gemini accepts follows opencode (github.com/anomalyco/opencode,
+MIT); thought-signature handling follows pi (github.com/earendil-works/pi, MIT).
 """
 
 from __future__ import annotations

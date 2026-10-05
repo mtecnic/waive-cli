@@ -15,6 +15,9 @@ loop, the store and the archive -- would touch every module to serve three diale
 Rule carried over from `stream.py`: a test feeds recorded *bytes* through the real
 transport and the real decoder. A wire is exercised through `httpx.MockTransport`,
 never by handing it ready-made events.
+
+The route / protocol / auth split follows opencode's `packages/llm`
+(github.com/anomalyco/opencode, MIT).
 """
 
 from __future__ import annotations

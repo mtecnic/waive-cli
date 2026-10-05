@@ -14,6 +14,9 @@ client's id -- and it is the only OAuth this module speaks.
 `~/.ramp/mcp_auth.json` (mode 0600). At runtime `GrantSource` hands the HTTP
 transport a valid bearer, refreshing a few minutes before expiry; when the refresh
 is refused, the error names the command that fixes it.
+
+The dynamic-registration request body follows opencode's MCP client
+(github.com/anomalyco/opencode, MIT).
 """
 
 from __future__ import annotations

@@ -22,6 +22,10 @@ Two rules that are easy to get wrong and expensive to get wrong:
 2. **The report is not written into the archive repo.** A file naming where every
    credential lives, inside the repo you may one day make public, is worse than the
    original leak. It goes in the profile directory.
+
+The redaction rules follow Hermes Agent's `agent/redact.py`
+(github.com/NousResearch/hermes-agent, MIT); the rules themselves live in
+`ramp/util/secrets.py`.
 """
 
 from __future__ import annotations
