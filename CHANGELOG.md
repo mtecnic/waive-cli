@@ -8,6 +8,11 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `/steps` in the TUI: how many steps one turn may take, as a total. `/steps` shows the
+  limit and how far the turn in flight has got; `/steps 1000` changes it for the session
+  at once -- even mid-turn, since the limit is read at each block boundary -- and
+  `/steps 1000 save` also writes it to your config, comments intact. It was two YAML
+  keys read at startup, and 1,000 steps had to be worked out as "19 extensions of 50".
 - Esc stops a running turn or goal loop in the TUI. It never quits -- idle, it still
   clears the prompt -- and a stop leaves the draft alone, since the next prompt is often
   typed while the last one runs. With a dialog open, Esc still answers the dialog.

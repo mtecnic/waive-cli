@@ -764,3 +764,91 @@ class TestEscapeStopsWhatIsRunning:
             assert await asyncio.wait_for(asking, timeout=2) == (False, False)
             assert actor.cancels == 0, "refusing one question must not end the turn"
             app._busy = False
+
+
+class TestSteps:
+    """`/steps`: the per-turn step limit as a total, changed live. It lived only in two
+    YAML keys read at startup, and 1,000 steps had to be worked out as "19 extensions"."""
+
+    def test_a_total_becomes_whole_blocks(self) -> None:
+        from ramp.tui.commands import steps_to_blocks
+
+        assert steps_to_blocks(1000, 50) == (50, 19)
+        assert steps_to_blocks(150, 50) == (50, 2)
+        assert steps_to_blocks(120, 50) == (50, 2), "rounded up to whole blocks"
+        assert steps_to_blocks(30, 50) == (30, 0), "one shorter block"
+
+    async def test_it_changes_the_running_session_and_survives_clear(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.loop is not None
+            await dispatch(app, "steps", "1000")
+            assert (app.loop.max_iterations, app.loop.max_extensions) == (50, 19)
+            assert (runtime.config.agent.max_iterations, runtime.config.agent.max_extensions) == (50, 19)
+            await dispatch(app, "steps", "")
+            await pilot.pause()
+
+    async def test_save_writes_the_users_config_and_keeps_its_comments(
+        self, workspace: Path, isolated_home: Path
+    ) -> None:
+        import yaml
+
+        from ramp.tui.commands import dispatch
+
+        config = isolated_home / "config.yaml"
+        config.write_text("# mine\nagent:\n  # keep this\n  max_iterations: 50\n")
+        runtime = await Runtime.create(workdir=workspace, home=isolated_home)
+        try:
+            app = RampApp(runtime)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                await dispatch(app, "steps", "1000 save")
+                await pilot.pause()
+        finally:
+            await runtime.aclose()
+        text = config.read_text()
+        assert "# keep this" in text and "# mine" in text
+        assert yaml.safe_load(text)["agent"] == {"max_iterations": 50, "max_extensions": 19}
+
+    async def test_nonsense_changes_nothing(self, runtime: Runtime) -> None:
+        from ramp.tui.commands import dispatch
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            before = (app.loop.max_iterations, app.loop.max_extensions)  # type: ignore[union-attr]
+            for bad in ("lots", "0", "-5", "100 forever"):
+                await dispatch(app, "steps", bad)
+            assert (app.loop.max_iterations, app.loop.max_extensions) == before  # type: ignore[union-attr]
+            # Read back as rendered: the usage's brackets are markup syntax, and they once
+            # swallowed themselves, leaving "usage: /steps ]".
+            from ramp.tui.markup import safe
+
+            shown = [getattr(w, "notice_text", "") for w in app.query("*")]
+            assert any(safe("/steps [<n> [save]]") in s for s in shown)
+
+
+async def test_raising_the_limit_mid_turn_lets_that_turn_continue(harness) -> None:  # type: ignore[no-untyped-def]
+    """The point of a live dial: a turn about to hit its ceiling is given more room by
+    the user while it runs, without a restart. `_may_extend` reads the loop's value at
+    each block boundary, so this is the real loop, raised from inside the turn."""
+    from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
+
+    store, build, workspace = harness
+    (workspace / "a.txt").write_text("a")
+    turns = [tool_turn((f"c{i}", "read_file", {"path": "a.txt"})) for i in range(4)]
+    provider = ScriptedProvider(*turns, text_turn("finished"))
+    serve = provider.handler
+
+    def raise_midway(request):  # type: ignore[no-untyped-def]
+        if request.url.path.endswith("/chat/completions") and len(provider.requests) == 1:
+            loop.max_extensions = 5  # what `/steps 12` does, mid-turn
+        return serve(request)
+
+    provider.handler = raise_midway  # type: ignore[method-assign]
+    loop = build(provider, max_iterations=2, max_extensions=0, auto_extend=True)
+    events = await run_turn(store, loop, "read it a few times")
+    assert events[-1].text == "finished", "the turn ran past its original ceiling of 2"

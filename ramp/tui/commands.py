@@ -418,6 +418,83 @@ async def _effort(app: RampApp, rest: str) -> None:
     await _think(app, f"effort {rest}".strip() if rest else "")
 
 
+def steps_to_blocks(total: int, block: int) -> tuple[int, int]:
+    """A total step budget as `(max_iterations, max_extensions)`.
+
+    The loop grants steps in blocks -- each block boundary is where an extension is
+    decided and announced -- so a total becomes blocks of the current size, rounded up.
+    A total no bigger than one block becomes a single, shorter block.
+    """
+    if total <= block:
+        return total, 0
+    return block, -(-total // block) - 1
+
+
+async def _steps(app: RampApp, rest: str) -> None:
+    """Show or change how many steps one turn may take, live.
+
+    The limit lived only in `agent.max_iterations` and `agent.max_extensions`, read once
+    at startup: raising it meant editing YAML, restarting, and working out that 1,000
+    steps is "19 extensions" of 50. Here it is a total. It applies to the running
+    session at once -- `_may_extend` reads the loop's value at every block boundary, so
+    even the turn in flight gets the new ceiling -- and to new sessions after `/clear`;
+    `save` also writes it to the user's config, comments intact.
+    """
+    from ramp.config.loader import global_config_path
+    from ramp.config.write import ConfigWriteError, set_scalar
+    from ramp.tui.markup import safe
+
+    agent = app.runtime.config.agent
+    loop = app.loop
+    block = loop.max_iterations if loop is not None else agent.max_iterations
+    extensions = loop.max_extensions if loop is not None else agent.max_extensions
+    words = rest.split()
+
+    if not words:
+        total = block * (1 + extensions)
+        progress = (
+            f" [$ramp-faint]· this turn is on step {app.turn_iteration:,}[/]"
+            if getattr(app, "_busy", False) and app.turn_iteration
+            else ""
+        )
+        await app.write(
+            f"up to [$ramp-accent]{total:,}[/] steps per turn "
+            f"[$ramp-faint]({block} x {1 + extensions} blocks)[/]{progress}\n"
+            "[$ramp-faint]/steps <n> changes it for this session; /steps <n> save keeps it[/]"
+        )
+        return
+
+    save = words[1:] == ["save"]
+    if not words[0].isdigit() or int(words[0]) < 1 or (len(words) > 1 and not save):
+        # `safe`: the usage's own brackets are markup syntax, and unescaped they rendered
+        # as "usage: /steps ]".
+        await app.write(f"[$ramp-error]usage: {safe('/steps [<n> [save]]')} -- n is a whole number of steps[/]")
+        return
+
+    wanted = int(words[0])
+    new_block, new_extensions = steps_to_blocks(wanted, block)
+    total = new_block * (1 + new_extensions)
+    for target in (agent, loop):
+        if target is not None:
+            target.max_iterations = new_block
+            target.max_extensions = new_extensions
+
+    note = "" if total == wanted else f" [$ramp-faint](rounded up to whole blocks of {new_block})[/]"
+    if getattr(app, "_busy", False) and app.turn_iteration >= total:
+        note += f" [$ramp-faint]· this turn is already on step {app.turn_iteration:,}, so it stops at the next block[/]"
+    await app.write(f"[$ramp-success]up to {total:,} steps per turn[/]{note}")
+
+    if save:
+        try:
+            path = global_config_path()
+            set_scalar(path, "agent", "max_iterations", new_block)
+            set_scalar(path, "agent", "max_extensions", new_extensions)
+        except ConfigWriteError as exc:
+            await app.write(f"[$ramp-error]not saved: {safe(str(exc))}[/]")
+            return
+        await app.write(f"[$ramp-faint]saved to {safe(str(path))}[/]")
+
+
 async def _plan(app: RampApp, rest: str) -> None:
     """Toggle plan mode -- through `set_mode`, never by setting the flag.
 
@@ -1071,6 +1148,12 @@ for _command in (
         usage="/effort [default|low|medium|high]",
     ),
     Command("plan", "Toggle plan mode (investigate only)", _plan, usage="/plan [off|done]"),
+    Command(
+        "steps",
+        "How many steps one turn may take",
+        _steps,
+        usage="/steps [<n> [save]]",
+    ),
     Command(
         "mode",
         "How much ramp may do without asking (shift+tab cycles)",

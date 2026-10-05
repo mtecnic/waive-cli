@@ -560,6 +560,7 @@ current profile.
 | `/think` | `/think [off\|low\|hybrid\|high \| effort <level>]` | Show or change how the model thinks |
 | `/effort` | `/effort [default\|low\|medium\|high]` | How hard the model thinks when it thinks |
 | `/plan` | `/plan [off\|done]` | Toggle plan mode (investigate only) |
+| `/steps` | `/steps [<n> [save]]` | How many steps one turn may take |
 | `/mode` | `/mode [name]` | How much ramp may do without asking (shift+tab cycles) |
 | `/approve` | `/approve [action [finding...]\|clear]` | Standing approvals for this session |
 | `/undo` | `/undo [yes]` | Revert to the last checkpoint |

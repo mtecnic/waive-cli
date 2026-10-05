@@ -345,6 +345,8 @@ class RampApp(App[None]):
         self.adopted: dict[str, str] = {}
         self.actor: SessionActor | None = None
         self.loop: AgentLoop | None = None
+        #: The step the turn in flight is on, from `TurnStart`, for `/steps`.
+        self.turn_iteration = 0
         self.session_id: str | None = None
         self.last_context: str = ""
         # A queue, not a single slot. Parallel work (subagents, concurrent tools) can
@@ -1158,6 +1160,7 @@ class RampApp(App[None]):
     async def _render(self, event: ev.SessionEvent) -> None:
         match event:
             case ev.TurnStart(iteration=iteration):
+                self.turn_iteration = iteration
                 if iteration == 1:
                     self._turn_started = time.monotonic()
                 self._busy = True

@@ -114,6 +114,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /search [--here] <words> Find things said in earlier sessions
 /sessions              Recent sessions
 /skills [task]         Skills, and what a task matches
+/steps [<n> [save]]    How many steps one turn may take
 /think [off|low|hybrid|high | effort <level>] Show or change how the model thinks
 /tools                 Tools by group, and what is withheld
 /undo [yes]            Revert to the last checkpoint
