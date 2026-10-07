@@ -712,7 +712,10 @@ async def _compact(app: RampApp, rest: str) -> None:
         return
 
     await app.runtime.store.add_message(
-        app.session_id or "", summary_message(outcome.summary)
+        app.session_id or "",
+        summary_message(
+            outcome.summary, app.loop.tool_context.scratch_dir if app.loop is not None else None
+        ),
     )
     await app.runtime.store.hide_messages(outcome.hidden_ids)
     await app.write(

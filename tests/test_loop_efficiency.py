@@ -6,6 +6,8 @@ timings so they stay meaningful on a loaded machine.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ramp.agent.compaction import PREFIX_GROWTH, CompactionEngine
 from ramp.session.budget import Budget
 from ramp.session.message import Message, Role
@@ -167,3 +169,58 @@ class TestStreamedMarkdownIsNotRebuiltPerToken:
         await widget.flush()
 
         assert rendered[-1] == "first and the tail"
+
+
+class TestASummaryPointsAtTheScratchDirectory:
+    """One long turn re-read files 103 times, and 98 of those followed a summary that
+    had dropped the earlier read. The system prompt says to keep notes in scratch; the
+    summary is where the loss lands, so that is where it is said again."""
+
+    def test_the_summary_names_the_scratch_directory(self, tmp_path: Path) -> None:
+        from ramp.agent.compaction import summary_message
+
+        text = summary_message("**Goal:** build it", tmp_path).content
+        assert str(tmp_path) in text and "keep working notes there" in text
+        assert text.rstrip().endswith("[End of summary. Continue from here.]")
+        assert "scratch" not in summary_message("**Goal:** build it").content, "no directory, no claim"
+
+    def test_it_says_nothing_about_a_limit(self, tmp_path: Path) -> None:
+        """Told a limit was near, the model stopped and tidied up; the reminder speaks
+        about notes, never about rounds, iterations or what is left of a budget."""
+        import re
+
+        from ramp.agent.compaction import summary_message
+
+        text = summary_message("x", tmp_path).content
+        assert not re.search(r"(iteration|round)s?\s+(left|remaining)|\d+\s+of\s+\d+", text, re.I)
+
+    async def test_the_loop_stores_it_with_the_sessions_scratch(self, harness, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+        from ramp.agent.compaction import CompactionOutcome, CompactionTrigger
+        from ramp.session.budget import Budget
+        from tests.scripted import ScriptedProvider
+
+        store, build, _ = harness
+        loop = build(ScriptedProvider())
+        scratch = tmp_path / "scratch" / "s1"
+        scratch.mkdir(parents=True)
+        loop.tool_context.scratch_dir = scratch
+
+        async def compact(history, trigger):  # type: ignore[no-untyped-def]
+            return CompactionOutcome(performed=True, messages_before=12, messages_after=2, summary="**Goal:** ship")
+
+        engine = CompactionEngine(summarizer=lambda i, p: None, threshold=0.85)  # type: ignore[arg-type,return-value]
+        engine.compact = compact  # type: ignore[method-assign]
+        loop.compaction = engine
+
+        class Actor:
+            session_id = "s1"
+
+            async def publish(self, event) -> None:  # type: ignore[no-untyped-def]
+                pass
+
+        await store.create_session(session_id="s1")
+        assert await loop._maybe_compact(
+            Actor(), "s1", [], Budget(window=1000), trigger=CompactionTrigger.OVERFLOW  # type: ignore[arg-type]
+        )
+        (summary,) = [m for m in await store.get_messages("s1") if m.synthetic]
+        assert str(scratch) in summary.content

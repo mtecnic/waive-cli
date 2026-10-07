@@ -8,6 +8,12 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- A summary now says where notes survive. One long turn re-read files 103 times, and 98
+  of those followed a summary that had dropped the earlier read -- 19 summaries in 80
+  minutes, with nothing in the scratch directory that was a note. The summary that
+  replaces old history now names the session's scratch directory and says to keep
+  working notes there. It speaks only after a summary, never before one: told a limit
+  was near, the model stopped and tidied up.
 - `/steps` in the TUI: how many steps one turn may take, as a total. `/steps` shows the
   limit and how far the turn in flight has got; `/steps 1000` changes it for the session
   at once -- even mid-turn, since the limit is read at each block boundary -- and

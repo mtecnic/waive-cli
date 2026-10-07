@@ -1386,7 +1386,9 @@ class AgentLoop:
             )
             return False
 
-        await self.store.add_message(session_id, summary_message(outcome.summary))
+        await self.store.add_message(
+            session_id, summary_message(outcome.summary, self.tool_context.scratch_dir)
+        )
         await self.store.hide_messages(outcome.hidden_ids)
         await self.store.finish_compaction(
             run_id,

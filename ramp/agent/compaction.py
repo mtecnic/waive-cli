@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 from ramp.session.budget import Budget
 from ramp.session.context import TokenUsage
@@ -465,13 +466,30 @@ def render_transcript(messages: list[Message]) -> str:
     return "\n\n".join(lines)
 
 
-def summary_message(summary: str) -> Message:
+#: Said where the cost of a summary lands, after it. Not before: told a limit was near,
+#: the model stopped working and tidied up, so nothing ever says one is coming.
+SCRATCH_REMINDER = (
+    "[ramp, not the user] File contents read before this point were dropped by the "
+    "summary, and re-reading costs a step each time. Your scratch directory, {scratch}, "
+    "survives every summary: keep working notes there -- what each file holds and where, "
+    "decisions, what is left -- and read them back instead of re-reading the files."
+)
+
+
+def summary_message(summary: str, scratch: Path | None = None) -> Message:
     """The message that replaces the compacted history.
 
     Framed as a user-role note rather than a system message: a second system message
     mid-conversation confuses some local models, and it would break the frozen-prompt
     invariant that the real system message is the only one.
+
+    With ``scratch``, it also says where notes survive. A long turn in a real session
+    re-read files 103 times, and 98 of those followed a summary that had dropped the
+    earlier read -- 19 summaries in 80 minutes -- while nothing in its scratch
+    directory was a note. The system prompt says to keep notes there; a sentence that
+    arrives at the moment the loss happens is the one that is read when it matters.
     """
+    reminder = f"\n\n{SCRATCH_REMINDER.format(scratch=scratch)}" if scratch is not None else ""
     return Message(
         role=Role.USER,
         # role='user' on the wire, but flagged so nothing downstream mistakes it for
@@ -479,7 +497,7 @@ def summary_message(summary: str) -> Message:
         synthetic=True,
         content=(
             "[Earlier in this session, summarised to save context:]\n\n"
-            f"{summary}\n\n"
+            f"{summary}{reminder}\n\n"
             "[End of summary. Continue from here.]"
         ),
     )
