@@ -224,3 +224,71 @@ class TestASummaryPointsAtTheScratchDirectory:
         )
         (summary,) = [m for m in await store.get_messages("s1") if m.synthetic]
         assert str(scratch) in summary.content
+
+
+class TestASummaryFitsTheSummariser:
+    """Measured, main can run a 262,144-token window while the summariser is a
+    65,536-token box, and the whole-transcript path sent everything older than the kept
+    tail in one request. A transcript too big for the summariser now goes through it in
+    pieces -- a summary of the first, the rest folded in -- and nothing is cut."""
+
+    @staticmethod
+    def big(n: int) -> list[Message]:
+        return [
+            Message(role=Role.USER if i % 2 == 0 else Role.ASSISTANT, content=f"m{i}:" + "word " * 400, id=i + 1)
+            for i in range(n)
+        ]
+
+    def test_pieces_fit_and_keep_order(self) -> None:
+        from ramp.agent.compaction import _pieces, render_transcript
+        from ramp.session.context import estimate_tokens
+
+        messages = self.big(30)
+        pieces = _pieces(messages, 3_000, summary_room=500)
+        assert len(pieces) > 1
+        assert [m for p in pieces for m in p] == messages, "in order, none dropped"
+        assert all(estimate_tokens(render_transcript(p)) <= 2_500 for p in pieces)
+        assert _pieces(messages, None, summary_room=500) == [messages]
+
+    def test_a_message_bigger_than_the_room_is_passed_on_alone(self) -> None:
+        from ramp.agent.compaction import _pieces
+
+        huge = Message(role=Role.USER, content="x " * 20_000, id=1)
+        assert _pieces([huge, *self.big(2)], 1_000, summary_room=100)[0] == [huge]
+
+    async def test_compaction_never_sends_more_than_the_summariser_takes(self) -> None:
+        from ramp.agent.compaction import SUMMARY_PROMPT, UPDATE_PROMPT, CompactionTrigger
+        from ramp.session.context import estimate_tokens
+
+        seen: list[tuple[str, int, str]] = []
+
+        async def summarise(instructions: str, payload: str) -> str:
+            kind = "summary" if instructions == SUMMARY_PROMPT else "update" if instructions == UPDATE_PROMPT else "?"
+            seen.append((kind, estimate_tokens(payload), payload))
+            return "**Goal:** " + "running summary. " * 40
+
+        async def limit() -> int:
+            return 4_000
+
+        engine = CompactionEngine(summarizer=summarise, threshold=0.85, input_limit=limit)
+        messages = self.big(60)
+        outcome = await engine.compact(messages, CompactionTrigger.OVERFLOW)
+        assert outcome.performed
+        assert len(seen) > 1 and seen[0][0] == "summary" and {k for k, _, _ in seen[1:]} == {"update"}
+        assert max(size for _, size, _ in seen) <= 4_000 + 500, "every request fits, trailer aside"
+        folded = "".join(p for _, _, p in seen)
+        older = [m for m in messages if m.id in set(outcome.hidden_ids)]  # what was summarised away
+        assert all(f"m{m.id - 1}:" in folded for m in older), "every summarised message was read"
+
+    async def test_without_a_limit_it_is_one_request_as_before(self) -> None:
+        from ramp.agent.compaction import CompactionTrigger
+
+        calls = 0
+
+        async def summarise(_i: str, _p: str) -> str:
+            nonlocal calls
+            calls += 1
+            return "**Goal:** " + "summary. " * 40
+
+        await CompactionEngine(summarizer=summarise, threshold=0.85).compact(self.big(60), CompactionTrigger.OVERFLOW)
+        assert calls == 1

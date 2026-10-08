@@ -25,7 +25,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ramp.session.budget import Budget
-from ramp.session.context import TokenUsage
+from ramp.session.context import TokenUsage, estimate_tokens
 from ramp.session.message import Message, Role
 from ramp.util.log import get_logger
 
@@ -195,10 +195,14 @@ class CompactionEngine:
         *,
         threshold: float = 0.85,
         keep_recent: int = KEEP_RECENT,
+        input_limit: Callable[[], Awaitable[int | None]] | None = None,
     ) -> None:
         self.summarizer = summarizer
         self.threshold = threshold
         self.keep_recent = keep_recent
+        #: Tokens of transcript the summariser can take in one request, asked fresh each
+        #: time because its window is measured and can change. None: no limit known.
+        self.input_limit = input_limit
         #: Envelope of the most recent summarising request, for the durability record.
         self.last_call: CompactionCall | None = None
         self._prefix_summary: str = ""
@@ -210,6 +214,37 @@ class CompactionEngine:
         #: succeed on retry: the input is the thing that does not fit.
         self._prefix_failed: set[int] = set()
         self._background: asyncio.Task[None] | None = None
+
+    async def _summarise(
+        self, messages: list[Message], covered: int, start: str = ""
+    ) -> str:
+        """A summary of ``messages``, folded onto ``start`` when there is one, in pieces
+        the summariser can take.
+
+        The whole-transcript path sent everything older than the kept tail in one
+        request. That was safe while the main window was capped at 65,536; measured,
+        main can run a 262,144-token window while the summariser is still a 65,536-token
+        box, and one request of main's history would not fit. The rolling update already
+        bounds its input -- one summary plus some news -- so a transcript too big for
+        the summariser goes through it piece by piece: a summary of the first piece,
+        then each later piece folded in. Nothing is cut; it costs more calls only when
+        it would otherwise have failed.
+        """
+        limit = await self.input_limit() if self.input_limit is not None else None
+        summary = start
+        done = 0
+        for piece in _pieces(messages, limit, summary_room=estimate_tokens(start) or SUMMARY_ROOM):
+            done += len(piece)
+            share = covered if done == len(messages) else max(1, covered * done // max(1, len(messages)))
+            if summary:
+                summary = await self._checked_summary(
+                    UPDATE_PROMPT, render_update(summary, piece), covered=share
+                )
+            else:
+                summary = await self._checked_summary(
+                    SUMMARY_PROMPT, render_transcript(piece), covered=share
+                )
+        return summary
 
     async def _checked_summary(
         self, instructions: str, payload: str, covered: int
@@ -287,15 +322,9 @@ class CompactionEngine:
                 delta = [
                     m for m in messages if m.id is None or m.id not in self._prefix_covers
                 ]
-                summary = await self._checked_summary(
-                    UPDATE_PROMPT,
-                    render_update(self._prefix_summary, delta),
-                    covered=len(ids),
-                )
+                summary = await self._summarise(delta, len(ids), start=self._prefix_summary)
             else:
-                summary = await self._checked_summary(
-                    SUMMARY_PROMPT, render_transcript(messages), covered=len(messages)
-                )
+                summary = await self._summarise(messages, len(messages))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -383,17 +412,13 @@ class CompactionEngine:
         try:
             if self._prefix_summary and covered:
                 if uncovered:
-                    summary = await self._checked_summary(
-                        UPDATE_PROMPT,
-                        render_update(self._prefix_summary, uncovered),
-                        covered=len(older),
+                    summary = await self._summarise(
+                        uncovered, len(older), start=self._prefix_summary
                     )
                 else:
                     summary = self._prefix_summary
             else:
-                summary = await self._checked_summary(
-                    SUMMARY_PROMPT, render_transcript(older), covered=len(older)
-                )
+                summary = await self._summarise(older, len(older))
         except SummaryRejected as first_reason:
             # The cache (or the wholesale attempt) produced garbage. Drop the cache
             # and try once from the raw messages; if that is garbage too, report an
@@ -402,9 +427,7 @@ class CompactionEngine:
             self._prefix_summary = ""
             self._prefix_covers = set()
             try:
-                summary = await self._checked_summary(
-                    SUMMARY_PROMPT, render_transcript(older), covered=len(older)
-                )
+                summary = await self._summarise(older, len(older))
             except SummaryRejected as second_reason:
                 log.error("compaction summary rejected twice: %s", second_reason)
                 return CompactionOutcome(
@@ -433,6 +456,33 @@ class CompactionEngine:
             hidden_ids=[m.id for m in older if m.id is not None],
             summary=summary.strip(),
         )
+
+
+#: Room set aside in each piece for the running summary it is folded onto, before the
+#: first summary exists to measure.
+SUMMARY_ROOM = 4_000
+
+
+def _pieces(
+    messages: list[Message], limit: int | None, *, summary_room: int
+) -> list[list[Message]]:
+    """``messages`` split, in order, into runs whose rendered transcript fits ``limit``
+    tokens alongside a summary of ``summary_room``. One run when there is no limit or
+    it all fits; a single message bigger than the room is a run of its own -- passing
+    it on beats dropping it, and a summariser that refuses it says so."""
+    if not limit or not messages:
+        return [messages]
+    room = max(1, limit - summary_room)
+    pieces: list[list[Message]] = [[]]
+    used = 0
+    for message in messages:
+        cost = estimate_tokens(render_transcript([message]))
+        if pieces[-1] and used + cost > room:
+            pieces.append([])
+            used = 0
+        pieces[-1].append(message)
+        used += cost
+    return pieces
 
 
 def render_update(summary: str, delta: list[Message]) -> str:

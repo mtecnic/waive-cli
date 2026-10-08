@@ -47,6 +47,13 @@ behind each entry and the reference it was modelled on.
   the cancel, and the abandoned read is cancelled so the connection closes. Measured
   live: 0.08 seconds. ctrl+c gets the same fix.
 
+### Fixed
+- A summary request could outgrow the summariser. Measured, the main model can run a
+  262,144-token window while the summariser is a 65,536-token box, and the fallback that
+  summarises everything older than the kept tail sent it in one request. It now goes in
+  pieces the summariser can take -- a summary of the first, each later piece folded in --
+  sized from the summariser's own measured window. Nothing is cut.
+
 ### Changed
 - The context window on a local box is measured, not assumed. It was a flat 65,536 for
   every local endpoint (`model.context_window_cap`), whatever the GPU could hold: on a box

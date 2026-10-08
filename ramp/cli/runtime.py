@@ -23,7 +23,13 @@ from typing import Any, TypeVar
 from ramp import telemetry
 from ramp.agent import worktree
 from ramp.agent.checkpoint import GitCheckpointer
-from ramp.agent.compaction import CompactionCall, CompactionEngine, build_summarizer
+from ramp.agent.compaction import (
+    SUMMARY_PROMPT,
+    UPDATE_PROMPT,
+    CompactionCall,
+    CompactionEngine,
+    build_summarizer,
+)
 from ramp.agent.delegation import (
     DelegationTask,
     Delegator,
@@ -70,6 +76,7 @@ from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
 from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
+from ramp.session.context import estimate_tokens
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.store import Session, SessionStore
 from ramp.telemetry import build_sinks
@@ -1353,9 +1360,21 @@ class Runtime:
                 messages, reserve=reserve, temperature=0.0, max_tokens=reserve
             )
 
+        async def input_limit() -> int | None:
+            """Transcript tokens the summariser can take: its window, less the summary
+            it writes and the instructions, with a margin because the estimate is by
+            characters. Resolved each time -- the window is measured, not fixed."""
+            try:
+                window = (await self.providers.resolve(model_ref, role="mechanical")).context_window
+            except Exception:  # an unreachable summariser fails on the call, not here
+                return None
+            instructions = estimate_tokens(SUMMARY_PROMPT) + estimate_tokens(UPDATE_PROMPT)
+            return max(1, int((window - reserve) * 0.85) - instructions)
+
         engine = CompactionEngine(
             summarizer=build_summarizer(complete),
             threshold=self.config.agent.compaction_threshold,
+            input_limit=input_limit,
         )
         holder.append(engine)
         return engine
