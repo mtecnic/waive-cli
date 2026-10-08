@@ -54,6 +54,15 @@ class DiscoveryResult:
     #: subagent's big-prompt/short-answer workload.
     prefill_tok_per_sec: dict[str, float] = field(default_factory=dict)
 
+    #: The KV cache the server can actually hold, in tokens -- vLLM's
+    #: `kv_cache_size_tokens`, llama.cpp's context pool. The advertised window is what one
+    #: request may ask for; this is what every request running at once has to share, and
+    #: on a small GPU it is the real limit. None when the server does not say.
+    kv_pool_tokens: int | None = None
+    #: Whether requests running at once share that pool (vLLM; llama.cpp with a unified
+    #: KV cache) or each has its own (llama.cpp with split slots).
+    kv_pool_shared: bool = True
+
     def age_seconds(self, now: float | None = None) -> float:
         return (now if now is not None else time.time()) - self.discovered_at
 
@@ -104,6 +113,8 @@ class DiscoveryResult:
                 auth_required=bool(payload.get("auth_required")),
                 tokens_per_sec=dict(payload.get("tokens_per_sec") or {}),
                 prefill_tok_per_sec=dict(payload.get("prefill_tok_per_sec") or {}),
+                kv_pool_tokens=payload.get("kv_pool_tokens"),
+                kv_pool_shared=bool(payload.get("kv_pool_shared", True)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("discarding malformed discovery cache entry: %s", exc)

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -214,13 +215,17 @@ class AutoDiscovery:
                 discovered_at=time.time(),
                 error="answered /v1/models but serves none",
             )
+        server = _guess_server(models)
+        pool, shared = await measure_kv_pool(client, url, server)
         return DiscoveryResult(
             address=url,
             healthy=True,
             models=models,
-            server=_guess_server(models),
+            server=server,
             discovered_at=time.time(),
             latency_ms=round(latency, 1),
+            kv_pool_tokens=pool,
+            kv_pool_shared=shared,
         )
 
     async def refresh(self, address: str) -> DiscoveryResult:
@@ -417,6 +422,52 @@ class AutoDiscovery:
 #: `owned_by` as each server spells itself. Cheaper and more reliable than inferring
 #: from the shape of the payload, and it is already in the response we parse.
 _OWNERS = {"vllm": "vllm", "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp"}
+
+
+_VLLM_KV_TOKENS = re.compile(r'^vllm:cache_config_info\{[^}]*\bkv_cache_size_tokens="(\d+)"', re.M)
+
+
+async def measure_kv_pool(
+    client: httpx.AsyncClient, url: str, server: str | None
+) -> tuple[int | None, bool]:
+    """How many tokens of KV cache the server really has, and whether requests share it.
+
+    The advertised window is what one request may ask for, not what the GPU can hold
+    once other requests are running. ramp used to stand in a flat 65,536 cap for that
+    unknown -- safe, and on a box whose cache holds 2,129,742 tokens (eight full
+    262,144-token requests at once, measured) it threw three quarters of the window
+    away and summarised a long turn every four minutes. Both servers that matter say
+    the real number; this reads it. Never raises: a server that does not answer is a
+    server that did not say, and the caller keeps its fallback.
+
+    - vLLM: `kv_cache_size_tokens` on the `vllm:cache_config_info` metric, one pool
+      shared by every running request.
+    - llama.cpp: `/slots` gives each slot's context. Slots that each report the whole
+      `n_ctx` share one unified pool; slots whose contexts add up to `n_ctx` are split,
+      each its own.
+    """
+    try:
+        if server == "vllm":
+            response = await client.get(f"{url}/metrics")
+            match = _VLLM_KV_TOKENS.search(response.text) if response.status_code == 200 else None
+            return (int(match.group(1)), True) if match else (None, True)
+        if server == "llama.cpp":
+            props = (await client.get(f"{url}/props")).json()
+            total = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
+            slots_response = await client.get(f"{url}/slots")
+            slots = slots_response.json() if slots_response.status_code == 200 else None
+            if not total:
+                return None, True
+            if not isinstance(slots, list) or not slots:
+                # `/slots` can be switched off; one slot is unambiguous without it.
+                return (total, True) if props.get("total_slots") == 1 else (None, True)
+            per_slot = [int(s.get("n_ctx") or 0) for s in slots if isinstance(s, dict)]
+            if per_slot and all(n == total for n in per_slot):
+                return total, True
+            return (max(per_slot), False) if per_slot else (None, True)
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+        log.debug("could not read KV capacity from %s: %s", url, exc)
+    return None, True
 
 
 def _guess_server(models: Sequence[ModelInfo]) -> str | None:

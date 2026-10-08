@@ -33,11 +33,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "model.max_response_tokens": "Ceiling on one response, reasoning included.",
     "model.context_window_cap": (
-        "Context window RAMP budgets against, in tokens. Defaults to 65,536: RAMP "
-        "compacts and caps max_tokens against this, not the server's full "
-        "max_model_len, so one request cannot exhaust a shared endpoint. 0 disables "
-        "the cap and trusts the advertised window. A per-provider context_window "
-        "overrides it for that endpoint."
+        "Hard cap on the context window RAMP budgets against on a local box, in "
+        "tokens. Unset (the default) measures each box's KV cache and fits within it, "
+        "falling back to 65,536 where the server does not report one. 0 trusts the "
+        "advertised window. A per-provider context_window overrides it."
     ),
     "model.reasoning": "How often the model thinks: off | low | hybrid | high.",
     "model.subagent": "Where subagents run. Empty keeps them on the main model.",

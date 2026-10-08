@@ -200,5 +200,19 @@ class TestTheWindowIsAnnounced:
         from tests.scripted import ScriptedProvider, run_turn, text_turn
 
         store, build, _ = harness
-        events = await run_turn(store, build(ScriptedProvider(text_turn("ok"))), "hi")
+        loop = build(ScriptedProvider(text_turn("ok")))
+        loop.providers._discovered["test"].kv_pool_tokens = 10_000_000  # room to spare
+        events = await run_turn(store, loop, "hi")
         assert not [e for e in events if isinstance(e, ev.StatusEvent) and "window" in e.text]
+
+    async def test_a_reduced_window_is_said_once_as_information(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """A box that does not report its KV cache keeps the 65,536 fallback -- an
+        ordinary thing, so it is said once, as information, with the reason."""
+        from ramp.session import events as ev
+        from tests.scripted import ScriptedProvider, run_turn, text_turn
+
+        store, build, _ = harness
+        events = await run_turn(store, build(ScriptedProvider(text_turn("ok"))), "hi")
+        said = [e for e in events if isinstance(e, ev.StatusEvent) and "of its 100,000-token window" in e.text]
+        assert len(said) == 1 and said[0].level == "info"
+        assert "does not report its KV cache" in said[0].text

@@ -391,8 +391,8 @@ class AgentLoop:
     ) -> ev.TurnComplete:
         session_id = actor.session_id
         resolved = await self.providers.resolve(self.model_ref, role=self.role)
-        for warning in self._window_warnings(resolved):
-            await actor.publish(ev.StatusEvent(warning, "warning"))
+        for text, level in self._window_warnings(resolved):
+            await actor.publish(ev.StatusEvent(text, level))
         # Before the build, which freezes on its first call. What the ref resolved to is
         # only known here, and it is the same for every later turn of the session.
         self.context_builder.served_model = resolved.ref
@@ -856,7 +856,7 @@ class AgentLoop:
             return self.max_response_tokens
         return budgeting.response_ceiling(resolved.context_window, resolved.max_output)
 
-    def _window_warnings(self, resolved: ResolvedModel) -> list[str]:
+    def _window_warnings(self, resolved: ResolvedModel) -> list[tuple[str, str]]:
         """What the user should know about this model's window, once per session.
 
         Both were log lines only, and both change what the agent can do: an unmeasured
@@ -866,19 +866,29 @@ class AgentLoop:
         if resolved.ref in self._windows_announced:
             return []
         self._windows_announced.add(resolved.ref)
-        notes = []
+        notes: list[tuple[str, str]] = []
         if not resolved.context_window_measured:
-            notes.append(
+            notes.append((
                 f"{resolved.ref}: the server does not report its context window, so ramp "
                 f"is assuming {resolved.context_window:,} tokens. Set `context_window` on "
-                f"provider {resolved.provider!r} to the size the server really loads."
-            )
+                f"provider {resolved.provider!r} to the size the server really loads.",
+                "warning",
+            ))
+        if resolved.window_basis and resolved.advertised_window:
+            # Info, not a warning: a box that does not report its cache is ordinary
+            # (Ollama, older vLLM). Said once so a reduced window is never silent.
+            notes.append((
+                f"{resolved.ref}: using {resolved.context_window:,} of its "
+                f"{resolved.advertised_window:,}-token window -- {resolved.window_basis}.",
+                "info",
+            ))
         if self.max_response_tokens <= 0 and budgeting.small_window(resolved.context_window):
-            notes.append(
+            notes.append((
                 f"{resolved.ref}: a {resolved.context_window:,}-token window leaves "
                 f"{self._response_ceiling(resolved):,} tokens per reply, so a large file "
-                "written in one call may be cut off. 65,536 or more works best."
-            )
+                "written in one call may be cut off. 65,536 or more works best.",
+                "warning",
+            ))
         return notes
 
     async def _maybe_demote(

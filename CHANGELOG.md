@@ -48,6 +48,16 @@ behind each entry and the reference it was modelled on.
   live: 0.08 seconds. ctrl+c gets the same fix.
 
 ### Changed
+- The context window on a local box is measured, not assumed. It was a flat 65,536 for
+  every local endpoint (`model.context_window_cap`), whatever the GPU could hold: on a box
+  whose KV cache holds 2,129,742 tokens it spent a quarter of a 262,144 window and
+  summarised a long turn every four minutes, and on a small GPU the same number could be
+  too much. Discovery now reads the real pool -- vLLM's `kv_cache_size_tokens` on
+  `/metrics`, llama.cpp's on `/props` and `/slots` -- and the window is the advertised
+  one or the pool shared among ramp's own requests on that box, whichever is smaller.
+  The session and `ramp doctor` say when and why it is smaller. A box that reports
+  neither keeps 65,536. `model.context_window_cap` now defaults to unset (measure); a
+  number set explicitly is still a hard cap.
 - Pre-launch housekeeping: module headers, README and docs wording, a refreshed skill
   link, a notices file in the package, and stale paths and docstrings brought in line
   with the code.

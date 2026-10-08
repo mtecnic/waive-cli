@@ -694,13 +694,18 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 `context/skills.py`.
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
-advertised window. On a local endpoint, `model.context_window_cap` is what the budget
-actually spends against, and it defaults to 65,536 — deliberate, because a client
-sharing a box cannot see its KV-cache headroom, and also surprising on a 262,144-token
-box: raise it, or set a per-provider `context_window`, to use the whole window. Hosted
-endpoints are never capped. Where a number had to be estimated the UI marks it with `~`
-rather than presenting an estimate as a measurement. *Evidence:* `provider/endpoint.py`,
-`provider/registry.py`.
+advertised window — but on a local box the advertised window is not the limit; the KV
+cache is, shared by every request running at once. ramp reads it: vLLM reports
+`kv_cache_size_tokens` on `/metrics`, llama.cpp its context pool on `/props` and
+`/slots`. The window is the advertised one, or the pool divided among ramp's own
+requests that can land on that box — main, the summariser, subagents — whichever is
+smaller, and the session says so when it is smaller. A box that reports neither stays
+at 65,536, once the fixed cap for every local box: on one whose cache holds 2,129,742
+tokens that spent a quarter of a 262,144 window and summarised a long turn every four
+minutes. `model.context_window_cap` is a hard cap if set, and a per-provider
+`context_window` overrides both. Hosted endpoints are never capped. Where a number had
+to be estimated the UI marks it with `~`. *Evidence:* `provider/discovery.py`
+(`measure_kv_pool`), `provider/registry.py`.
 
 **One place answers "does this fit?".** Every site that builds a request costs it in
 one module, because the alternative was each site deciding for itself and most not
@@ -714,9 +719,8 @@ at about 90 %. Estimating overshot the real payload by 42 %, and that slack came
 the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 
 **`max_tokens` is derived from the window** — from the budget's window, so the
-`context_window_cap` above feeds it. A quarter of that, capped at 65,536 and at the
-model's own output limit when its provider reports one (so 16,384 under the default
-cap), and the same number the budget reserves — an accounting that reserves one figure
+window above feeds it. A quarter of that, capped at 65,536 and at the model's own
+output limit when its provider reports one, and the same number the budget reserves — an accounting that reserves one figure
 while the request asks for another is fiction. It used to be floored at 16,384, which on
 an 8,192-token window reserved more than the window; below 64k ramp now says so instead.
 *Evidence:* across 5,949 recorded tool calls the largest `write_file` carried 38,762

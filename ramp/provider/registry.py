@@ -36,6 +36,10 @@ log = get_logger(__name__)
 # over-estimating produces a hard context-overflow error mid-task.
 FALLBACK_CONTEXT_WINDOW = 8192
 
+#: The window ramp stays within on a local box whose KV cache it cannot measure. It was
+#: the cap for every local box; now only the unmeasurable ones. See `_ceiling`.
+UNMEASURED_CAP = 65_536
+
 
 @dataclass(slots=True)
 class ResolvedModel:
@@ -49,6 +53,10 @@ class ResolvedModel:
     #: The largest response the model will produce, when its listing says -- hosted
     #: providers cap it apart from the window. `None` for local servers.
     max_output: int | None = None
+    #: What the server advertised for one request, when it said.
+    advertised_window: int | None = None
+    #: Why `context_window` is below that, in a sentence; empty when it is not.
+    window_basis: str = ""
     #: Which role asked for this. Carried on the resolution rather than threaded through
     #: `stream`/`complete` as a parameter, because every call site already passes a
     #: ResolvedModel and none of them should have to learn a new argument.
@@ -343,23 +351,14 @@ class ProviderRegistry:
         override = configured.context_window if configured else None
         measured = window is not None
 
+        advertised = window if window is not None else FALLBACK_CONTEXT_WINDOW
+        basis = ""
         if override is not None:
             # An explicit per-provider `context_window` is a deliberate decision -- the
-            # operator opted in (or out) for this endpoint. It wins over the cap so a
-            # dedicated single-client box can run its full advertised window.
+            # operator opted in (or out) for this endpoint. It wins over everything.
             context_window = override
         else:
-            advertised = window if window is not None else FALLBACK_CONTEXT_WINDOW
-            # Local endpoints only. The cap exists because a client sharing a box cannot
-            # see the current KV-cache headroom, and a request filling the advertised
-            # window faulted a single-GPU vLLM engine in the field. A hosted provider has
-            # no such engine to fault -- it does its own admission control -- so capping
-            # Anthropic's 200k to 65,536 applies a rationale that cannot hold there, and
-            # costs three quarters of a window somebody is paying for.
-            cap = self.config.model.context_window_cap or 0
-            if not is_local_address(endpoint.url):
-                cap = 0
-            context_window = min(advertised, cap) if cap > 0 else advertised
+            context_window, basis = self._ceiling(provider_name, endpoint, result, advertised)
             if not measured:
                 log.warning(
                     "no context window reported for %s/%s; assuming %d",
@@ -367,15 +366,10 @@ class ProviderRegistry:
                     model_id,
                     FALLBACK_CONTEXT_WINDOW,
                 )
-            elif window is not None and 0 < cap < window:
+            elif basis:
                 log.info(
-                    "capping %s/%s budget window %s -> %s (model.context_window_cap; "
-                    "set it to 0 or a per-provider context_window to use the full %s)",
-                    provider_name,
-                    model_id,
-                    f"{window:,}",
-                    f"{context_window:,}",
-                    f"{window:,}",
+                    "%s/%s budget window %s of %s: %s",
+                    provider_name, model_id, f"{context_window:,}", f"{advertised:,}", basis,
                 )
 
         return ResolvedModel(
@@ -386,7 +380,72 @@ class ProviderRegistry:
             context_window_measured=measured or override is not None,
             max_output=max_output,
             role=role,
+            advertised_window=window,
+            window_basis=basis,
         )
+
+    def _ceiling(
+        self,
+        provider_name: str,
+        endpoint: Endpoint,
+        result: DiscoveryResult | None,
+        advertised: int,
+    ) -> tuple[int, str]:
+        """The window ramp may actually spend on ``endpoint``, and why, if not all of it.
+
+        The advertised window is what one request may ask for. On a local box what
+        matters is the KV cache, shared by every request running at once -- a request
+        filling the advertised window faulted a single-GPU vLLM engine in the field.
+        ramp used to answer that with a flat 65,536 for every local box: safe, and on
+        one whose cache holds 2,129,742 tokens it spent a quarter of a 262,144 window
+        and summarised a long turn every four minutes. Now the cache is measured
+        (`discovery.measure_kv_pool`) and divided among ramp's own requests that can
+        land on the box at once. The flat number survives only where nothing can be
+        measured, and an explicit `model.context_window_cap` still wins.
+
+        Hosted endpoints are never capped: they do their own admission control, and
+        capping Anthropic's 200k to 65,536 cost a window somebody was paying for.
+        """
+        if not is_local_address(endpoint.url):
+            return advertised, ""
+        cap = self.config.model.context_window_cap
+        if cap is not None:
+            if 0 < cap < advertised:
+                return cap, f"model.context_window_cap is {cap:,}"
+            return advertised, ""
+        pool = result.kv_pool_tokens if result is not None and result.healthy else None
+        if pool:
+            sharers = self._sharers(provider_name) if result is not None and result.kv_pool_shared else 1
+            fits = pool // sharers
+            if fits < advertised:
+                return fits, (
+                    f"its KV cache holds {pool:,} tokens, shared by up to {sharers} of "
+                    "ramp's requests at once"
+                )
+            return advertised, ""
+        if advertised > UNMEASURED_CAP:
+            return UNMEASURED_CAP, (
+                "the server does not report its KV cache size, so ramp stays at "
+                f"{UNMEASURED_CAP:,}; a per-provider context_window raises it"
+            )
+        return advertised, ""
+
+    def _sharers(self, provider_name: str) -> int:
+        """How many of ramp's own requests can run on ``provider_name`` at once.
+
+        The main loop, the summariser, and up to `agent.max_subagents` subagents --
+        counted for the roles whose primary is on this provider. With no role tree and
+        one provider, every role lands on it.
+        """
+        sole = len(self.config.providers) == 1
+
+        def on_it(role: str) -> bool:
+            ref = self.config.model.primary(role)
+            return ref.partition("/")[0] == provider_name if ref else sole
+
+        count = (1 if on_it("main") else 0) + (1 if on_it("mechanical") else 0)
+        count += self.config.agent.max_subagents if on_it("subagent") else 0
+        return max(count, 1)
 
     # --- chat ----------------------------------------------------------------------
 

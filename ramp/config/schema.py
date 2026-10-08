@@ -162,7 +162,10 @@ class ModelConfig(BaseModel):
     # Below it the cap is a no-op (a 16k or 32k endpoint is untouched). Set 0, or a
     # larger number, or a per-provider `context_window`, to run a dedicated endpoint at
     # its full advertised window.
-    context_window_cap: int = 65_536
+    # Unset: measure each local box's KV cache and fit within it (`registry._ceiling`),
+    # falling back to 65,536 where the server does not say. A number is a hard cap; 0 is
+    # none. It was a flat 65,536 for every local box, measured or not.
+    context_window_cap: int | None = None
     # Ceiling on one response, reasoning included, and the room the context budget sets
     # aside for it. The request used to carry no `max_tokens` at all, so the server
     # applied its own default -- the whole remaining window, 262,144 tokens on the

@@ -746,7 +746,9 @@ class TestTheProjectBudgetFollowsTheMeasuredWindow:
         from ramp.provider.registry import ProviderRegistry
 
         config = Config(
-            model=ModelConfig(roles={"main": ["lan/qwen"]}),
+            # Set explicitly: the default is now "measure", and these tests are about a
+            # cap that is set and does not decide the project budget.
+            model=ModelConfig(roles={"main": ["lan/qwen"]}, context_window_cap=65_536),
             providers=[
                 ProviderConfig(name=name, url=f"http://192.0.2.{20 + i}:8000")
                 for i, name in enumerate(windows)

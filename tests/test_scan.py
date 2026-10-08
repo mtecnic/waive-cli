@@ -92,7 +92,8 @@ class TestStagedScan:
         asked: list[int] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
-            asked.append(request.url.port or 0)
+            if request.url.path == "/v1/models":  # the capacity read after it is not a probe
+                asked.append(request.url.port or 0)
             return httpx.Response(200, json=models_payload())
 
         async with listening() as (open_port, closed_port):

@@ -203,7 +203,8 @@ class TestAutoDiscovery:
 
         def handler(request: httpx.Request) -> httpx.Response:
             nonlocal calls
-            calls += 1
+            if request.url.path == "/v1/models":  # not the KV-capacity read that follows
+                calls += 1
             return httpx.Response(200, json=models_payload())
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))

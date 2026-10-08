@@ -109,6 +109,8 @@ def check_window(resolved: ResolvedModel, role: str) -> Check:
     window = resolved.context_window
     reply = budgeting.response_ceiling(window, resolved.max_output)
     where = f"{resolved.ref} · {window:,} tokens, {reply:,} per reply"
+    if resolved.window_basis and resolved.advertised_window:
+        where += f" (of {resolved.advertised_window:,}: {resolved.window_basis})"
     if not resolved.context_window_measured:
         return Check(
             "warn", role,
