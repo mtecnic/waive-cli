@@ -24,6 +24,23 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- A subagent that runs out of time reports what it found. 50 subagents across 18 of 59
+  delegations had been killed at the deadline, and the parent got `[failed: subagent
+  exceeded 300s]` with its own question echoed back -- one a second after writing a
+  finished 168-line report into scratch. The runner now keeps the deadline: it stops the
+  step in flight, asks once with no tools for a concise report (streamed, and kept if
+  the time for it runs out mid-answer), and names every file the subagent wrote to
+  scratch, finished or not. A report that is a repetition loop is discarded rather than
+  passed on. The timeout had two defaults (600 in code, 300 in config); there is one.
+- The JavaScript syntax check flagged every ES module. It piped the file to `node
+  --check -`, which reads stdin as CommonJS, and reported stderr's last line -- Node's
+  version banner -- so all 104 warnings ever logged read "syntax error: Node.js
+  v24.18.0", on valid files. `.mjs`, and `.js` under a `"type": "module"` package, are
+  now checked as modules, and a real error names its line and message.
+- `delegate` accepts goals written as objects (`{"goal": ..., "context": ...}`), folding
+  every field into the question, where it refused all of them and the model reissued
+  the whole delegation.
+- A stopped turn records what stopped it: `cancelled by user (esc)` or `(ctrl+c)`.
 - The TUI crashed with `MarkupError: Expected markup value` when a model's own text
   contained square brackets in a form Textual reads as a tag -- a shell command with
   `args: ["--no-sandbox","--autoplay-policy=no-user-gesture-required"]` took a session

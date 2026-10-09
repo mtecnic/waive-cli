@@ -717,9 +717,11 @@ class TestEscapeStopsWhatIsRunning:
     class Actor:
         def __init__(self) -> None:
             self.cancels = 0
+            self.reasons: list[str] = []
 
-        async def request_cancel(self) -> None:
+        async def request_cancel(self, reason: str = "cancelled by user") -> None:
             self.cancels += 1
+            self.reasons.append(reason)
 
         async def stop(self) -> None:  # the app stops its actor on exit
             pass
@@ -734,6 +736,7 @@ class TestEscapeStopsWhatIsRunning:
             await pilot.press("escape")
             await pilot.pause()
             assert actor.cancels == 1
+            assert actor.reasons == ["cancelled by user (esc)"], "the record says which key"
             assert app.prompt.text == "and then add a test", "the next prompt survives a stop"
             assert app.is_running
             app._busy = False
@@ -852,3 +855,26 @@ async def test_raising_the_limit_mid_turn_lets_that_turn_continue(harness) -> No
     loop = build(provider, max_iterations=2, max_extensions=0, auto_extend=True)
     events = await run_turn(store, loop, "read it a few times")
     assert events[-1].text == "finished", "the turn ran past its original ceiling of 2"
+
+
+async def test_ctrl_c_records_itself_too(runtime: Runtime) -> None:
+    app = RampApp(runtime)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        actor = TestEscapeStopsWhatIsRunning.Actor()
+        app.actor, app._busy = actor, True  # type: ignore[assignment]
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert actor.reasons == ["cancelled by user (ctrl+c)"]
+        app._busy = False
+
+
+async def test_the_actor_keeps_the_reason_for_the_turns_record() -> None:
+    from ramp.session.actor import SessionActor
+
+    async def never(*_a, **_k):  # type: ignore[no-untyped-def]
+        return None
+
+    actor = SessionActor("s1", never)  # type: ignore[arg-type]
+    await actor.request_cancel("cancelled by user (esc)")
+    assert actor.cancel_reason == "cancelled by user (esc)" and actor.cancel_token.is_set()

@@ -1029,3 +1029,163 @@ class TestTeardownSettlesTheInbox:
             assert (await cursor.fetchone())[0] == 0, "the prompt row must be settled"
         finally:
             await runtime.aclose()
+
+
+class TestAGoalWrittenAsAnObject:
+    """A model passed `goals` as objects -- `{"goal": ..., "context": ..., "pattern":
+    ..., "target": ...}` -- got `invalid_arguments` on all three, and reissued the whole
+    delegation. The shape is from that session."""
+
+    def test_it_is_folded_into_the_question_with_nothing_dropped(self) -> None:
+        from ramp.tool.builtin.delegate import DelegateInput
+
+        args = {
+            "goals": [
+                {"context": "a three.js game", "goal": "Recover the deleted ocean shader", "pattern": "vec2", "target": "src/render/ocean.ts"},
+                {"goal": "Does a loaded save restore the ship position?"},
+                "Which keys does the input handler bind?",
+            ]
+        }
+        goals = DelegateInput.model_validate(args).goals
+        assert goals[0].startswith("Recover the deleted ocean shader")
+        for kept in ("context: a three.js game", "pattern: vec2", "target: src/render/ocean.ts"):
+            assert kept in goals[0]
+        assert goals[1] == "Does a loaded save restore the ship position?"
+        assert goals[2] == "Which keys does the input handler bind?"
+
+    def test_an_object_with_no_question_still_fails_clearly(self) -> None:
+        import pydantic
+
+        from ramp.tool.builtin.delegate import DelegateInput
+
+        with pytest.raises(pydantic.ValidationError):
+            DelegateInput.model_validate({"goals": [{"pattern": "vec2"}]})
+
+
+class TestASubagentThatRunsOutOfTimeStillReports:
+    """50 subagents over 18 delegations were killed at the deadline, and the parent got
+    `[failed: subagent exceeded 300s]` and its own goal back. One had written a finished
+    168-line report into scratch a second before. The runner now keeps the deadline:
+    it stops the step in flight, asks once with no tools, and names what was written."""
+
+    async def test_findings_and_the_report_come_back(self, repo: Path, isolated_home: Path, tmp_path: Path) -> None:
+        import asyncio
+        import json as _json
+
+        import httpx
+
+        from ramp.agent.delegation import Delegator, render
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.request import ModelInfo
+        from tests.scripted import text_turn, tool_turn
+
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.lan\nagent:\n  delegate_timeout: 1.5\n"
+        )
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        report = scratch / "report.md"
+        asked: list[dict] = []  # type: ignore[type-arg]
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "m", "max_model_len": 100000}]})
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"count": 100})
+            body = _json.loads(request.content)
+            asked.append(body)
+            if len(asked) == 1:
+                return httpx.Response(200, content=tool_turn(("c1", "write_file", {"path": str(report), "content": "# findings\nship spawns at 12,34\n"})))
+            if len(asked) == 2:
+                await asyncio.sleep(30)  # the step that would have run past the deadline
+            return httpx.Response(200, content=text_turn("The ship spawns aground at 12,34; details in report.md."))
+
+        rt = await Runtime.create(workdir=repo, home=isolated_home)
+        try:
+            rt.providers._endpoints["test"]._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            rt.providers._discovered["test"] = DiscoveryResult(
+                address="http://test.lan", healthy=True, models=[ModelInfo(id="m", context_window=100000)]
+            )
+            delegator = Delegator(rt.subagent_runner(scratch), timeout=60)
+            result = await delegator.delegate(DelegationTask(goal="why is the ship stuck?"))
+        finally:
+            await rt.aclose()
+
+        assert report.is_file(), "the subagent's write landed in scratch"
+        assert result.ok and result.partial
+        assert "aground at 12,34" in result.summary
+        assert result.scratch_files == [str(report.resolve())]
+        # No tools at all: `tool_choice: none` with the tools kept produced degenerate
+        # output on vLLM under concurrent requests.
+        assert "tools" not in asked[-1] and "tool_choice" not in asked[-1]
+        assert "Time is up" in asked[-1]["messages"][-1]["content"]
+        rendered = render([result])
+        assert "ran out of time" in rendered and str(report.resolve()) in rendered
+        assert "[failed" not in rendered
+
+
+class TestTheFinalWordIsKeptHonest:
+    def test_a_repetition_loop_is_not_a_report(self) -> None:
+        """Measured live: a fast model with thinking off answered one subagent's history
+        with "ductductduct..." on every attempt, while a 27B answered the same request
+        cleanly. A loop compresses to ~0.015 of its size; prose and code sit near 0.5,
+        and even a list of sixty file paths at 0.185."""
+        from ramp.cli.runtime import degenerate
+
+        assert degenerate("!" + "duct" * 400)
+        assert not degenerate("\n".join(f"- src/render/file{i}.ts:{i * 10}" for i in range(60)))
+        assert not degenerate(Path(__file__).read_text()[:3000])
+        assert not degenerate("ok " * 50), "too short to judge"
+
+    async def test_an_answer_cut_off_by_the_budget_is_kept(
+        self, repo: Path, isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The final word is streamed: one measured live took 58 s, and a budget that
+        threw away an answer half-written returned nothing three times running."""
+        import asyncio
+        import json as _json
+
+        import httpx
+
+        from ramp.agent.delegation import Delegator
+        from ramp.cli import runtime as runtime_module
+        from ramp.provider.cache import DiscoveryResult
+        from ramp.provider.request import ModelInfo
+        from tests.scripted import chunk, tool_turn
+
+        monkeypatch.setattr(runtime_module, "final_word_budget", lambda deadline: 1.0)
+        (isolated_home / "config.yaml").write_text(
+            "providers:\n  - name: test\n    url: http://test.lan\nagent:\n  delegate_timeout: 1.0\n"
+        )
+        calls = 0
+
+        async def slow_answer():  # type: ignore[no-untyped-def]
+            yield chunk({"role": "assistant", "content": ""}).encode()
+            yield chunk({"content": "The save restores lat/lon at state.ts:82"}).encode()
+            await asyncio.sleep(30)  # still writing when the budget runs out
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "m", "max_model_len": 100000}]})
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"count": 100})
+            calls += 1
+            body = _json.loads(request.content)
+            if "tools" in body and calls == 1:
+                return httpx.Response(200, content=tool_turn(("c1", "terminal", {"command": "sleep 30"})))
+            if "tools" in body:
+                await asyncio.sleep(30)
+            return httpx.Response(200, content=slow_answer())
+
+        rt = await Runtime.create(workdir=repo, home=isolated_home)
+        try:
+            rt.providers._endpoints["test"]._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            rt.providers._discovered["test"] = DiscoveryResult(
+                address="http://test.lan", healthy=True, models=[ModelInfo(id="m", context_window=100000)]
+            )
+            result = await Delegator(rt.subagent_runner(tmp_path), timeout=60).delegate(DelegationTask(goal="g"))
+        finally:
+            await rt.aclose()
+        assert result.partial
+        assert "state.ts:82" in result.summary and "[cut off" in result.summary

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -81,13 +82,23 @@ def _validate_with_node(path: Path, text: str) -> SyntaxIssue | None:
 
     Only plain JS is checked: ``node --check`` does not understand TypeScript or JSX
     and would report false errors on valid code.
+
+    The text goes in on stdin, and stdin is CommonJS unless told otherwise -- so every
+    ES module failed on its first ``import``, and the message kept was stderr's last
+    line, Node's version banner. All 104 JavaScript warnings in one machine's log read
+    "syntax error: Node.js v24.18.0", on files ``node --check <file>`` passes; the
+    model was shown it 25 times in one session. The module type is now the file's own
+    (`_is_module`), and the message is the error and its line.
     """
     if path.suffix.lower() not in (".js", ".mjs", ".cjs"):
         return None
 
+    command = ["node", "--check"]
+    if _is_module(path):
+        command.append("--input-type=module")
     try:
         proc = subprocess.run(
-            ["node", "--check", "-"],
+            [*command, "-"],
             input=text,
             capture_output=True,
             text=True,
@@ -98,8 +109,36 @@ def _validate_with_node(path: Path, text: str) -> SyntaxIssue | None:
 
     if proc.returncode == 0:
         return None
-    first = (proc.stderr or "").strip().split("\n")
-    return SyntaxIssue("JavaScript", first[-1] if first else "invalid syntax")
+    return _node_issue(proc.stderr or "")
+
+
+_NODE_WHERE = re.compile(r"^\[stdin\]:(\d+)\s*$", re.M)
+_NODE_ERROR = re.compile(r"^(\w*Error): (.+)$", re.M)
+
+
+def _node_issue(stderr: str) -> SyntaxIssue:
+    """The error and its line out of ``node --check`` stderr: ``[stdin]:N``, the source
+    line and a caret, ``SyntaxError: ...``, a stack, and Node's version banner last."""
+    where = _NODE_WHERE.search(stderr)
+    error = _NODE_ERROR.search(stderr)
+    message = f"{error.group(1)}: {error.group(2).strip()}" if error else "invalid syntax"
+    return SyntaxIssue("JavaScript", message, int(where.group(1)) if where else None)
+
+
+def _is_module(path: Path) -> bool:
+    """Whether Node runs ``path`` as an ES module: ``.mjs`` always, ``.cjs`` never, and a
+    ``.js`` when the nearest ``package.json`` says ``"type": "module"``."""
+    suffix = path.suffix.lower()
+    if suffix in (".mjs", ".cjs"):
+        return suffix == ".mjs"
+    for directory in path.resolve().parents:
+        manifest = directory / "package.json"
+        if manifest.is_file():
+            try:
+                return json.loads(manifest.read_text(encoding="utf-8")).get("type") == "module"
+            except (OSError, ValueError, AttributeError):
+                return False
+    return False
 
 
 @dataclass(slots=True)

@@ -584,7 +584,7 @@ class RampApp(App[None]):
         released = self._release_pending_asks()
         if released:
             await self.write(f"dismissed {released} unanswered question(s)", "warning")
-        if not await self._stop_in_flight():
+        if not await self._stop_in_flight("ctrl+c"):
             self.exit()
 
     async def action_stop(self) -> None:
@@ -598,21 +598,26 @@ class RampApp(App[None]):
         """
         if len(self.screen_stack) > 1 or not (self.goal_running or self._busy):
             raise SkipAction()
-        await self._stop_in_flight()
+        await self._stop_in_flight("esc")
 
-    async def _stop_in_flight(self) -> bool:
-        """Stop the goal loop or the turn in flight. False when nothing was running."""
+    async def _stop_in_flight(self, key: str = "") -> bool:
+        """Stop the goal loop or the turn in flight. False when nothing was running.
+
+        ``key`` says what stopped it, carried into the turn's record: a stop and a
+        failure read the same in the log otherwise, and so do the two keys.
+        """
+        reason = f"cancelled by user ({key})" if key else "cancelled by user"
         if self.goal_running and self._goal_task is not None:
             self._goal_task.cancel()
             self._goal_task = None
             if self.actor is not None and self._busy:
-                await self.actor.request_cancel()
+                await self.actor.request_cancel(reason)
             await self.write("stopping the goal loop…", "warning")
             return True
 
         if self.actor is not None and self._busy:
             await self.write("cancelling…", "warning")
-            await self.actor.request_cancel()
+            await self.actor.request_cancel(reason)
             return True
         return False
 

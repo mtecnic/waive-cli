@@ -163,8 +163,9 @@ the shell tool needs a POSIX terminal.
 - **Delegates into git worktrees.** A writing subagent gets a real worktree seeded
   from your *working* tree, untracked files included, and its diff is applied back.
   Two subagents told to edit one file are not merged: both run, the first patch lands,
-  and the second comes back as a named skip the parent has to answer for. Each subagent
-  gives up after `agent.delegate_timeout` (300 s). ([delegation](examples/delegation/))
+  and the second comes back as a named skip the parent has to answer for. A subagent that
+  runs past `agent.delegate_timeout` (300 s) is stopped and asked, once, for what it
+  found, and any files it wrote to scratch are named. ([delegation](examples/delegation/))
 - **Plans before it acts.** `ramp run --plan` and `/plan` withhold every mutating tool;
   the model investigates, writes a plan, and `--execute` hands it off.
   ([plan-mode](examples/plan-mode/))

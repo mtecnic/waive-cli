@@ -50,6 +50,9 @@ class TurnHandle:
     """The state of the turn currently in flight."""
 
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
+    #: What stopped it, when something did -- "cancelled by user (esc)". Kept with the
+    #: token so the turn's record says it, not just that it happened.
+    cancel_reason: str = "cancelled by user"
     task: asyncio.Task[Any] | None = None
 
 
@@ -113,8 +116,14 @@ class SessionActor:
         Sets the token synchronously as well as queueing the command, so cancellation
         takes effect even while the actor is blocked inside a turn.
         """
+        self._turn.cancel_reason = reason
         self._turn.cancel.set()
         await self.send(Cancel(reason))
+
+    @property
+    def cancel_reason(self) -> str:
+        """What the in-flight turn was cancelled by, once it was."""
+        return self._turn.cancel_reason
 
     @property
     def cancel_token(self) -> asyncio.Event:

@@ -298,8 +298,11 @@ class AgentLoop:
                 complete = await self._until_hooks_accept(actor, complete, stats, doom, cancel)
             except Cancelled:
                 turn_span.set(outcome="cancelled", iterations=stats.iterations)
-                await self.store.complete_entry(entry_id, result="cancelled")
-                await actor.publish(ev.TurnCancelled(session_id))
+                # The reason, not just the fact: "cancelled by user (esc)" tells a later
+                # reader of the record whether a stop was a key or something else.
+                reason = getattr(actor, "cancel_reason", "") or "cancelled"
+                await self.store.complete_entry(entry_id, result=reason)
+                await actor.publish(ev.TurnCancelled(session_id, reason))
                 return
             except LLMError as exc:
                 turn_span.set(outcome="error", iterations=stats.iterations)

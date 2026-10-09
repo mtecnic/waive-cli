@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
 
 from ramp.agent.delegation import DelegationTask, render
 from ramp.error.types import ToolError, ToolErrorKind
@@ -14,6 +16,10 @@ from ramp.tool.registry import register
 # and makes the model re-plan its fan-out -- it asked for nine investigations, one per
 # subsystem, and lost an iteration to being told no.
 MAX_TASKS = 12
+
+
+#: The keys a goal written as an object carries its question under.
+_GOAL_KEYS = ("goal", "question", "task", "prompt")
 
 
 class DelegateInput(BaseModel):
@@ -37,6 +43,32 @@ class DelegateInput(BaseModel):
             "will not merge, and the second one's work is rejected."
         ),
     )
+
+    @field_validator("goals", mode="before")
+    @classmethod
+    def _goals_as_text(cls, goals: Any) -> Any:
+        """Accept a goal written as an object, folded into the one string it means.
+
+        The schema asks for strings, and a model reached for objects anyway --
+        `{"goal": ..., "context": ..., "pattern": ..., "target": ...}` -- and got
+        `invalid_arguments` on all three, then had to reissue the whole delegation.
+        The question leads; every other field follows as a labelled line, so nothing it
+        meant to pass on is dropped. Anything else still fails validation as before.
+        """
+        if not isinstance(goals, list):
+            return goals
+        folded: list[Any] = []
+        for goal in goals:
+            if isinstance(goal, dict):
+                lead = next((goal[k] for k in _GOAL_KEYS if isinstance(goal.get(k), str)), None)
+                if lead is None:
+                    folded.append(goal)
+                    continue
+                rest = [f"{k}: {v}" for k, v in goal.items() if k not in _GOAL_KEYS and v not in (None, "")]
+                folded.append("\n".join([lead, *rest]))
+            else:
+                folded.append(goal)
+        return folded
 
 
 class DelegateTool(ToolBase[DelegateInput]):

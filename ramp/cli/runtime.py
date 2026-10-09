@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 import time
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -46,7 +48,7 @@ from ramp.agent.distill import (
     skills_used,
 )
 from ramp.agent.loop import AgentLoop
-from ramp.agent.reasoning import Effort, Reasoning
+from ramp.agent.reasoning import Effort, Reasoning, thinking_kwargs
 from ramp.agent.suggest import suggest_next
 from ramp.agent.worktree import Worktree
 from ramp.archive import Archiver, ArchiveResult
@@ -74,10 +76,12 @@ from ramp.permission.notes import note_patterns
 from ramp.permission.protected import ProtectedPaths
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry
+from ramp.provider.stream import Completion, CompletionDone, TextDelta
 from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.context import estimate_tokens
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
+from ramp.session.message import to_openai_messages
 from ramp.session.store import Session, SessionStore
 from ramp.telemetry import build_sinks
 from ramp.terminal import TerminalSession
@@ -223,6 +227,41 @@ def _key_value(ref: str | None) -> str | None:
     except ConfigError:
         return None
 
+
+
+#: How long a subagent told to stop gets to wind down its step before it is asked.
+SUBAGENT_STOP_GRACE = 15.0
+
+#: What a subagent that ran out of time is asked, once, with no tools.
+FINAL_WORD_PROMPT = (
+    "[ramp, not the user] Time is up for this task. Do not call any tools. Report now, "
+    "in at most 250 words: the answer as far as you got it, with file paths and line "
+    "numbers, and the paths of any files you wrote into the scratch directory -- the "
+    "detail belongs in those files, not here."
+)
+
+
+def degenerate(text: str) -> bool:
+    """Whether ``text`` is a repetition loop rather than an answer.
+
+    By compressibility: a loop like "ductduct..." compresses to ~0.015 of its size,
+    where prose and code sit near 0.5 and even a list of sixty file paths at 0.185.
+    Short text is never judged -- there is too little of it to tell.
+    """
+    if len(text) < 400:
+        return False
+    raw = text.encode()
+    return len(zlib.compress(raw)) / len(raw) < 0.08
+
+
+def final_word_budget(deadline: float) -> float:
+    """Seconds for that last answer: a third of the deadline, between 60 and 120.
+
+    Measured live: an unbounded final word took 58 s on a local box decoding about 35
+    tokens a second, and three subagents ask at once. 12 s and then 30 s timed all
+    three out; the prompt now asks for 250 words, and a cut-off answer is kept anyway.
+    """
+    return min(120.0, max(60.0, deadline / 3))
 
 @dataclass
 class Runtime:
@@ -1034,9 +1073,22 @@ class Runtime:
 
         done = asyncio.Event()
         drainer = asyncio.create_task(drain())
+        deadline = self.config.agent.delegate_timeout
+        timed_out = False
         try:
             await actor.prompt(task.to_prompt())
-            await done.wait()
+            try:
+                await asyncio.wait_for(done.wait(), timeout=deadline)
+            except TimeoutError:
+                # Time is up. The Delegator used to cancel this whole coroutine from
+                # outside, and the parent got "[failed: subagent exceeded 300s]" and the
+                # goal echoed back -- 50 subagents over 18 delegations, one of them a
+                # second after writing a finished 168-line report into scratch. Stop the
+                # step in flight through the subagent's own token, then ask it below.
+                timed_out = True
+                await actor.request_cancel(f"time limit ({deadline:.0f}s)")
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(done.wait(), timeout=SUBAGENT_STOP_GRACE)
         finally:
             # stop() closes the event stream; the drainer then ends at the sentinel,
             # having consumed everything -- so the queue can never back up against a
@@ -1049,9 +1101,118 @@ class Runtime:
             # -- and its background processes -- alive until the whole runtime closed.
             await self._release_terminal(session.id)
 
+        scratch = self._subagent_scratch.get(session.id)
+        written = await self._scratch_writes(session.id, scratch)
+        if timed_out:
+            word = await self._final_word(session.id, loop, budget=final_word_budget(deadline))
+            return SubagentOutcome(
+                summary=word or "[it ran out of time before it could report]",
+                partial=True,
+                scratch_files=written,
+            )
         return SubagentOutcome(
-            summary=collected[0] if collected else "[the subagent returned nothing]"
+            summary=collected[0] if collected else "[the subagent returned nothing]",
+            scratch_files=written,
         )
+
+    async def _final_word(self, session_id: str, loop: AgentLoop, *, budget: float) -> str:
+        """What a subagent that ran out of time had found, asked of it once, with no tools.
+
+        Built the way the loop builds a request -- its own frozen system prompt and its
+        stored history, dangling tool calls repaired by `to_openai_messages` -- plus one
+        message saying time is up. Telling a subagent its time is up is safe where telling
+        the main loop is not: the rule against announcing limits exists because a loop
+        told of one stopped working to tidy up, and this one has already stopped.
+        """
+        try:
+            history = await self.store.get_messages(session_id, limit=5000)
+            system = await loop.context_builder.build("")
+            messages = [
+                *to_openai_messages(history, system),
+                {"role": "user", "content": FINAL_WORD_PROMPT},
+            ]
+            resolved = await self.providers.resolve(loop.model_ref, role="subagent")
+            # No tools, so none can be called. `tool_choice: none` with the tools kept
+            # was tried to keep the server's prefix cache warm, and on vLLM it produced
+            # degenerate output ("ductductduct...") under concurrent requests, measured
+            # side by side; without tools both answered cleanly in ~26 s.
+            request = ChatRequest(
+                model=resolved.model_id,
+                messages=messages,
+                max_tokens=2048,
+                extra=dict(thinking_kwargs(False, Effort.DEFAULT)),
+            )
+            # Streamed, and whatever has arrived is kept when the budget runs out: one
+            # final word measured live took 58 s (a 5,906-character report at this box's
+            # decode speed), and a budget that discards an answer half-written returned
+            # nothing three times running.
+            parts: list[str] = []
+            finished: list[Completion] = []
+            started = time.monotonic()
+
+            async def collect() -> None:
+                async for event in self.providers.stream(request, resolved):
+                    if isinstance(event, TextDelta):
+                        parts.append(event.text)
+                    elif isinstance(event, CompletionDone):
+                        finished.append(event.completion)
+
+            try:
+                await asyncio.wait_for(collect(), timeout=budget)
+            except TimeoutError:
+                if parts:
+                    parts.append("\n[cut off: the time for a final report ran out]")
+            done = finished[0] if finished else None
+            log.info(
+                "subagent %s final word: %d chars in %.1fs (finish=%s, tool calls=%s)",
+                session_id[:8],
+                len("".join(parts)),
+                time.monotonic() - started,
+                done.finish_reason if done else "timeout",
+                [c.name for c in done.tool_calls] if done else [],
+            )
+            word = "".join(parts).strip()
+            if degenerate(word):
+                # A loop, not a report: measured live, a fast model with thinking off
+                # answered one subagent's history with "ductductduct..." until the
+                # budget ran out, every time. Passing that on would be worse than saying
+                # nothing -- the scratch files still go back.
+                log.warning("subagent %s final word was degenerate; discarded", session_id[:8])
+                return ""
+            return word
+        except Exception as exc:  # the scratch files still go back; this is the extra
+            # The type too: a timeout's message is empty, and an empty reason hid one.
+            log.warning(
+                "subagent %s gave no final word: %s: %s", session_id[:8], type(exc).__name__, exc
+            )
+            return ""
+
+    async def _scratch_writes(self, session_id: str, scratch: Path | None) -> list[str]:
+        """Files a subagent wrote into the shared scratch directory that still exist.
+
+        Read from its own session record -- every `write_file` and `patch` it made --
+        so a report it wrote is named to the parent whether it finished or not.
+        """
+        if scratch is None:
+            return []
+        root = scratch.resolve()
+        found: list[str] = []
+        for message in await self.store.get_messages(session_id, limit=5000):
+            for call in message.tool_calls:
+                if call.name not in ("write_file", "patch"):
+                    continue
+                # Stored as the raw string the model produced, not a dict.
+                try:
+                    arguments = json.loads(call.arguments)
+                except (TypeError, ValueError):
+                    continue
+                raw = arguments.get("path") if isinstance(arguments, dict) else None
+                if not isinstance(raw, str):
+                    continue
+                path = Path(raw).expanduser().resolve()
+                if root in path.parents and path.is_file() and str(path) not in found:
+                    found.append(str(path))
+        return found
 
     async def _release_terminal(self, session_id: str) -> None:
         """Shut down and forget one session's terminal. Never raises."""
@@ -1152,7 +1313,12 @@ class Runtime:
                 Delegator(
                     self.subagent_runner(scratch, parent_session_id=session_id),
                     max_concurrent=self.config.agent.max_subagents,
-                    timeout=self.config.agent.delegate_timeout,
+                    # A backstop for a subagent that is truly hung: its own deadline is
+                    # kept by the runner, which then asks it for what it found.
+                    timeout=self.config.agent.delegate_timeout
+                    + SUBAGENT_STOP_GRACE
+                    + final_word_budget(self.config.agent.delegate_timeout)
+                    + 30.0,
                 )
                 if delegate
                 else None

@@ -20,12 +20,16 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from ramp.config.schema import AgentConfig
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
 DEFAULT_MAX_CONCURRENT = 3
-DEFAULT_TIMEOUT = 600.0
+#: A hard backstop only: the subagent's own deadline (`agent.delegate_timeout`) is kept
+#: by its runner, which asks it for its findings when time is up. Taken from the schema
+#: so there is one default -- this said 600 while the config said 300, and the config won.
+DEFAULT_TIMEOUT = AgentConfig.model_fields["delegate_timeout"].default
 
 
 @dataclass(slots=True)
@@ -75,6 +79,12 @@ class DelegationResult:
     go and look at. Printing a path that no longer exists would be worse than useless,
     so this is for logs and messages, never for the model to open.
     """
+    #: It ran out of time, and `summary` is what it reported when told so -- an answer,
+    #: just possibly an incomplete one.
+    partial: bool = False
+    #: Files it wrote into the shared scratch directory. They outlive the subagent, and
+    #: a report sitting in one is worth more than any summary of it.
+    scratch_files: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -89,6 +99,10 @@ class SubagentOutcome:
     skipped: list[tuple[str, str]] = field(default_factory=list)
     diff: str = ""
     workdir: str = ""
+    #: It ran out of time; `summary` is what it reported when told so.
+    partial: bool = False
+    #: Files it wrote into the shared scratch directory, which outlive it.
+    scratch_files: list[str] = field(default_factory=list)
 
 
 # Runs one subagent and reports back. Widened from `(str) -> str` when subagents gained
@@ -172,6 +186,8 @@ class Delegator:
             skipped=outcome.skipped,
             diff=outcome.diff,
             workdir=outcome.workdir,
+            partial=outcome.partial,
+            scratch_files=list(outcome.scratch_files),
             seconds=loop.time() - started,
         )
 
@@ -249,7 +265,16 @@ def render(results: list[DelegationResult]) -> str:
             blocks.append(f"### {result.goal}\n[failed: {result.error}]")
             continue
 
-        block = f"### {result.goal}\n{result.summary.strip()}"
+        heading = f"### {result.goal}"
+        if result.partial:
+            heading += (
+                f"\n[ran out of time after {result.seconds:.0f}s -- this is what it had "
+                "found; it may be incomplete]"
+            )
+        block = f"{heading}\n{result.summary.strip()}"
+        if result.scratch_files:
+            listed = "\n".join(f"- {path}" for path in result.scratch_files)
+            block += f"\n\nIt wrote these to the scratch directory (read them for detail):\n{listed}"
         if result.write:
             if result.files_changed:
                 listed = "\n".join(f"- {path}" for path in result.files_changed)
