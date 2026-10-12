@@ -181,7 +181,11 @@ class TerminalTool(ToolBase[TerminalInput]):
         )
         session.note(result)
         return ToolResult(
-            content=result.render(context.max_result_chars),
+            # Uncut when there is somewhere to spill it: cut here first and the spill
+            # file held the 32K cut, not the output, so "the full output is at <path>"
+            # pointed at a file with the middle already gone. The capture is bounded
+            # by `max_output_bytes`, so the spill is too.
+            content=result.render(0 if context.output_store is not None else context.max_result_chars),
             is_error=not result.ok,
             metadata={
                 "exit_code": result.exit_code,

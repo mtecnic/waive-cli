@@ -7,8 +7,10 @@ does not defeat a narrow ``.env*: deny``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from fnmatch import fnmatch
+from fnmatch import fnmatch, translate
+from functools import lru_cache
 from pathlib import Path
 
 from ramp.config.schema import PermissionPolicy
@@ -57,13 +59,33 @@ def match_path(resource: str, pattern: str) -> bool:
         tail = pattern[3:]
         if fnmatch(path, tail) or fnmatch(Path(path).name, tail):
             return True
-        # Also match the tail against any suffix of the path.
-        parts = Path(path).parts
-        for index in range(len(parts)):
-            if fnmatch(str(Path(*parts[index:])), tail):
+        # Also match the tail against any suffix of the path, one component at a time,
+        # each where it starts in the one string. Rebuilding a Path per suffix was
+        # quadratic in the components, and so was slicing each one out: a long operand
+        # -- an inline script the shell judge reads as a path -- held the event loop for
+        # minutes, and then for seconds.
+        whole = Path(path)
+        text = str(whole)
+        glob = _glob(tail)
+        if tail.startswith("*"):
+            # `*` matches separators too, so a suffix matches only if all of `text`
+            # does: one try, where the loop below scanned to the end from every part.
+            return bool(whole.parts) and glob.match(text) is not None
+        start = 0
+        for part in whole.parts:
+            if glob.match(text, start):
                 return True
+            # The root ("/") carries its own separator; every other part is followed by one.
+            start += len(part) + (0 if part.endswith("/") else 1)
 
     return False
+
+
+@lru_cache(maxsize=256)
+def _glob(pattern: str) -> re.Pattern[str]:
+    """``fnmatch``'s regex for ``pattern``. Matched at a position, it answers for the
+    text from there on, as a slice would: the translation has no ``^`` or lookbehind."""
+    return re.compile(translate(pattern))
 
 
 class RuleSet:

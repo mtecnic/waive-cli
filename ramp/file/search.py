@@ -4,8 +4,12 @@ ripgrep is a hard dependency of the design and is present on this machine (14.1.
 PCRE2+JIT). ``fd`` is deliberately not used -- it is absent here, and ``rg --files``
 covers filename search adequately.
 
-Output is bounded at the ripgrep level rather than after the fact, so a search across a
-large tree does not buffer megabytes only to throw most of it away.
+ripgrep bounds the matches in each file (`--max-count` is per file); the total across
+files is cut after parsing, in `_parse_json_output`. The length of a line is bounded by
+neither: ripgrep ignores `--max-columns` under `--json`, which this always passes, so a
+match in a minified bundle arrived whole -- one 633,007-character line of three.js, six
+times. `_render_body` clips every line it prints with `skeleton.clip_line`, the rule
+`read_file` uses, and leaves line numbers alone.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.file.skeleton import clip_line
 from ramp.util import install
 from ramp.util.fs import relative_to_root
 from ramp.util.log import get_logger
@@ -88,6 +93,8 @@ async def search_content(
             install.missing_program(RG, "search_files"),
         )
 
+    # No `--max-columns`: under `--json` ripgrep ignores it (measured, 14.1.0). Long
+    # lines are clipped where they are rendered, in `_render_body`.
     args = [RG, "--json", "--no-messages"]
     if case_insensitive:
         args.append("-i")
@@ -112,7 +119,9 @@ async def search_content(
         # pasted whole -- `export type { GameState` was the live case, braces and all.
         # Retrying as a fixed string answers the question actually being asked and
         # saves the round trip; the outcome carries a flag so the result SAYS the
-        # semantics changed rather than quietly pretending the regex worked.
+        # semantics changed rather than quietly pretending the regex worked. The retry
+        # keeps `extra_globs`: they are the secret exclusions, and without them a
+        # pattern that failed to parse searched `id_rsa` and returned its lines.
         if fixed_string or "regex parse error" not in str(exc):
             raise
         literal = await search_content(
@@ -125,6 +134,7 @@ async def search_content(
             case_insensitive=case_insensitive,
             fixed_string=True,
             include_hidden=include_hidden,
+            extra_globs=extra_globs,
             timeout=timeout,
         )
         literal.literal_fallback = True
@@ -313,10 +323,10 @@ def _render_body(outcome: SearchOutcome, mode: OutputMode) -> str:
             lines.append(f"{match.path}:")
             current = match.path
         for text in match.before:
-            lines.append(f"       {text}")
-        lines.append(f"{match.line_number:6d}:{match.line}")
+            lines.append(f"       {clip_line(text)}")
+        lines.append(f"{match.line_number:6d}:{clip_line(match.line)}")
         for text in match.after:
-            lines.append(f"       {text}")
+            lines.append(f"       {clip_line(text)}")
 
     if outcome.truncated:
         lines.append("")

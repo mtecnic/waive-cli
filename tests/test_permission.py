@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from ramp.config.schema import PermissionConfig, PermissionRuleConfig
 from ramp.permission.manager import PermissionManager, PermissionRequest, RecordingHandler
-from ramp.permission.rules import PermissionRule, RuleSet
+from ramp.permission.rules import PermissionRule, RuleSet, match_path
 
 
 class TestRuleMatching:
@@ -39,6 +41,47 @@ class TestRuleMatching:
     def test_pattern_rule_needs_a_resource(self) -> None:
         rule = PermissionRule(action="edit", policy="deny", path_pattern="*.py")
         assert not rule.matches("edit", None)
+
+    @pytest.mark.parametrize(
+        ("path", "pattern", "expected"),
+        [
+            ("/r/x/.git/hooks/pre-commit", "**/.git/hooks/**", True),
+            ("/a/b/c", "**/b/c", True),
+            ("/a/bb/c", "**/b/c", False),
+            ("/a/b", "**/a/b", True),
+            ("//a/b", "**/a/b", True),
+            ("x/y/z", "**/y/z", True),
+            ("x/y/z", "**/x/y/z", True),
+            ("/", "**/a", False),
+            ("a/b.pem", "**/*.pem", True),
+            ("a/b.pem/x", "**/*.pem", False),
+            # The suffixes are of the normalised path, which drops the trailing `/`.
+            ("//x/", "**/*/x", True),
+        ],
+    )
+    def test_a_double_star_tail_matches_any_suffix(self, path: str, pattern: str, expected: bool) -> None:
+        assert match_path(path, pattern) is expected
+
+    def test_a_long_path_against_a_star_tail_is_one_try(self) -> None:
+        """A tail starting with `*` was tried against every suffix, each scanned to the end
+        of the path: 2 s for `**/*.pem` -- the kind of pattern `permission.protect` takes --
+        against 64,000 components. A suffix can match one only if the whole path does."""
+        path = "/ws/" + "a/" * 64_000 + "x"
+        started = time.monotonic()
+        assert not match_path(path, "**/*.pem")
+        assert match_path(path + ".pem", "**/*.pem")
+        assert time.monotonic() - started < 0.5
+
+    def test_a_long_path_is_matched_in_one_pass(self) -> None:
+        """Every suffix was rebuilt as a Path, quadratic in the components: once a path
+        past PATH_MAX was classified rather than refused, a long inline script read as a
+        path held the event loop for minutes. 20,000 components take ~25 ms now; the old
+        loop would take over a minute, so the bound below is slack, not a tuning."""
+        path = "/ws/" + "a/" * 20_000 + "x"
+        started = time.monotonic()
+        assert not match_path(path, "**/.env")
+        assert match_path(path, "**/a/x")
+        assert time.monotonic() - started < 5.0
 
 
 class TestSpecificity:

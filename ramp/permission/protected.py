@@ -21,7 +21,6 @@ Modelled on hermes-agent `agent/file_safety.py` (the deny set) and Grok Build's
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +29,7 @@ from typing import Any, Literal
 from ramp.config.loader import default_home
 from ramp.config.schema import DEFAULT_PROTECTED_GUARDED, DEFAULT_PROTECTED_SECRETS
 from ramp.permission.rules import match_path
-from ramp.util.fs import resolve_lenient
+from ramp.util.fs import relative_inside, resolve_lenient
 
 Tier = Literal["secret", "guarded"]
 Mode = Literal["read", "write"]
@@ -131,10 +130,8 @@ def _expand(pattern: str, home: Path, ramp_home: Path) -> str:
 
 def _candidates(resolved: Path, workdir: Path) -> tuple[str, ...]:
     """The absolute path and, when inside the workspace, the relative one too."""
-    candidates = [str(resolved)]
-    with contextlib.suppress(ValueError):
-        candidates.append(str(resolved.relative_to(Path(workdir).resolve())))
-    return tuple(candidates)
+    relative = relative_inside(resolved, Path(workdir).resolve())
+    return (str(resolved),) if relative is None else (str(resolved), relative)
 
 
 def _hits(candidate: str, pattern: str) -> bool:

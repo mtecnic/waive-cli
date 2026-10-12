@@ -27,6 +27,7 @@ from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.listeners import Listener, left_listening, processes_in
 from ramp.util.log import get_logger
 from ramp.util.proc import release
+from ramp.util.text import cut_middle
 
 log = get_logger(__name__)
 
@@ -100,7 +101,12 @@ class CommandResult:
         return (self.exit_code == 0 or self.found_nothing) and not self.timed_out
 
     def render(self, max_chars: int = 8000) -> str:
-        """Format for the model: exit status first, then output."""
+        """Format for the model: exit status first, then output.
+
+        ``max_chars <= 0`` renders the output uncut, for a caller that spills what is
+        too big rather than cutting it. Otherwise the whole render fits in
+        ``max_chars``, the omission marker included.
+        """
         parts: list[str] = []
 
         if self.found_nothing:
@@ -156,15 +162,14 @@ class CommandResult:
             prefix = f"{body.rstrip()}\n" if body.strip() else ""
             body = f"{prefix}[stderr]\n{self.stderr}"
 
-        body = body.rstrip()
-        if len(body) > max_chars:
-            head = body[: max_chars // 2]
-            tail = body[-max_chars // 2 :]
-            omitted = len(body) - max_chars
-            body = f"{head}\n\n[... {omitted} characters omitted ...]\n\n{tail}"
-
         if self.truncated:
             parts.append("[output exceeded the capture limit and was cut short]")
+
+        body = body.rstrip()
+        if max_chars > 0:
+            # The notes above come out of the same budget, so the result needs no
+            # second cut on its way to the model.
+            body = cut_middle(body, max_chars - sum(len(part) + 1 for part in parts))
 
         parts.append(body if body else "[no output]")
         return "\n".join(parts)

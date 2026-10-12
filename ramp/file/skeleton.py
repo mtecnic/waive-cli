@@ -30,6 +30,20 @@ GAP_KEEP = 6
 MAX_LINE_CHARS = 2000
 
 
+def clip_line(text: str) -> str:
+    """One line of a file as the model sees it: cut at `MAX_LINE_CHARS`, saying how long
+    it really was.
+
+    The one rule for every place a file's line reaches the model -- `read_file`, the
+    skeleton, `search_files` and spill previews -- because one line is the whole
+    failure: a 633,007-character line of minified three.js, matched by a search, put
+    8,300 characters of noise into context six times.
+    """
+    if len(text) <= MAX_LINE_CHARS:
+        return text
+    return f"{text[:MAX_LINE_CHARS]}… [line truncated, {len(text)} chars]"
+
+
 def number_line(number: int, text: str) -> str:
     """One rendered source line, numbered the way `read_file` numbers them.
 
@@ -37,9 +51,7 @@ def number_line(number: int, text: str) -> str:
     line number looks like -- the skeleton's whole promise is that its numbers are the
     same numbers a follow-up read will use.
     """
-    if len(text) > MAX_LINE_CHARS:
-        text = f"{text[:MAX_LINE_CHARS]}… [line truncated, {len(text)} chars]"
-    return f"{number:6d}\t{text}"
+    return f"{number:6d}\t{clip_line(text)}"
 
 
 def render_skeleton(

@@ -1840,3 +1840,295 @@ Two things checked and found already fixed, rather than fixed twice: `at most 3 
 at once (got 9)` and `a subagent cannot delegate again` are all August, closed by
 `MAX_TASKS = 12` with a queueing semaphore and by `requires_handler = "delegator"` hiding
 the tool. Dating the failures before acting on them is the whole reason to look.
+
+## Output that fits, and a way back to it (2026-10-12)
+
+A usage audit of the sessions since 2026-10-05 found ramp's own tools failing and
+flooding the context. These fixes come first because each distorts what is measured
+after it: a crash in the shell judge is a tool error, and hybrid reasoning thinks after
+every tool error; a spill that holds a cut, or a search that holds a minified bundle, is
+read again.
+
+### The shell judge crashed on 139 commands
+
+Every recorded `terminal` command, 8,373 of them, replayed read-only through
+`shell_risk.classify`. 139 raised, and a raise there fails the call before the shell
+ever sees it:
+
+```
+122  IndexError   a wrapper with nothing after it: sudo -l, env, exec 2>/dev/null
+ 11  Errno 36     an inline script read as a path operand, past NAME_MAX: node -e "..."
+  6  Errno 13     a path under a directory ramp may not search: ls /root/...
+```
+
+The first was `if words is None:` after `_peel`, which returns `[]` when a wrapper takes
+everything, and the next line indexed `words[0]`. The other two were `Path.exists`, which
+raises on ENAMETOOLONG and EACCES where `os.path.exists` answers False, inside
+`resolve_lenient` under every protected-path check. `_redirect` had the same trap in
+`is_file`, and `_inside_workspace` used `Path.resolve`, which raises `RuntimeError` on a
+symlink loop on 3.11 and 3.12. Each now uses the `os.path` call that cannot raise.
+
+**Judged by spelling, not opaque.** The first design answered "this path cannot be looked
+up" with an `opaque_shell` finding, and review rejected it: opaque asks, and `sudo cat
+/root/.env` names a secret, which refuses. Asking would have turned a refusal nothing may
+lift (invariant 20) into a question the user can wave through. `resolve_lenient` now treats
+a component the OS will not look up as missing and re-attaches the rest by its spelling,
+so the path still matches `**/.env` and is denied. Every file tool resolves through
+`resolve_in_workspace` and gets the same fix.
+
+Replayed after the fix: no exceptions, and only those 139 change verdict -- 124 to no
+finding, 7 to `env_injection`, 6 to `opaque_shell`, 1 to `publishes`, 1 to a
+`protected_path` refusal. None of the other 8,234 moves, so no command that was judged
+before is asked about now.
+
+**A `..` below what cannot be looked up is folded.** Re-attaching the rest by its spelling
+kept `..` as well, and review found two things behind it, both older than this fix and
+one newly reachable through EACCES. A `..` that climbs out of a missing directory passed
+`resolve_in_workspace` on its spelling -- `ws/missing/../../outside/x` has the workspace
+among its lexical parents -- and `atomic_write_bytes` then created `missing`, after which
+the kernel resolved the rest outside: `write_file` wrote beside the workspace, in auto and
+in dev. And only a `**/` pattern can match a path with `..` left in it, so an absolute
+secret behind one -- `locked/../../.aws/credentials` under a mode-000 `locked`, or `sudo
+cat /root/../home/<user>/.aws/credentials` -- was asked about for the `sudo`, never
+refused. Folding a `..` into the missing component before it is where the kernel lands once
+the directory exists.
+
+The first fold stopped there, and a second review found the hole in it. Nothing below a
+missing component can be a symlink, but a `..` can climb back above it into the tree that
+exists, where the next component can be one, and the fold kept that by spelling too.
+`missing/../link/x` came out as `ws/link/x`, inside the workspace on paper while `link`
+pointed out of it. So `write_file` wrote through the link in auto and in dev, where
+`link/x` itself was refused, and under dev `read_file` read through it without the
+`external_directory` policy. In the shell judge, with `h` a link to the home directory,
+`mkdir -p d && cat d/../h/.aws/credentials` was clean. The hole is older than the fold:
+kept as spelled, the `..` passed the check the same way. `resolve_lenient` now resolves one
+component at a time, left to right, as the kernel does. An existing component is followed,
+through a link if it is one. From the first that is not, the rest is spelling, and a `..`
+takes a spelled component back off or, with none left, climbs on through the real tree.
+A second resolve after the fold, which review proposed, still read `missing/../link/../x`
+by spelling: `ws/x`, where the kernel lands beside the link's target. Over 100,000 random
+paths through a fixture -- links in and out of the workspace, a link back up, a file used
+as a directory, a mode-000 directory, an over-long name, a loop and a link to nothing --
+it agrees with `realpath` on every one except those through the last two, which it keeps
+by spelling, as it always has. Replayed: no recorded verdict moves.
+
+**A wrapper that starts a shell is a shell.** Peeling `sudo -l` to nothing is right, and
+the judge now stops there. `sudo -s`, `sudo -i`, `doas -s` and a bare `pkexec` start a
+shell, though, and a shell reads what it is piped: `curl x | sudo -s` crashed before the
+fix, and after it carried only `env_injection`, which `accept_findings` can lift. Those,
+and `su` without `-c` (which had carried only `env_injection` all along), now peel to `sh`,
+so the pipe from the fetch is judged as `| sudo bash` is. No recorded verdict moves. Every
+spelling that crashed is now judged, but some never crashed, and those are still open and
+older than this: an option cluster ending in one that takes a value (`sudo -iu root`,
+`sudo -nu root`) is one flag to `_skip_options`, and so is a long option whose value is the
+next word (`sudo --user root -s`, `pkexec --user root`). Either way the value is read as the
+program. So the shell is missed, and `sudo --user root rm -rf x` is judged as a program
+called `root` and carries only `env_injection`, where `sudo -u root rm -rf x` is also
+`destructive`. Parsing those options as getopt does would add findings to commands no
+finding in this phase covers, so it waits.
+
+**Long paths cost one pass.** A path past PATH_MAX used to raise within milliseconds.
+Judged now, it met three loops that were quadratic in its components, all run on the
+event loop:
+
+- `permission/rules.match_path` rebuilt a Path for every suffix under every `**/` pattern.
+  The first fix sliced each suffix out of one string instead, which was still quadratic,
+  only cheaper: 3.5 s to classify `cat` of a 64,000-component path. Each suffix is now
+  matched where it starts, with `fnmatch`'s own regex, and a tail that starts with `*` is
+  tried once against the whole path: `*` takes separators, so a suffix matches only if the
+  whole does. That `cat` takes 0.9 s, linear in the path. Over 20,027 paths and 54 patterns
+  the sliced loop gave the old loop's answers, all 1,081,458 of them; over 6.6 million
+  random (path, pattern) pairs the new one gives the sliced loop's.
+- `resolve_lenient` walked up from the leaf, building a Path per missing component. It now
+  resolves from the root down, one component at a time (above), and below a missing
+  component it makes no syscall at all.
+- `Path.relative_to` and `root in path.parents`, for the protected-path candidates, the
+  workspace check and the judge's `source` check (`_inside_workspace`), build every parent
+  on Python 3.12. `util/fs.relative_inside` compares the resolved strings instead. Review
+  found the `source` check left over: 6 s for a 32,000-component operand, 0.6 s now.
+
+With only `match_path` fixed, `read_file` of a path 20,000 components deep still took
+11.8 s to fail, where HEAD failed in 3 ms; it takes 0.24 s. Tests bound each loop at a depth
+where the old one takes 2 to 72 s. Below, "before" is this phase as first written, with
+long paths judged and all three loops quadratic:
+
+```
+                                       before     after
+cat a/ x1,000 .env  (under PATH_MAX)    1.51 s     0.004 s
+cat a/ x4,000 x     (8 KB)             82.13 s     0.05 s
+node -e, 500 statements (12.7 KB)      13.00 s     0.02 s
+read_file a/ x3,000 x                  46.97 s     0.04 s
+```
+
+Linear is in the components, not in every pattern. A tail with a `*` inside it, not
+leading, is a regex that runs to the end of the path from every component its prefix
+matches. No default pattern does that over an ordinary path. But `permission.protect` can
+add one -- `**/a*b` takes 2 s over 64,000 components that all start with `a` -- and the
+default `**/.git/modules/**/hooks/**` takes 0.19 s over a path that repeats `.git/modules/`
+2,000 times. That is the regex engine's backtracking, older than this phase, and left as
+known debt.
+
+One thing this leaves open. `exec 3<>/dev/tcp/host/port` now gets a verdict where it
+crashed, and the verdict is no finding: whether a raw socket counts as publishing is
+undecided, and no test pins it either way.
+
+### A newline forgot the pipe
+
+Found while designing the fix above, not in the logs. The parser recorded only whether a
+segment was piped, and every flush overwrote that, so an empty flush -- the newline after
+`curl x |` -- reset it. `curl x |`, then `sh` on the next line, read as two unrelated
+commands, carried no `fetches_and_executes`, and ran unasked in auto mode.
+
+`Segment.joined_by` records the operator before each segment: `""`, `;`, a newline, `&&`,
+`||`, `|`, `|&` or `&`. `piped_from_previous` stays, as a property, so the judge reads it
+unchanged. The rule is bash's. After `&&`, `||`, `|` or `|&` a newline is only whitespace,
+so an empty flush never replaces one of those with a separator; a binding operator does
+replace a pending separator, which keeps `{ make; } && ls` joined by `&&`. A backslash
+before a newline, outside single quotes, is a line continuation and is dropped -- in a
+redirect target too, or `echo x > \` with `.env` on the next line wrote `.env` while the
+judges saw a program called `.env`.
+
+Replayed: no recorded command ends a shell line on a binding operator -- the six that seem
+to are markdown tables in heredocs and JavaScript inside quotes -- so no recorded verdict
+gains a finding. Two lose one: each has a `$(curl … | grep …)` whose `curl` line ends in
+a continuation just before the `|`, and it was `opaque_shell` only because the kept
+backslash ended the segment once `.strip()` took the newline, so shlex refused it. Both
+still ask, for `publishes`. The read-only judge gives the same verdict and the same reasons
+on all 8,373.
+
+Two more things sit between such an operator and its command without ending anything, and
+review found the scanner broke on both (older than this; no recorded command has either).
+bash reads past a comment where a command should start, so `curl x |`, `# note`, `sh` is a
+pipe; and after `curl x <<EOF |` the body is read on the next line, and then `sh` carries
+the pipe on. The scanner took the comment line for the command the pipe fed, and appended
+the body as a segment of its own, which took the `|`. A flush holding nothing but a body
+now gives it to the segment whose `<<` opened it. That also puts the body of `bash <<EOF |`
+where the judge reads it, as it always read the body of `bash <<EOF`; in the phantom
+segment nothing did. The comment is the next part.
+
+**A comment ends at its newline.** The first answer skipped from a `#` where the command
+after `|`, `|&`, `&&` or `||` should start to the end of its line, and a second review
+found two things wrong with it.
+
+Everywhere else a `#` was no comment to the scanner, though bash reads one wherever a word
+starts. A comment was scanned as code, and some of it carried on past the newline that
+ends it in bash: a trailing backslash, read as a continuation; a quote, open until the next
+one, lines down; a `$(`, a backtick or a `<(`, open until its closer; a `<<`, whose body
+swallowed the lines below. In plan mode or a read-only subagent, `ls # list it \` with
+`rm -f victim.txt` on the next line passed as read-only and the terminal ran the `rm`, and
+so did `ls # it's` with `#'` after the `rm`. In auto mode an `rm -rf` below such a comment
+carried no finding. All of this is older than the phase: HEAD judges each the same.
+
+And the skip itself hid code. The scanner knows no `(( ))`: in `(( 1 | #x )) ; rm -rf ~`
+the `|` is arithmetic, bash fails the expression and runs the `rm`, and the scanner saw a
+pipe and a comment and skipped the rest of the line. HEAD, with no comments, judged it
+`destructive`; the skip made it clean. `[[ x =~ a|#y ]] ; rm -rf ~` is the same.
+
+So a comment is never skipped. `_comment` reads it as words, as the scanner always has --
+`ls # > f` still writes `f` to both judges, and plan mode still refuses it -- but its newline
+ends it whatever it opened. Until then that newline is the end of the scan, so a quote, a
+substitution or a redirect target runs out there, a `<<` opened in it is no heredoc, and a
+backslash ending it continues nothing. A quote left open there is no parse error: the
+segment holding it fails shlex and is opaque, and the lines below are still judged. As an
+error it hid them. One recorded command of fourteen lines pairs an apostrophe in its second
+line, a comment, with one in its third, and with the error the `rm -rf "$SD"` on its last
+went out of view behind `opaque_shell`. A `$(` or backtick cut off there is no error either, for the
+same reason. At the end of the command both stay errors, as they were.
+
+Between `|`, `|&`, `&&` or `||` and its command -- behind a `(` or `{` too, which the skip
+missed, so `curl x | (# note` with `sh)` below fed the download to `sh` unjudged -- a
+comment that held only words is dropped and the operator carries on. Words run nowhere even
+where the `#` is no comment, and quoted text inside `(( ))` or `[[ ]]` never runs either
+(checked in bash). A comment that ended a segment or recorded an event stays, scanned, and
+the operator still joins the next line's command: `curl x |`, `# a; b`, `sh` asks, for
+`opaque_shell`. The skip gave `fetches_and_executes` there; a comment allowed to cut the
+pipe would give nothing.
+
+Checked against bash itself. Random comment lines, built from quotes, backslashes, `$(`,
+backticks, `<<`, operators, `#`, parentheses, `((` and `[[`, are followed by a flagged
+command on a later line, and bash runs it with that command a function that prints a token
+only if its flag took effect. Over 64,000 cases, 14,639 printed it. The read-only judge
+passed none of those and the risk judge four, each one of the two gaps below. On one
+8,000-case seed HEAD passed 204, and this phase before the change 150.
+
+Replayed over the 8,373: one risk verdict moves, the command above, from `destructive` to
+`destructive` and `opaque_shell`. No read-only verdict moves, and nine read-only reasons
+do, all on commands still refused. An apostrophe in a comment had swallowed the rest of
+the command, so the reason was `unbalanced quotes`; now it is the first real one -- a
+redirect, a substitution, or `'#' is not on the read-only list`, since a comment on a line
+of its own is a segment named `#` there, as it always was.
+
+The same check found two gaps, both older than this phase and left alone, since closing
+either moves verdicts no item names. The scanner reads `<<` inside `(( ))` as a heredoc,
+where bash shifts, so `(( 1 << 2 ))` swallows the command on the next line into a body.
+And it reads a redirect target or a heredoc delimiter up to the first operator, quotes or
+not, so in `cat < a'<<EOF` it opens a heredoc that bash never sees, the target being quoted
+across the newline. Either way the risk judge misses the swallowed line, and the read-only
+judge refuses the whole command, for the heredoc.
+
+**A redirect target is read as bash reads it.** Review also found the target of a redirect
+judged as spelled, quotes and all, where a segment's words come out of shlex unquoted:
+`echo x > ".env"`, `> '.env'` and `> \.env` wrote `.env` while the risk judge looked for a
+file with quotes in its name, so a secrets file was written unasked in auto mode (older
+than this phase). The risk judge now unquotes a target with shlex before pinning it; one
+shlex cannot read as a single word stays as spelled, and one holding `$` stays unpinned.
+The parser and the read-only judge are untouched, so no plan-mode verdict or reason moves.
+
+The heredoc, the redirect targets and the newline rules replayed over the same 8,373
+commands: no verdict moves, and the read-only judge still gives the same verdict and
+reasons on every one. The comment rule moves the one verdict and nine reasons above.
+
+Known and unfixed, and older than this: a heredoc body whose opener's line goes on to
+another command is attached to the last segment on the line, not the opener. Seven
+recorded commands have that shape (`cat <<'EOF' | wc -w`), none feeding a shell, the only
+case in which the judge reads a body.
+
+### Output bounded line by line
+
+**ripgrep ignores `--max-columns` under `--json`** -- measured on 14.1.0: given
+`--max-columns 100`, a 5,000-character match comes back whole in the JSON, where plain
+output prints `[Omitted long matching line]`. `search_content` always passes `--json`, so
+passing the flag would have bounded nothing, and nothing else bounded a line: one
+633,007-character line of minified three.js was spilled six times, each time putting about
+8,300 characters of it into context. `skeleton.clip_line` is now the one rule for a line of
+a file reaching the model: `read_file` numbers through it, and `search_files` clips every
+match and context line with it. Line numbers are untouched.
+
+```
+gliderbot src/, context 4                   633,699 -> 2,724 chars
+gliderbot dist/ROBOGLIDE.html, context 3    637,557 -> 6,582 chars
+```
+
+**Default `*.min.js` excludes were not built.** Of the six recorded searches that hit that
+line, an exclude would have caught four; the other two were in `ROBOGLIDE.html`, a
+single-file build with the bundle inlined, which no extension rule names. The clip covers
+all six. An exclude also hides real matches in vendored code, and saying so costs a note on
+every search or a second ripgrep call.
+
+**The literal retry kept no exclusions.** Found while correcting the module docstring
+(`--max-count` bounds matches per file; the total is cut after parsing). A pattern that
+does not parse as a regex is retried as a fixed string, and the retry did not pass
+`extra_globs` on -- the protected-path exclusions. `id_rsa` is not a dot-file, so nothing
+else hid it: a search for `x[y` returned its lines. The retry now keeps them.
+
+**The terminal cut before it spilled.** `terminal` rendered to `max_result_chars` and the
+registry then spilled the result, so the spill file held the cut, `[... characters omitted
+...]` and all. It now renders uncut whenever an output store exists, and the store keeps
+the whole capture, which `max_output_bytes` already bounds at 1 MiB a stream. With no store,
+`CommandResult.render(n)` fits in `n`, marker and notes included: `render(2000)` returned
+2,039 characters, and `ToolResult.truncated` then cut 39 more from the end, where a failing
+run prints its summary. A store that cannot write -- a full disk -- fell back to the first
+32,000 characters whatever the budget, and with the whole capture handed over that lost the
+tail; it now makes the same head-and-tail cut to the budget. The cut is
+`util/text.cut_middle`, moved out of the terminal so the two cannot drift apart.
+
+**Spill previews are whole lines.** The inline sample was the first 6,000 and the last 2,000
+characters, cut mid-line. It is now whole lines from each end of the clipped lines, and the
+gap is named in lines, `[... lines A-B of the saved output omitted ...]`, counted the way
+`read_file` numbers the spill file -- a lone `\r` breaks a line there too -- so the range is
+one a read can take. "Of the saved output" because the lines shown may carry numbers of
+their own: a spilled `read_file` window starting at line 5,001 showed line `5096` and then
+`lines 97-1969`. The `Full output (N lines …)` figure is counted the same way. A line
+`search_files` or `read_file` already clipped keeps its marker; clipped again, it named the
+clipped length, 2,038 characters for a line of 50,007. The `saved to <path>` and `Read any
+part of it` wording is unchanged, byte for byte, because callers parse it.

@@ -7,6 +7,7 @@ got built, and things the spec never contemplated at all.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -25,11 +26,15 @@ from ramp.cron.delivery import DeliveryMode, DeliveryTarget, deliver, history
 from ramp.file.diagnostics import Severity, run_diagnostics
 from ramp.file.ignore import load as load_ignore
 from ramp.file.output_store import OutputStore
+from ramp.file.skeleton import clip_line
 from ramp.permission.manager import PermissionManager
 from ramp.tool.base import ToolContext
 from ramp.tool.hooks import Hook, HookEvent, HookRunner, load_hooks
 from ramp.tool.packs import describe, resolve
 from ramp.tool.registry import ToolRegistry
+
+#: The range a spill preview leaves out, in the spill file's own line numbers.
+OMITTED = re.compile(r"\n\n\[\.\.\. lines (\d+)-(\d+) of the saved output omitted \.\.\.\]\n\n")
 
 
 def context(workspace: Path, **kwargs: object) -> ToolContext:
@@ -100,6 +105,98 @@ class TestOutputStore:
     def test_small_output_is_not_spilled(self, tmp_path: Path) -> None:
         store = OutputStore(tmp_path / "out")
         assert not store.should_spill("short")
+
+    def test_a_long_line_is_clipped_in_the_preview_and_whole_in_the_file(self, tmp_path: Path) -> None:
+        """The preview was 6,000 characters from the front and 2,000 from the back --
+        of one minified line, when that is what a result held."""
+        store = OutputStore(tmp_path / "out")
+        content = "first\n" + "m" * 600_000 + "\nlast"
+
+        rendered = store.spill(content, tool="search")
+
+        assert "first" in rendered and "last" in rendered
+        assert "[line truncated, 600000 chars]" in rendered
+        assert len(rendered) < 5_000
+        (spilled,) = (tmp_path / "out").glob("*.txt")
+        assert spilled.read_text() == content
+
+    def test_the_preview_names_the_lines_it_left_out(self, tmp_path: Path) -> None:
+        """Whole lines from each end, and the range between them in the file's own line
+        numbers: what a ranged `read_file` of the spill takes."""
+        store = OutputStore(tmp_path / "out")
+        content = "\n".join(f"line {n}" for n in range(1, 5001))
+
+        rendered = store.spill(content, tool="terminal")
+
+        marker = OMITTED.search(rendered)
+        assert marker is not None, rendered[:300]
+        first, last = int(marker.group(1)), int(marker.group(2))
+        assert 1 < first < last < 5000
+        before = rendered[: marker.start()].split("\n")
+        after = rendered[marker.end() :].split("\n")
+        assert before[0] == "line 1" and before[-1] == f"line {first - 1}"
+        assert after[0] == f"line {last + 1}" and "line 5000" in after
+        assert "(5,000 lines," in rendered
+
+    async def test_the_named_range_is_where_read_file_finds_it(self, workspace: Path, tmp_path: Path) -> None:
+        """A progress bar redraws with a bare carriage return, and `read_file` reads one
+        as a line break. Counted any other way, the range points at the wrong lines."""
+        store = OutputStore(tmp_path / "out")
+        content = "\n".join(f"step {n}\rstep {n} done" for n in range(1, 3001))
+        rendered = store.spill(content, tool="terminal")
+        marker = OMITTED.search(rendered)
+        assert marker is not None
+        first, last = int(marker.group(1)), int(marker.group(2))
+        path = rendered.split("saved to ")[1].split("\n")[0]
+        registry = ToolRegistry()
+        registry.discover()
+        ctx = context(workspace, output_store=store, read_roots=(store.directory,))
+
+        async def line(number: int) -> str:
+            result = await registry.execute("read_file", {"path": path, "offset": number, "limit": 1}, ctx)
+            return result.content.split("\n")[0]
+
+        assert rendered[: marker.start()].split("\n")[-1] == await line(first - 1)
+        assert rendered[marker.end() :].split("\n")[0] == await line(last + 1)
+        total = (await registry.execute("read_file", {"path": path, "offset": 1, "limit": 1}, ctx)).metadata["total_lines"]
+        assert f"({total:,} lines," in rendered
+
+    def test_the_last_line_is_shown_however_long(self, tmp_path: Path) -> None:
+        """Each end keeps at least one line. A run's summary is its last line, and one
+        that clips to more than the tail's 2,000 characters was dropped whole."""
+        store = OutputStore(tmp_path / "out")
+        content = "\n".join(f"line {n}" for n in range(1, 5001)) + "\nSUMMARY " + "s" * 3000
+
+        rendered = store.spill(content, tool="terminal")
+
+        marker = OMITTED.search(rendered)
+        assert marker is not None
+        last = rendered[marker.end() :].split("\n")[0]
+        assert last == clip_line("SUMMARY " + "s" * 3000)
+
+    def test_a_line_a_tool_already_clipped_keeps_its_real_length(self, tmp_path: Path) -> None:
+        """`search_files` and `read_file` clip a line before it can spill. Clipped again
+        for the preview, its marker named the clipped length -- 2,038 for 50,007."""
+        store = OutputStore(tmp_path / "out")
+        line = f"{1:6d}:{clip_line('q' * 50_007)}"
+
+        rendered = store.spill("\n".join([line] * 30), tool="search")
+
+        assert "[line truncated, 50007 chars]" in rendered
+        assert f"[line truncated, {len(line)} chars]" not in rendered
+
+    def test_a_store_that_cannot_write_cuts_to_the_limit_and_keeps_the_tail(self, tmp_path: Path) -> None:
+        """It kept the first 32,000 characters whatever the limit, and so lost the end,
+        where a failing run says what failed."""
+        target = tmp_path / "blocked"
+        target.write_text("i am a file, not a directory", encoding="utf-8")
+        content = "\n".join(f"line {n}" for n in range(1, 20001))
+
+        rendered = OutputStore(target).spill(content, limit=2_000)
+
+        assert len(rendered) <= 2_000
+        assert rendered.startswith("line 1\n")
+        assert rendered.endswith("line 20000\n[output truncated; could not save to disk]")
 
     def test_unwritable_directory_falls_back_rather_than_failing(self, tmp_path: Path) -> None:
         target = tmp_path / "blocked"

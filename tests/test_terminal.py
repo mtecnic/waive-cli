@@ -10,13 +10,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 import pytest
 
+from ramp.config.schema import PermissionConfig
+from ramp.file.output_store import OutputStore
+from ramp.permission.manager import PermissionManager
 from ramp.terminal import TerminalSession, run_command
 from ramp.terminal.background import ProcessState
 from ramp.terminal.env import ShellState, is_secret
+from ramp.tool.base import ToolContext, ToolResult
+from ramp.tool.registry import ToolRegistry
 
 
 class TestForeground:
@@ -106,6 +112,19 @@ class TestForeground:
         assert "omitted" in rendered
         assert len(rendered) < 2000
 
+    async def test_a_cut_fits_inside_max_chars_notes_and_all(self, workspace: Path) -> None:
+        """The marker and the exit-code line come out of the budget. The marker used to
+        go on top, and the result's own cap then cut the tail -- the run's summary."""
+        result = await run_command("seq 1 20000; exit 3", workspace)
+        rendered = result.render(max_chars=2000)
+        assert len(rendered) <= 2000
+        assert rendered.startswith("Exit code: 3\n1\n")
+        assert rendered.endswith("\n20000")
+
+    async def test_render_zero_is_uncut(self, workspace: Path) -> None:
+        result = await run_command("seq 1 20000", workspace)
+        assert result.render(0) == result.stdout.rstrip()
+
 
 class TestShellStatePersistence:
     async def test_cd_persists_between_commands(self, workspace: Path) -> None:
@@ -160,6 +179,59 @@ async def session(tmp_path: Path):  # type: ignore[no-untyped-def]
     s = TerminalSession.create(tmp_path / "logs")
     yield s
     await s.shutdown()
+
+
+class TestSpillHoldsTheRealOutput:
+    """`terminal` cut its output to the result budget before the registry spilled it,
+    so the file offered as "the full output" held the cut, `characters omitted` and
+    all. With somewhere to spill, it now hands over the whole capture."""
+
+    @staticmethod
+    async def run(command: str, workspace: Path, session: TerminalSession, store: OutputStore | None) -> ToolResult:
+        tools = ToolRegistry()
+        tools.discover()
+        context = ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            terminal=session,
+            output_store=store,
+            max_result_chars=2_000,
+        )
+        return await tools.execute("terminal", {"command": command}, context)
+
+    async def test_the_spill_file_is_the_whole_output(self, workspace: Path, tmp_path: Path, session: TerminalSession) -> None:
+        result = await self.run("seq 1 20000", workspace, session, OutputStore(tmp_path / "out"))
+
+        assert result.metadata.get("spilled")
+        pointer = re.search(r"\(([\d,]+) lines, ([\d,]+) chars\) saved to (\S+)", result.content)
+        assert pointer is not None, result.content
+        spilled = Path(pointer.group(3)).read_text(encoding="utf-8")
+        assert "\n10000\n" in spilled
+        assert "characters omitted" not in spilled
+        assert len(spilled) == int(pointer.group(2).replace(",", ""))
+
+    async def test_a_store_that_cannot_write_still_keeps_both_ends(self, workspace: Path, tmp_path: Path, session: TerminalSession) -> None:
+        """With a store, `terminal` hands over its whole capture. When the store cannot
+        write -- a full disk -- the fallback kept the first 32,000 characters, sixteen
+        times this budget, and lost the end, where a failing run says what failed."""
+        blocked = tmp_path / "blocked"
+        blocked.write_text("a file where the directory should be", encoding="utf-8")
+
+        result = await self.run("seq 1 20000; echo SUMMARY: 3 failed", workspace, session, OutputStore(blocked))
+
+        assert len(result.content) <= 2_000
+        assert result.content.startswith("1\n")
+        assert result.content.endswith("SUMMARY: 3 failed\n[output truncated; could not save to disk]")
+
+    async def test_without_a_store_the_cut_fits_the_budget(self, workspace: Path, session: TerminalSession) -> None:
+        result = await self.run("seq 1 20000", workspace, session, None)
+
+        assert len(result.content) <= 2_000
+        assert result.content.startswith("1\n")
+        assert result.content.endswith("\n20000")
+        assert "characters omitted" in result.content
+        assert "truncated_chars" not in result.metadata, "cut once, not twice"
 
 
 class TestBackgroundProcesses:

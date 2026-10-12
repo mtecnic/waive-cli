@@ -26,6 +26,10 @@ Deliberate non-findings, so their absence is a decision and not an oversight:
 - A recursive `grep` over a directory that happens to contain `.env`. The classifier
   sees operands, not directory contents; `search_files` closes that hole with ripgrep
   exclusions, and this is a guardrail, not a boundary.
+- A path the filesystem cannot look up -- a name longer than the OS will take, or one
+  under a directory ramp may not search -- is not opaque. It is classified by its
+  spelling (`util/fs.resolve_lenient`), so `sudo cat /root/.env` stays denied; an
+  opaque finding would have downgraded a pinned secret from deny to ask.
 
 Modelled on Grok Build's `exec_risk.rs` and `bash_command_splitting.rs`
 (`crates/codegen/xai-grok-permission-rules/src/`, github.com/xai-org/grok-build, Apache-2.0)
@@ -36,6 +40,9 @@ from __future__ import annotations
 
 import fnmatch
 import ipaddress
+import os
+import shlex
+from collections.abc import Container
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -44,6 +51,7 @@ from urllib.parse import urlsplit
 from ramp.permission.findings import Finding, FindingKind, kinds_of
 from ramp.permission.protected import ProtectedPaths
 from ramp.tool.shell_parse import SUBST_PLACEHOLDER, git_subcommand, parse
+from ramp.util.fs import relative_inside
 
 MAX_DEPTH = 4
 
@@ -61,6 +69,8 @@ INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby", "php"})
 EXECUTORS = SHELLS | INTERPRETERS | {"eval", "source", "."}
 FETCHERS = frozenset({"curl", "wget", "fetch", "http", "https"})
 PRIVILEGE = frozenset({"sudo", "doas", "pkexec"})
+#: `sudo` and `doas` options that take a value, the next word or the rest of a cluster.
+PRIVILEGE_WITH_VALUE = frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"})
 TRANSPARENT_WRAPPERS = frozenset({"nice", "nohup", "time", "command", "exec", "setsid", "stdbuf", "busybox"})
 
 INJECTION_ENV_NAMES = frozenset({
@@ -216,7 +226,10 @@ class _Judge:
                     previous = None
                     continue
                 words = self._peel(list(seg.words), depth)
-                if words is None:
+                # Empty as well as None: a wrapper with nothing after it (`sudo -l`,
+                # a bare `env`, `exec 2>/dev/null`) peels to no words, and indexing
+                # them crashed 122 recorded commands. The wrapper's own findings stand.
+                if not words:
                     previous = None
                     continue
                 if "$" in words[0]:
@@ -244,20 +257,28 @@ class _Judge:
 
     def _peel(self, words: list[str], depth: int) -> list[str] | None:
         """Strip wrappers (`sudo`, `env`, `timeout` ...) down to the real program.
-        Returns None when the wrapper consumed the command (a shell payload)."""
+        Returns None when the wrapper consumed the command (a shell payload), and `sh`
+        when the wrapper is a shell itself (`sudo -s`, `su`)."""
         for _ in range(6):
             if not words:
                 return words
             program = _basename(words[0])
             if program in PRIVILEGE:
                 self.found.add(ENV_INJECTION)
-                words = _skip_options(words[1:], with_value={"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"})
+                options = words[1:]
+                words = _skip_options(options, with_value=PRIVILEGE_WITH_VALUE)
+                if not words and _starts_a_shell(program, options):
+                    # A shell, and a shell reads what it is piped: `curl x | sudo -s`
+                    # runs the download as root. Judged as one, not as nothing.
+                    return ["sh"]
                 continue
             if program == "su":
                 self.found.add(ENV_INJECTION)
                 if "-c" in words:
                     self._payload(words[words.index("-c") + 1 :], depth)
-                return None
+                    return None
+                # Without `-c`, su starts the user's shell -- the same as `sudo -s`.
+                return ["sh"]
             if program == "env":
                 rest = words[1:]
                 while rest and rest[0].startswith("-"):
@@ -533,12 +554,17 @@ class _Judge:
                     self._path(value, "read", cwd)
 
     def _redirect(self, op: str, target: str, cwd: Path | None) -> None:
-        if not target or target == "/dev/null" or op in ("<<", "<<<"):
+        if op in ("<<", "<<<"):
+            return
+        target = _unquoted(target)
+        if not target or target == "/dev/null":
             return
         mode = "read" if op == "<" else "write"
         if mode == "write" and op in (">", ">|", "&>", ">&"):
             resolved = self._pin(target, cwd)
-            if resolved is not None and resolved.is_file() and cwd is not None and self._inside_workspace(target, cwd):
+            # `os.path.isfile`, not `Path.is_file`: the latter raises on a name too
+            # long to look up or a directory that may not be searched.
+            if resolved is not None and os.path.isfile(resolved) and cwd is not None and self._inside_workspace(target, cwd):
                 self.found.add(DESTRUCTIVE)
         self._path(target, mode, cwd)
 
@@ -581,11 +607,18 @@ class _Judge:
         resolved = self._pin(operand, cwd)
         if resolved is None:
             return False
+        # `os.path.realpath`, not `Path.resolve`: on 3.11 and 3.12 a symlink loop makes
+        # `resolve` raise RuntimeError, and `source loop` crashed the judge. Compared by
+        # `relative_inside`, not `Path.relative_to`, which builds every parent on 3.12:
+        # 4.7 s for a `source` operand 32,000 components deep. The ValueError is
+        # realpath's, on a NUL byte: not inside.
         try:
-            resolved.resolve().relative_to(self.workdir.resolve())
-            return True
+            inside = relative_inside(
+                Path(os.path.realpath(resolved)), Path(os.path.realpath(self.workdir))
+            )
         except ValueError:
             return False
+        return inside is not None
 
 
 # -- helpers -----------------------------------------------------------------------------
@@ -593,6 +626,21 @@ class _Judge:
 
 def _basename(word: str) -> str:
     return word.lstrip("\\").rsplit("/", 1)[-1]
+
+
+def _unquoted(target: str) -> str:
+    """A redirect target as bash reads it, quotes and backslashes removed.
+
+    The parser keeps a target as it is spelled, where a segment's words come out of
+    shlex unquoted -- so `echo x > ".env"`, `> '.env'` and `> \\.env` wrote `.env` while
+    the judge looked for a file with quotes in its name and found no secret. A target
+    shlex cannot read as one word is left as spelled; one holding `$` stays unpinned.
+    """
+    try:
+        words = shlex.split(target)
+    except ValueError:
+        return target
+    return words[0] if len(words) == 1 else target
 
 
 def _signature(program: str, words: list[str]) -> str:
@@ -643,7 +691,7 @@ def _globby(operand: str) -> bool:
     return any(ch in operand for ch in "*?[")
 
 
-def _skip_options(words: list[str], *, with_value: set[str]) -> list[str]:
+def _skip_options(words: list[str], *, with_value: Container[str]) -> list[str]:
     i = 0
     while i < len(words) and words[i].startswith("-"):
         if words[i] in with_value:
@@ -651,6 +699,25 @@ def _skip_options(words: list[str], *, with_value: set[str]) -> list[str]:
         else:
             i += 1
     return words[i:]
+
+
+def _starts_a_shell(program: str, options: list[str]) -> bool:
+    """Whether `sudo`, `doas` or `pkexec`, given ``options`` and no command, starts a
+    shell: `-s`, `-i`, `--shell` or `--login` for the first two, and for `pkexec`
+    anything but `--help` or `--version`. `sudo -l`, `sudo -v` and a bare `sudo` start
+    nothing."""
+    if program == "pkexec":
+        return not any(word in ("--help", "--version") for word in options)
+    for word in options:
+        if word in ("--shell", "--login"):
+            return True
+        if word.startswith("-") and not word.startswith("--"):
+            for letter in word[1:]:
+                if letter in "si":
+                    return True
+                if f"-{letter}" in PRIVILEGE_WITH_VALUE:
+                    break  # the rest of the cluster is that option's value
+    return False
 
 
 def _runs_input(program: str, words: list[str]) -> bool:

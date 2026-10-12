@@ -7,6 +7,42 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Security
+- A pipe or `&&` at the end of a line was forgotten across the newline, so `curl … |`
+  with `sh` on the next line carried no fetch-and-execute finding and ran unasked in auto
+  mode. In bash a newline after `|`, `|&`, `&&` or `||` is only whitespace, and so is a
+  comment line there, and a heredoc body read there belongs to the command whose `<<`
+  opened it. The shell parser now keeps the operator that joined each segment across all
+  three. A backslash before a newline is a line continuation, as bash reads it outside a
+  comment, where it used to become part of the next word: `sh` after one was the program
+  `<newline>sh`.
+- A comment ends at its newline. The shell parser read one as code, and what it opened --
+  a trailing backslash, a quote, a `$(`, a backtick, a `<<` -- carried it over the next
+  line, which bash runs as a command of its own. So `ls # it's`, with `rm -f x` below it,
+  passed as read-only in plan mode and in a read-only subagent, and the terminal ran the
+  `rm`; in auto mode an `rm -rf` below such a comment carried no finding. A comment is
+  still read as words, never skipped -- inside `(( ))` a `#` is no comment, and
+  `(( 1 | #x )) ; rm -rf ~` runs the `rm` -- but nothing it opens reaches past its newline.
+- A privilege wrapper that starts a shell is judged as that shell. `curl … | sudo su`
+  runs the download as root and carried only `env_injection`, an ask `accept_findings`
+  can lift; `| sudo -s`, `| sudo -i`, `| doas -s` and `| pkexec` crashed the check
+  instead. All now carry `fetches_and_executes`, as `curl … | sudo bash` always has.
+- A quoted redirect target is judged as bash reads it. `echo x > ".env"`, `> '.env'` and
+  `> \.env` write `.env`, but the check looked for a file with quotes in its name, so a
+  secrets file was written unasked in auto mode. The target is now unquoted as the
+  command's own words are, and refused like the bare spelling.
+- A path is resolved as the kernel resolves it, one component at a time. From the first
+  directory that did not exist yet, or that ramp may not search, it went by its spelling,
+  `..` and all. So `write_file` of `nonexist/../../x` passed the workspace check, created
+  `nonexist` and wrote outside the workspace. `missing/../link/x`, with `link` pointing out
+  of the workspace, was written and read through the link where `link/x` itself was
+  refused. And an absolute secret behind such a path -- `locked/../../.aws/credentials`, or
+  `d/../h/.aws/credentials` with `h` a link to the home directory -- matched no pattern, so
+  the shell check asked about it or passed it, where it now refuses it.
+- `search_files` kept its secret exclusions only for a pattern that parsed as a regex.
+  The literal retry for one that did not dropped them, and returned lines of `id_rsa`,
+  which is not a dot-file, so nothing else hid it.
+
 ### Added
 - A summary now says where notes survive. One long turn re-read files 103 times, and 98
   of those followed a summary that had dropped the earlier read -- 19 summaries in 80
@@ -24,6 +60,40 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- The shell-risk check crashed on `sudo -l`, a bare `env`, `exec 3<>/dev/tcp/...`, long
+  inline scripts and paths under unreadable directories, and the command failed with it.
+  That was 139 of 8,373 recorded commands: 122 `IndexError`, 11 a name too long to look
+  up (Errno 36), 6 a directory ramp may not search (EACCES). A wrapper with nothing after
+  it is now judged on the wrapper, and a path the filesystem will not look up is judged
+  by its spelling, so `sudo cat /root/.env` is still refused. Replayed over the same
+  commands, none raises and the fix changes no other verdict.
+- `search_files` clips long lines. ripgrep ignores `--max-columns` under `--json`, so a
+  match in a minified bundle came back whole: one 633,007-character line of three.js was
+  spilled six times. Each line is now cut at 2,000 characters with a note of its real
+  length, as `read_file` cuts one, and line numbers are untouched. The recorded searches
+  drop from 633,699 to 2,724 characters and from 637,557 to 6,582, and neither spills.
+- A terminal spill file holds the whole output. The tool cut its output to the
+  32,000-character budget before the registry spilled it, so the file offered as "the
+  full output" was the cut, middle missing. Where there is nowhere to spill, the cut now
+  fits the budget, marker and all, instead of overrunning it and losing the tail to a
+  second cut. A store that cannot write, on a full disk, cuts to the same budget, head
+  and tail, where it kept the first 32,000 characters whatever the budget.
+- Spill previews clip long lines and say which lines they leave out. A preview was the
+  first 6,000 and last 2,000 characters, cut mid-line -- of a single line, when the result
+  was a minified bundle. It is now whole lines from each end, each clipped, and the range
+  between them in the spill file's own line numbers:
+  `[... lines 120-4870 of the saved output omitted ...]`. A line `search_files` or
+  `read_file` already clipped keeps its marker and so its real length.
+- A long path held the event loop. Three steps were quadratic in its components:
+  matching it against a `**/` pattern rebuilt it once per suffix, resolving it walked up
+  from the leaf rebuilding it once per missing component, and the protected-path,
+  workspace and `source` checks built every parent (`Path.relative_to` and
+  `in path.parents`, on Python 3.12). Classifying a path of 1,000 components took 1.5 s.
+  With paths past PATH_MAX now judged rather than crashing the check, an 8 KB operand held
+  the loop for 82 s, a 12.7 KB `node -e` script, which the check reads as a path, for 13 s,
+  and `read_file` of a path 3,000 components deep for 47 s before failing as it always
+  had. None of the three rebuilds or copies the path per component any more, and those
+  four take 0.004 s, 0.05 s, 0.02 s and 0.04 s.
 - A subagent that runs out of time reports what it found. 50 subagents across 18 of 59
   delegations had been killed at the deadline, and the parent got `[failed: subagent
   exceeded 300s]` with its own question echoed back -- one a second after writing a
