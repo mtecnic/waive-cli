@@ -80,7 +80,14 @@ class CodeIntelTool(ToolBase[CodeIntelInput]):
         path = await resolve_readable(args.path, context)
         if not path.exists():
             raise ToolError(ToolErrorKind.NOT_FOUND, f"no such file: {args.path}")
-        if path.suffix != ".py":
+        suffix = path.suffix.lower()
+        if suffix in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
+            raise ToolError(
+                ToolErrorKind.INVALID_ARGS,
+                f"{args.path} is {suffix}; code_intel is Python only. "
+                "Use search_files, or the shipped ast-grep skill for a structural match.",
+            )
+        if suffix != ".py":
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,
                 f"{args.path} is not a Python file; code_intel is Python only -- "

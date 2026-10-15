@@ -105,6 +105,20 @@ class TestQuestions:
         )
         assert result.is_error
         assert "search_files" in result.content
+        assert "ast-grep" in result.content
+
+    async def test_a_go_file_names_search_files_only(
+        self, registry: ToolRegistry, project: Path
+    ) -> None:
+        (project / "main.go").write_text("package main\n")
+        result = await registry.execute(
+            "code_intel",
+            {"action": "definition", "path": "main.go", "line": 1, "symbol": "main"},
+            context(project),
+        )
+        assert result.is_error
+        assert "search_files" in result.content
+        assert "ast-grep" not in result.content
 
 
 class TestRename:

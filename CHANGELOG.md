@@ -72,6 +72,8 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- `code_intel` on a `.ts`/`.js` file names the shipped ast-grep skill, instead of
+  only saying "use search_files".
 - The shell-risk check crashed on `sudo -l`, a bare `env`, `exec 3<>/dev/tcp/...`, long
   inline scripts and paths under unreadable directories, and the command failed with it.
   That was 139 of 8,373 recorded commands: 122 `IndexError`, 11 a name too long to look
