@@ -53,6 +53,7 @@ CHARMS: dict[Kind, tuple[str, ...]] = {
     Kind.LIST: ("big directory…", "still walking it…"),
     Kind.EDIT: ("careful with this one…", "still editing…"),
     Kind.WRITE: ("still writing…", "nearly there…"),
+    Kind.DELETE: ("removing it…", "still deleting…"),
     Kind.RUN: ("this one takes a while…", "still running…"),
     Kind.CHECK: ("checking everything…", "still checking…"),
     Kind.PLAN: ("thinking it through…", "still planning…"),
