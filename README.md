@@ -142,9 +142,10 @@ providers:
 LM Studio is the same, with `--url http://localhost:1234/v1` and the context length set
 when you load the model. A URL ending in `/v1` is fine either way.
 
-**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` finds fewer
-hosts without iproute2, so add servers with `ramp providers add`. On Windows, use WSL —
-the shell tool needs a POSIX terminal.
+**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` reads
+`arp` and `ifconfig` when iproute2 is missing, and still finds fewer hosts than Linux,
+so add servers with `ramp providers add`. On Windows, use WSL — the shell tool needs a
+POSIX terminal.
 
 ## What's in the box
 

@@ -80,6 +80,12 @@ class TestThePlatform:
         [check] = [c for c in doctor.check_platform() if c.name == "platform"]
         assert check.status == "fail" and "WSL" in check.detail
 
+    def test_macos_names_arp_and_ifconfig(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(doctor.platform, "system", lambda: "Darwin")
+        [check] = [c for c in doctor.check_platform() if c.name == "platform"]
+        assert check.status == "warn"
+        assert "arp" in check.detail and "ifconfig" in check.detail
+
     def test_a_missing_ripgrep_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
         real = doctor.shutil.which
         monkeypatch.setattr(doctor.shutil, "which", lambda p: None if p == "rg" else real(p))
