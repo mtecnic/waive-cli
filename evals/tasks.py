@@ -5,7 +5,8 @@ not the transcript. A task passes only if the code is genuinely correct afterwar
 which is the only definition that resists an agent that claims success.
 
 Deliberately small and fast. The point is a regression signal that can be run after
-every prompt or loop change, not a benchmark score.
+every prompt or loop change, not a benchmark score. Nine tasks. Last full run against
+the default local model: 2026-08-29 (see ``evals/results.jsonl``).
 """
 
 from __future__ import annotations

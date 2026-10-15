@@ -2,19 +2,19 @@
 
 *The delta document. `ARCH.md` is the frozen 2026-08 design; this file records where
 the build deviated, why, and what debt is known and deliberately unpaid. Amend this
-file, never the spec. Verified against the tree on 2026-08-27 by a three-way audit
-(spec conformance, simplicity drift, capability); re-verify numbers before trusting
-them a season later.*
+file, never the spec. Scorecard re-measured 2026-10-13; the 2026-08-27 three-way audit
+still stands for the deviations, not the counts.*
 
 ## Scorecard
 
 | Measure | Value |
 |---|---|
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
-| Source | 43,216 LOC, 175 files (excl. vendored `ramp/skills/`; re-measured 2026-09-09) |
-| Tests | 3,772 across 126 files, hermetic + random order, both 3.11 and 3.12 in CI; 18 opt-in live tests |
-| Built-in tools | 20 · slash commands 25 · CLI commands 19 top-level + 29 in six groups · config keys 77 · packaged skills 45 · examples 18 |
+| Source | 48,935 LOC, 182 files (excl. vendored `ramp/skills/`; re-measured 2026-10-13) |
+| Tests | 4,448 hermetic + 18 opt-in live, 137 `test_*.py` modules; random order; both 3.11 and 3.12 in CI |
+| Built-in tools | 20 · slash commands 25 · CLI commands 21 top-level + 34 in eight groups · config keys 83 · packaged skills 41 · examples 18 indexed |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
+| Evals | 9-task canary in `evals/`; last full run 2026-08-29 (`evals/results.jsonl`). Not a benchmark. |
 
 ## Deliberate deviations from ARCH.md
 
@@ -109,7 +109,9 @@ they structurally cannot see.
    `web.py:201` spill on the constant and silently ignore the config key.
 6. **`delete` permission action is unreachable** — declared in all four presets,
    emitted by no tool.
-7. **`skills.index_budget` is read by nobody** outside its declaration and help text.
+7. ~~**`skills.index_budget` is read by nobody**~~ — closed 2026-09-07:
+   `ContextBuilder.skill_index_budget` is set from config at both composition-root
+   sites (`cli/runtime.py`). The 2026-08-27 line was left in this list by mistake.
 8. **Superseded config keys (4)**: `model.fallback_chain`, `model.subagent`,
    `model.compaction_model`, `agent.doom_threshold` — each a second way to say
    something. "Honoured so old configs keep routing" was only ever half true for the

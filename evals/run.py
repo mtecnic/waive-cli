@@ -7,7 +7,8 @@
 
 Success is measured by inspecting the resulting code, never by reading what the agent
 said about it. That distinction is the whole point: an agent that reports success it
-did not achieve is exactly the failure this harness exists to catch.
+did not achieve is exactly the failure this harness exists to catch. This is a canary,
+not a leaderboard; the last full corpus run in ``results.jsonl`` is 2026-08-29.
 
 Results append to evals/results.jsonl so a prompt or loop change can be compared
 against the previous run.

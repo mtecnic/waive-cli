@@ -1,16 +1,20 @@
 # ramp Architecture (v2)
 
+> **Historical map.** Counts and file lists below are of their time. What is actually
+> built, every deliberate deviation, and the measured known debt live in
+> [`docs/CURRENT.md`](docs/CURRENT.md). Where this document and CURRENT.md disagree,
+> CURRENT.md and the source win.
+
 **Real Agents Maximizing Productivity** — a local-first agent harness for coding and
 systems work. Everything speaks the OpenAI-compatible API, so a local vLLM box and a
 hosted provider travel the same code path, and adding a provider is a URL.
 
-This document describes the code as it exists, not a system we intend to build. The
-v1 document (CLIIDE2) was a design spec; this is a map of the territory. Where the two
-disagree, this document and the source code win.
+This document describes the code as it existed when it was written, not a system we
+intend to build. The v1 document (CLIIDE2) was a design spec; this is a map of the
+territory.
 
-- ~140 source files, ~28k LOC, Python 3.11–3.13, asyncio throughout
-- 62 test modules; the default suite is hermetic (`-m "not live"`), live-endpoint tests
-  are marker-gated and opt-in
+- Python 3.11–3.13, asyncio throughout
+- Default suite is hermetic (`-m "not live"`); live-endpoint tests are marker-gated
 - Exact-pinned dependencies (pyproject.toml, design principle 9)
 - MIT license
 
