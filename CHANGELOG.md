@@ -44,6 +44,10 @@ behind each entry and the reference it was modelled on.
   which is not a dot-file, so nothing else hid it.
 
 ### Added
+- On a main-role window under 65,536 tokens, and only when `tool.packs` is unset,
+  ramp withholds `browser`, `code_intel`, `delegate` and `skill_write` so the schema
+  tax fits a small local model. 65,536 and above is unchanged. Set `tool.packs` to
+  keep every tool on a small window.
 - `ramp scan` on macOS (and Linux without iproute2) reads `arp -an` and `ifconfig`
   for the neighbour table and prefix lengths, instead of falling back to a guessed /24
   and an empty neighbour list. Virtual interfaces (`utun`, `bridge`, `awdl`) stay out

@@ -92,11 +92,11 @@ Recorded so the drift is on the books; the decision to leave code untouched was
 explicit. The gates (`deadcode`/`duplication`/`uncalled`) pass — these are the shapes
 they structurally cannot see.
 
-1. **"How many chars per token" answered twice**: `session/context.py:23` (3.2) vs
-   `cli/runtime.py:75` (3.0), both arguing "err low" independently.
+1. ~~**"How many chars per token" answered twice**~~ — closed 2026-10-13:
+   `cli/runtime.py` imports `ESTIMATE_CHARS_PER_TOKEN` from `session/context.py`.
 2. **"Does this fit" answered in two units**: `session/budget.py` in tokens (the
    stated one place) vs `cli/runtime.py:_summary_budget` in characters — the latter's
-   own comment names the risk while creating it.
+   own comment names the risk while creating it. The divisor is now shared.
 3. **The mode dial lives in `tui/modes.py`** and headless code imports it
    (`cli/main.py:278`); `cli` ↔ `tui` is a bidirectional dependency broken by
    deferred imports rather than by design. 91% of all function-body `ramp.*` imports

@@ -247,12 +247,12 @@ class TestTheSummariserSurvivesATranscriptBiggerThanItself:
     """
 
     def test_the_budget_reserves_room_for_the_output(self) -> None:
-        from ramp.cli.runtime import COMPACTION_TOKENS, _summary_budget
+        from ramp.cli.runtime import CHARS_PER_TOKEN, COMPACTION_TOKENS, _summary_budget
 
         budget = _summary_budget(65536)
         assert budget > 0
         # Whatever the char estimate, the token cost must leave room for the answer.
-        assert budget / 3.0 + COMPACTION_TOKENS < 65536
+        assert budget / CHARS_PER_TOKEN + COMPACTION_TOKENS < 65536
 
     def test_a_tiny_window_yields_no_budget_rather_than_a_negative_one(self) -> None:
         from ramp.cli.runtime import _summary_budget

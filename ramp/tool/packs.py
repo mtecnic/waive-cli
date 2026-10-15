@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ramp.config.schema import ToolConfig
+
 if TYPE_CHECKING:
     from ramp.tool.registry import ToolRegistry
 
@@ -24,7 +26,14 @@ PACKS: dict[str, tuple[str, ...]] = {
     "memory": ("memory",),
     "web": ("web",),
     "mcp": ("mcp",),
+    "general": ("general",),
 }
+
+#: Windows below this pay ~10k tokens of schemas before the user types. The identity
+#: prompt stays; the expensive tools do not, unless the config named packs itself.
+SMALL_WINDOW = 65_536
+SMALL_WINDOW_PACKS = ("core", "shell", "memory", "general")
+SMALL_WINDOW_DISABLED = ("browser", "code_intel", "delegate", "skill_write")
 
 # Packs defined by what a tool DOES rather than which group it is in. "readonly"
 # cannot be a list of toolsets: patch and write_file live in the `file` toolset
@@ -46,6 +55,21 @@ class PackSelection:
         if self.require_read_only and mutates:
             return False
         return not self.enabled or toolset in self.enabled
+
+
+def for_window(tool: ToolConfig, window: int | None) -> ToolConfig:
+    """Narrow the default tool set on a small window.
+
+    A config that already names ``tool.packs`` is left alone. Unknown window fails
+    open (every tool), because this machine's primary is 262k and shrinking it by
+    accident is worse than a 32k box paying the full schema tax until it is scanned.
+    """
+    if tool.packs:
+        return tool
+    if window is None or window >= SMALL_WINDOW:
+        return tool
+    disabled = list(dict.fromkeys([*tool.disabled, *SMALL_WINDOW_DISABLED]))
+    return tool.model_copy(update={"packs": list(SMALL_WINDOW_PACKS), "disabled": disabled})
 
 
 def resolve(packs: list[str] | None, disabled: list[str] | None = None) -> PackSelection:

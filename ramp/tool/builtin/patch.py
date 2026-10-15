@@ -37,10 +37,8 @@ class PatchInput(BaseModel):
     edits: list[Edit] | None = Field(
         default=None,
         description=(
-            "Several edits to the SAME file in one call, applied in order, atomically: "
-            "if any edit fails, the file is untouched. Each item has old_string, "
-            "new_string and optional replace_all. Prefer this over several patch calls "
-            "-- every extra call costs a full model round-trip."
+            "Several edits to the same file, applied in order; if one fails, none apply. "
+            "Prefer this over several patch calls."
         ),
     )
 

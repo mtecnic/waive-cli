@@ -116,7 +116,11 @@ DESCRIPTIONS: dict[str, str] = {
         "session's cache reuse. 0 sends the first request without waiting."
     ),
     "tool.disabled": "Tool names to withhold entirely.",
-    "tool.packs": "Toolsets to allow: core, file, shell, memory, mcp, readonly. Empty = all.",
+    "tool.packs": (
+        "Toolsets to allow: core, file, shell, memory, mcp, general, readonly. Empty = all, "
+        "except a main window under 65,536 withholds browser, code_intel, delegate and "
+        "skill_write unless packs is set."
+    ),
     # hooks
     "hooks": (
         "Commands run on the agent's lifecycle: session_start, user_prompt, pre_tool, "
