@@ -32,6 +32,7 @@ from ramp.config.schema import PermissionConfig
 from ramp.permission.manager import PermissionManager
 from ramp.tool.base import ToolContext
 from ramp.tool.registry import ToolRegistry
+from tests.browser_guard import launches_browser
 
 PAGES = {
     "/": b"""<!doctype html><title>Home</title>
@@ -83,6 +84,7 @@ async def browser(tmp_path: Path) -> AsyncIterator[BrowserSession]:
     await session.shutdown()
 
 
+@launches_browser
 class TestNavigation:
     async def test_a_page_comes_back_as_its_accessibility_tree(
         self, browser: BrowserSession, site: str
@@ -388,6 +390,7 @@ class TestTheTool:
         assert "no browser" in result.content
 
 
+@launches_browser
 class TestTheToolEndToEnd:
     @pytest.fixture
     async def context(self, tmp_path: Path) -> AsyncIterator[ToolContext]:
@@ -522,6 +525,7 @@ class TestSeeingTheScreenshot:
         )
         await session.shutdown()
 
+    @launches_browser
     async def test_the_result_carries_an_attachable_marker(
         self, context: ToolContext, site: str
     ) -> None:
@@ -590,6 +594,7 @@ class TestTheTranscriptLine:
 
         assert "/tmp/shot.png" in console.file.getvalue()  # type: ignore[union-attr]
 
+    @launches_browser
     async def test_a_browser_result_reads_as_a_page_not_a_marker(
         self, tmp_path: Path, site: str
     ) -> None:
@@ -675,6 +680,7 @@ class TestSoftwareGlNotice:
     of these tests exercises the real path end to end.
     """
 
+    @launches_browser
     async def test_the_renderer_is_probed_once_and_the_notice_shows_once(
         self, browser: BrowserSession, site: str
     ) -> None:
@@ -725,6 +731,7 @@ class TestSoftwareGlNotice:
         assert session._gl_renderer == "Google SwiftShader"
 
 
+@launches_browser
 class TestPressAndConsole:
     """The two missing capabilities that made an agent edit a game's shipping
     source: it could not send key events, and the SwiftShader notice's own advice

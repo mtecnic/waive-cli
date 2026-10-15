@@ -45,6 +45,7 @@ from ramp.session.message import Role
 from ramp.terminal import TerminalSession
 from ramp.tool.base import ToolContext
 from ramp.tool.registry import ToolRegistry
+from tests.browser_guard import launches_browser
 from tests.scripted import ScriptedProvider, run_turn, text_turn, tool_turn
 
 # A 2x2 red PNG. Real enough that a decoder accepts it, small enough to inline.
@@ -455,6 +456,7 @@ class TestSplittingWorkAcrossSubagents:
 # --- "open the pricing page and tell me what the button says" --------------------------
 
 
+@launches_browser
 class TestDrivingAPage:
     async def test_the_model_gets_something_it_can_click(
         self, session, site: str
@@ -528,6 +530,7 @@ class TestDrivingAPage:
 # --- "screenshot it and tell me if it looks right" -------------------------------------
 
 
+@launches_browser
 class TestTheBrowserFeedingVision:
     """Phase 3 handing work to Phase 1. Neither module's own tests cover the join, and
     the join is the payoff: without it a screenshot is a path in a log."""
