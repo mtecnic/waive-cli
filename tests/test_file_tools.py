@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from ramp.config.schema import PermissionConfig
+from ramp.config.schema import PermissionConfig, PermissionRuleConfig
 from ramp.file.concurrency import FileStateCache
 from ramp.file.output_store import OutputStore
 from ramp.file.write import validate_syntax
@@ -43,6 +43,115 @@ def context(workspace: Path) -> ToolContext:
 async def read(registry: ToolRegistry, context: ToolContext, path: str) -> str:
     result = await registry.execute("read_file", {"path": path}, context)
     return result.content
+
+
+def _delete_context(workspace: Path) -> ToolContext:
+    """auto still asks for delete; these tests are about the tool, not the prompt."""
+    return ToolContext(
+        session_id="s1",
+        workdir=workspace,
+        permission=PermissionManager(
+            PermissionConfig(
+                mode="auto",
+                rules=[PermissionRuleConfig(action="delete", policy="auto")],
+            )
+        ),
+        file_state=FileStateCache(),
+    )
+
+
+class TestDeleteFile:
+    async def test_it_removes_a_file(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        target = workspace / "gone.txt"
+        target.write_text("bye\n")
+        result = await registry.execute(
+            "delete_file", {"path": "gone.txt"}, _delete_context(workspace)
+        )
+        assert not result.is_error, result.content
+        assert not target.exists()
+        assert result.metadata["path"] == "gone.txt"
+
+    async def test_permission_action_is_delete(self, registry: ToolRegistry) -> None:
+        tool = registry.get("delete_file")
+        assert tool is not None
+        assert tool.permission_action == "delete"
+        assert tool.mutates
+
+    async def test_a_directory_is_refused(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        (workspace / "keep").mkdir()
+        result = await registry.execute(
+            "delete_file", {"path": "keep"}, _delete_context(workspace)
+        )
+        assert result.is_error
+        assert "directory" in result.content
+        assert (workspace / "keep").is_dir()
+
+    async def test_a_missing_file_is_not_found(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        result = await registry.execute(
+            "delete_file", {"path": "nope.txt"}, _delete_context(workspace)
+        )
+        assert result.is_error
+        assert "does not exist" in result.content
+
+    async def test_outside_the_workspace_is_refused(
+        self, registry: ToolRegistry, workspace: Path, tmp_path: Path
+    ) -> None:
+        outsider = tmp_path / "elsewhere.txt"
+        outsider.write_text("no\n")
+        result = await registry.execute(
+            "delete_file", {"path": str(outsider)}, _delete_context(workspace)
+        )
+        assert result.is_error
+        assert outsider.exists()
+
+    async def test_a_secret_is_refused(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        (workspace / ".env").write_text("TOKEN=secret\n")
+        result = await registry.execute(
+            "delete_file", {"path": ".env"}, _delete_context(workspace)
+        )
+        assert result.is_error
+        assert (workspace / ".env").exists()
+
+    async def test_plan_mode_withholds_it(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        ctx = _delete_context(workspace)
+        ctx.read_only = True
+        names = {t.name for t in registry.available(ctx)}
+        assert "delete_file" not in names
+
+    async def test_auto_mode_still_asks(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        """write is auto in auto mode; delete is ask. That is why this tool exists."""
+        target = workspace / "x.txt"
+        target.write_text("x\n")
+        result = await registry.execute("delete_file", {"path": "x.txt"}, context)
+        assert result.is_error
+        assert "confirmation" in result.content
+        assert target.exists()
+
+    async def test_safe_mode_denies_without_asking(
+        self, registry: ToolRegistry, workspace: Path
+    ) -> None:
+        target = workspace / "x.txt"
+        target.write_text("x\n")
+        ctx = ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="safe")),
+        )
+        result = await registry.execute("delete_file", {"path": "x.txt"}, ctx)
+        assert result.is_error
+        assert target.exists()
 
 
 class TestReadFile:

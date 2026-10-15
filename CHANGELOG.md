@@ -44,6 +44,10 @@ behind each entry and the reference it was modelled on.
   which is not a dot-file, so nothing else hid it.
 
 ### Added
+- `delete_file` deletes one file in the workspace and is the tool that finally
+  emits the `delete` permission action every preset already declared. Directories
+  are refused; secrets and paths outside the workspace stay refused; plan mode
+  withholds it.
 - On a main-role window under 65,536 tokens, and only when `tool.packs` is unset,
   ramp withholds `browser`, `code_intel`, `delegate` and `skill_write` so the schema
   tax fits a small local model. 65,536 and above is unchanged. Set `tool.packs` to

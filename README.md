@@ -149,10 +149,10 @@ POSIX terminal.
 
 ## What's in the box
 
-- **Edits code with 20 built-in tools.** `read_file`, `write_file`, `patch`,
+- **Edits code with 21 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 17 offered
+  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 18 offered
   without a session attached; `delegate` is withheld from subagents, `ask_user` from
   unattended runs, and `exit_plan` appears in plan mode. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
