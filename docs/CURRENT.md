@@ -86,6 +86,23 @@ one line here; the full arguments live as comments at the named sites.
   covers what plugins would have done; a fifth mechanism is a fifth thing to keep
   correct.
 
+## Limits we are not closing
+
+These were listed as product gaps. They stay closed by decision, not by accident.
+
+- **PyPI.** The name `ramp` is taken. GitHub tags ship the wheel; Trusted Publishing
+  waits on a distribution name (`PYPI_PACKAGE`). The CLI entry point stays `ramp`.
+- **A rewrite in Rust or TypeScript.** The harness is Python with the invariant suite
+  that made it. A rewrite throws that away.
+- **Desktop or web UI.** The loop already publishes typed events; `ramp run --json`
+  is the second renderer. A GUI is a new product.
+- **Legacy MCP SSE.** stdio and streamable HTTP are implemented. SSE is the old
+  transport.
+- **Native Windows.** The shell tool needs a POSIX pty. Doctor fails native Windows
+  and names WSL.
+- **Bundled git/ripgrep.** Doctor names the install command. Shipping binaries is a
+  supply-chain surface.
+
 ## Known debt (measured 2026-08-27, deliberately unfixed)
 
 Recorded so the drift is on the books; the decision to leave code untouched was

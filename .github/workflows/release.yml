@@ -2,8 +2,11 @@ name: Release
 
 # A tag `vX.Y.Z` builds the sdist and wheel and attaches them to a GitHub release with
 # that version's CHANGELOG section as the notes. No PyPI: the name `ramp` is taken
-# there, and the distribution name is a decision to make before the first publish.
-# The tag must match ramp.__version__ and CITATION.cff, or the job refuses.
+# there. When a distribution name is chosen, set repository variable PYPI_PACKAGE to
+# it, add a pypi environment with Trusted Publishing, and add a job here that
+# publishes the wheel already built below. Do not twine-upload from a laptop. The
+# CLI entry point stays `ramp` regardless of the PyPI name. The tag must match
+# ramp.__version__ and CITATION.cff, or the job refuses.
 
 on:
   push:

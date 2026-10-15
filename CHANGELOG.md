@@ -52,6 +52,8 @@ behind each entry and the reference it was modelled on.
   ramp withholds `browser`, `code_intel`, `delegate` and `skill_write` so the schema
   tax fits a small local model. 65,536 and above is unchanged. Set `tool.packs` to
   keep every tool on a small window.
+- The release workflow records how a future PyPI name is wired (repository variable
+  `PYPI_PACKAGE`, Trusted Publishing). Nothing is uploaded. The name `ramp` is taken.
 - `ramp scan` on macOS (and Linux without iproute2) reads `arp -an` and `ifconfig`
   for the neighbour table and prefix lengths, instead of falling back to a guessed /24
   and an empty neighbour list. Virtual interfaces (`utun`, `bridge`, `awdl`) stay out
