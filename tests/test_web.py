@@ -7,6 +7,8 @@ network. The live endpoint is checked separately under -m live.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -151,6 +153,30 @@ class TestFetch:
         with pytest.raises(ToolError):
             await WebFetchTool().run(FetchInput(url="not a url"), context())
         assert seen == []
+
+    async def test_spill_honours_max_result_chars(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """web_fetch called should_spill() with the 32k default and ignored the config."""
+        from ramp.file.output_store import OutputStore
+
+        stub(
+            monkeypatch,
+            lambda r: httpx.Response(
+                200, json={"found": True, "content": "x" * 500}
+            ),
+        )
+        ctx = context()
+        ctx.max_result_chars = 100
+        ctx.output_store = OutputStore(tmp_path / "out")
+        result = await WebFetchTool().run(FetchInput(url="https://example.com/a"), ctx)
+        # 500 chars is under SPILL_THRESHOLD, so a spill here means the live
+        # ceiling was used. The preview keeps a 6k+2k sample, so it can be
+        # longer than the body; the file is the proof nothing was lost.
+        assert "read_file" in result.content
+        spilled = list((tmp_path / "out").glob("*.txt"))
+        assert len(spilled) == 1
+        assert "x" * 500 in spilled[0].read_text()
 
 
 class TestServiceFailures:

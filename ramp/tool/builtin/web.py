@@ -280,8 +280,9 @@ class WebFetchTool(ToolBase[FetchInput]):
         body = f'<web_page url="{safe_url}">\n{content}\n</web_page>'
 
         store = context.output_store
-        if store is not None and store.should_spill(body):
-            body = store.spill(body, tool="web_fetch")
+        limit = context.max_result_chars
+        if store is not None and store.should_spill(body, limit):
+            body = store.spill(body, tool="web_fetch", limit=limit)
 
         return ToolResult(
             content=body,

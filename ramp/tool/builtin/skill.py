@@ -60,9 +60,12 @@ class SkillTool(ToolBase[SkillInput]):
         body = skill.render()
         # Skill bodies are long -- the corpora run to 500 lines at the 90th percentile --
         # so reuse the spill store rather than truncating away the half that matters.
+        # Pass the live ceiling: `should_spill()` defaults to SPILL_THRESHOLD, which
+        # silently ignored `tool.max_result_chars`.
         store = context.output_store
-        if store is not None and store.should_spill(body):
-            body = store.spill(body, tool="skill")
+        limit = context.max_result_chars
+        if store is not None and store.should_spill(body, limit):
+            body = store.spill(body, tool="skill", limit=limit)
 
         return ToolResult(
             content=body,

@@ -235,6 +235,32 @@ class TestOutputStore:
         assert result.metadata.get("spilled")
         assert "read_file" in result.content
 
+    async def test_skill_spill_honours_max_result_chars(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        """skill.py called should_spill() with the 32k default and ignored the config."""
+        from ramp.context.skills import SkillManager, write_skill_file
+        from ramp.tool.builtin.skill import SkillTool
+
+        skills_dir = tmp_path / "skills"
+        write_skill_file(skills_dir, "long-one", "a long procedure", "x" * 500)
+        ctx = context(
+            workspace,
+            skills=SkillManager([skills_dir]),
+            output_store=OutputStore(tmp_path / "out"),
+            max_result_chars=100,
+        )
+        result = await SkillTool().run(
+            SkillTool.input_model(action="view", name="long-one"), ctx
+        )
+        # 500 chars is under SPILL_THRESHOLD, so a spill here means the live
+        # ceiling was used. The preview keeps a 6k+2k sample, so it can be
+        # longer than the body; the file is the proof nothing was lost.
+        assert "read_file" in result.content
+        spilled = list((tmp_path / "out").glob("*.txt"))
+        assert len(spilled) == 1
+        assert "x" * 500 in spilled[0].read_text()
+
 
 class TestIgnoreRules:
     def test_defaults_exclude_the_usual_noise(self, workspace: Path) -> None:
