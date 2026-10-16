@@ -83,6 +83,9 @@ behind each entry and the reference it was modelled on.
 - `skill` and `web_fetch` spill at `tool.max_result_chars`. They used the 32,000
   constant and ignored the config key; the registry and `terminal` already honoured
   it.
+- Completeness tests refuse a builtin with no presentation row, a Kind with no
+  CHARMS, a preset action with no tool (except `external_directory`), and a
+  `ToolErrorKind` that is neither raised nor listed unused.
 - `code_intel` on a `.ts`/`.js` file names the shipped ast-grep skill, instead of
   only saying "use search_files".
 - The shell-risk check crashed on `sudo -l`, a bare `env`, `exec 3<>/dev/tcp/...`, long

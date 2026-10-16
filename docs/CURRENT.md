@@ -76,10 +76,15 @@ one line here; the full arguments live as comments at the named sites.
 - **#18 — no epoch tracking.** `session/budget.py` owns "does it fit" instead.
 - **#25 fuzzy patch — 7 of 9 strategies.** Line-ending normalisation is handled by
   `TextForm` upstream; comment-only matching was judged unworkable and deleted.
-- **#39 — 16 of 17 error kinds.** `BEHAVIOR_UNSUPPORTED` never had a producer.
-- **#49 session-scoped tool availability — accepted-but-unused parameter.**
-  `tool/registry.py:175` takes the context so it *can* be session-scoped; today it
-  gates permission-denied and plan-mode tools only.
+- **#39 — 16 of 17 error kinds.** `BEHAVIOR_UNSUPPORTED` was never added. Eight of
+  the sixteen have no raise site in `ramp/` and live in `UNUSED_TOOL_ERROR_KINDS`.
+  Do not invent a producer so the set is empty; add a raise where the failure
+  actually happens, then take the kind out of the set.
+- **#49 session-scoped tool availability — used, not fully used.**
+  `available(context)` gates plan mode, missing handlers, hard-denied permission
+  actions, and `web.enabled` / `web.consent: deny`. Browser's `check_fn` hides the
+  tool when Playwright or Chromium is missing. Mid-session pack switching remains
+  unused.
 - **#50 persistent async loops — absent.** One `asyncio.run` per CLI command. Nothing
   has needed the loop to outlive a command.
 - **The plugin rung — struck.** The ladder is skill → MCP → CLI → core tool. MCP
@@ -121,9 +126,10 @@ they structurally cannot see.
 4. **Model-ref splitting done four ways**: `config/schema.py:resolve_model_ref` is
    the stated one place; `provider/registry.py:305`, `provider/assign.py:315` do
    their own `partition("/")`; three sites do `rsplit("/", 1)[-1]`.
-5. **`SPILL_THRESHOLD` vs `tool.max_result_chars`**: same 32,000 declared in both
-   `file/output_store.py:24` and `config/schema.py:239`; `skill.py:63` and
-   `web.py:201` spill on the constant and silently ignore the config key.
+5. ~~**`SPILL_THRESHOLD` vs `tool.max_result_chars`**~~ — closed 2026-10-16:
+   `skill` and `web_fetch` pass `context.max_result_chars` the way `registry._bound`
+   already did. `SPILL_THRESHOLD` stays the default when a caller does not pass a
+   limit.
 6. ~~**`delete` permission action is unreachable**~~ — closed 2026-10-13:
    `delete_file` emits `permission_action = "delete"`. Directories are refused.
 7. ~~**`skills.index_budget` is read by nobody**~~ — closed 2026-09-07:
@@ -1473,7 +1479,8 @@ other two exactly as they were. It also writes the *provider* when the model was
 by `/model <address>`, because `ProviderRegistry.adopt` keeps that endpoint in memory
 deliberately — a colleague's box must not quietly become the machine's default — and a
 saved role ref naming a provider the file has never heard of resolves to nothing on the
-next start. `RampApp.adopted` records what was borrowed so `/keep` knows.
+next start. `RampApp.adopted` records what was borrowed so `/keep` knows. The model
+manager later absorbed `/keep` as a key on that screen (2026-09-28, below).
 
 Three places now needed "front-load one role's chain, pass the other two through": the
 CLI's `providers add --role`, `/keep`, and `/models <role>`. That is
