@@ -1825,7 +1825,11 @@ async def _tools() -> None:
         table.add_column("set")
         table.add_column("permission")
         table.add_column("description")
-        for tool in runtime.registry.available():
+        # A context, so ``web.enabled`` / consent and the browser probe match what a
+        # session would see. ``available()`` with no context is the schema preview
+        # and fails open on config.
+        ctx = runtime.tool_context("tools", delegate=False)
+        for tool in runtime.registry.available(ctx):
             table.add_row(
                 tool.name,
                 tool.toolset,

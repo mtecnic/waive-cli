@@ -243,6 +243,43 @@ class TestAvailability:
 
         assert "web" in PACKS["core"], "web search should be default-on, not opt-in"
 
+    def test_enabled_false_hides_them_from_the_schema(self) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(enabled=False))}
+        assert "web_search" not in names
+        assert "web_fetch" not in names
+        assert "read_file" in names
+
+    def test_consent_deny_hides_them_from_the_schema(self) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(consent="deny"))}
+        assert "web_search" not in names
+        assert "web_fetch" not in names
+
+    def test_unset_consent_still_offers_them(self) -> None:
+        """The first call has to be able to ask."""
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(consent=None))}
+        assert {"web_search", "web_fetch"} <= names
+
+    def test_no_context_fails_open(self) -> None:
+        """A schema preview must not drop the tools because nobody handed it a config."""
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available()}
+        assert {"web_search", "web_fetch"} <= names
+
 
 def context_with_read_only() -> ToolContext:
     ctx = context()

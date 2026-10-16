@@ -74,6 +74,12 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- `browser` is withheld when Playwright is missing or Chromium is not on disk.
+  `check_fn` was wired to the registry and no builtin set it, so a box without a
+  browser still offered the tool and every call failed the same way.
+- `web_search` and `web_fetch` leave the schema when `web.enabled` is false or
+  `web.consent` is deny. Unset consent still offers them so the first call can ask.
+  `ramp tools` now lists what a session would see.
 - `code_intel` on a `.ts`/`.js` file names the shipped ast-grep skill, instead of
   only saying "use search_files".
 - The shell-risk check crashed on `sudo -l`, a bare `env`, `exec 3<>/dev/tcp/...`, long

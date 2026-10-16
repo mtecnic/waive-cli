@@ -391,6 +391,25 @@ class TestServiceGate:
         registry.invalidate_gates()
         assert [t.name for t in registry.available()] == ["gated"]
 
+    def test_browser_vanishes_when_chromium_is_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """check_fn was wired to the registry and no builtin set it. Offering browser
+        on a box without Chromium is the delete-permission-with-no-tool shape."""
+        monkeypatch.setattr("ramp.browser.probe.browser_available", lambda: False)
+        registry = ToolRegistry(ToolConfig(check_ttl_seconds=0.0, check_grace_seconds=0.0))
+        registry.discover()
+        assert "browser" not in {t.name for t in registry.available()}
+        assert "read_file" in {t.name for t in registry.available()}
+
+    def test_browser_is_offered_when_chromium_is_there(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ramp.browser.probe.browser_available", lambda: True)
+        registry = ToolRegistry(ToolConfig(check_ttl_seconds=0.0, check_grace_seconds=0.0))
+        registry.discover()
+        assert "browser" in {t.name for t in registry.available()}
+
 
 class TestToolResult:
     def test_error_result_carries_the_kind(self) -> None:

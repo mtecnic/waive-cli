@@ -9,21 +9,9 @@ is a skip nobody keeps.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
-
-def chromium_installed() -> bool:
-    """Whether ``playwright install chromium`` has been run on this machine."""
-    root = Path(
-        os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / ".cache" / "ms-playwright"
-    )
-    return any(root.glob("chromium*/**/chrome")) or any(
-        root.glob("chromium*/**/headless_shell")
-    )
-
+from ramp.browser.probe import chromium_installed
 
 needs_chromium = pytest.mark.skipif(
     not chromium_installed(),
