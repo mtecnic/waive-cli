@@ -28,7 +28,7 @@ to configure that is specific to it.
 The TUI is interactive, so what is run here is the three commands whose output the
 panels mirror. `/tools` shows this table -- every tool, the set it belongs to, the
 permission action it asks for, and the first sentence of its description cut at 60
-characters. 17 rows on a default configuration; the elisions below stand for
+characters. 18 rows on a default configuration; the elisions below stand for
 the rows this page does not repeat:
 
 ```bash run id=tools
@@ -38,6 +38,8 @@ ramp tools
 ```text output id=tools
 tool            set       permission  description
 browser         web       network     Drive a real browser: open a page, read
+…
+delete_file     file      delete      Delete one file in the workspace
 …
 list_dir        file      read        List the contents of a directory
 …

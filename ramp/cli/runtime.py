@@ -79,7 +79,7 @@ from ramp.provider.registry import ProviderRegistry
 from ramp.provider.stream import Completion, CompletionDone, TextDelta
 from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
-from ramp.session.context import estimate_tokens
+from ramp.session.context import ESTIMATE_CHARS_PER_TOKEN, estimate_tokens
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
 from ramp.session.message import to_openai_messages
 from ramp.session.store import Session, SessionStore
@@ -89,6 +89,7 @@ from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
 from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
+from ramp.tool.packs import for_window
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.listeners import Listener
 from ramp.util.log import configure_logging, get_logger, set_log_format
@@ -104,11 +105,9 @@ PACKAGED_SKILLS = Path(__file__).resolve().parent.parent / "skills"
 # measured -- with headroom. At 2000 a big one came back clipped.
 COMPACTION_TOKENS = 4000
 
-# Conservative characters-per-token for a transcript. Real English prose is nearer 4,
-# but a transcript is full of paths, JSON and identifiers, which tokenise far worse.
-# Under-estimating costs a slightly shorter summary; over-estimating costs the whole
-# request, so this errs low deliberately.
-CHARS_PER_TOKEN = 3.0
+# One divisor for every "how many chars per token" site. The estimate lives in
+# session/context.py (CURRENT.md debt #1). This alias keeps the name tests import.
+CHARS_PER_TOKEN = ESTIMATE_CHARS_PER_TOKEN
 #: A 262k-window mechanical call on a LAN box measured seconds; the bound is what
 #: keeps ctrl-c exiting when the box is busy.
 DISTILL_SHUTDOWN_TIMEOUT = 45.0
@@ -158,6 +157,8 @@ def _summary_budget(window: int, *, reserve: int = COMPACTION_TOKENS) -> int:
     private constant: two notions of "how much room is left" is how the first one drifts.
     """
     usable = max(0, window - reserve - TEMPLATE_OVERHEAD)
+    # Tokens belong in session/budget.py; this remaining character budget is the
+    # summariser's input cap (CURRENT.md debt #2). The divisor is shared.
     return int(usable * CHARS_PER_TOKEN)
 
 
@@ -384,7 +385,6 @@ class Runtime:
         try:
 
             registry = default_registry()
-            registry.config = config.tool
             registry._cache_path = paths.cache_dir / "tool_discovery.json"
             registry.discover()
 
@@ -393,6 +393,7 @@ class Runtime:
             providers = ProviderRegistry(
                 config, paths.cache_dir, scan_cache_root=home / "cache"
             )
+            registry.config = for_window(config.tool, _project_window(config, providers))
             # Ramp's own keys -- the resolved values, not the references -- are masked in
             # the log and in tool results whatever their shape.
             add_known(_key_value(p.api_key) for p in config.providers)

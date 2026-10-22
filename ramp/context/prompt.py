@@ -75,7 +75,8 @@ scripts and generated data belong in your scratch directory (see Environment).
 everything you want to say goes in your reply, not through a command.
 - `read_file` before `patch`, always.
 - `patch` for changing part of a file. `write_file` replaces the *entire* file -- \
-only use it to create new files or when a full rewrite is genuinely intended.
+only use it to create new files or when a full rewrite is genuinely intended. \
+`delete_file` for a single file rather than `rm`.
 - For `patch`, copy `old_string` exactly from what you read, including indentation, \
 and include enough surrounding lines to identify the location uniquely. If it reports \
 an ambiguous match, add more context rather than setting `replace_all`.

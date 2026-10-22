@@ -65,6 +65,8 @@ class TestInterfaces:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(hosts, "_ip_json", lambda *a: None)
+        monkeypatch.setattr(hosts, "_ifconfig_text", lambda: None)
+        monkeypatch.setattr(hosts, "_arp_text", lambda: None)
         monkeypatch.setattr(
             hosts, "_inferred_interface", lambda: Interface("?", "10.1.2.3", 24, inferred=True)
         )
@@ -159,6 +161,8 @@ class TestSeeds:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(hosts, "_ip_json", lambda *a: None)
+        monkeypatch.setattr(hosts, "_ifconfig_text", lambda: None)
+        monkeypatch.setattr(hosts, "_arp_text", lambda: None)
         monkeypatch.setattr(
             hosts, "_inferred_interface", lambda: Interface("eth0", "10.0.0.5", 8)
         )
@@ -166,3 +170,57 @@ class TestSeeds:
 
         assert found == ["127.0.0.1"], "nothing was swept"
         assert any("--force" in w for w in warnings)
+
+
+@pytest.fixture
+def recorded_bsd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve recorded ifconfig / arp -an instead of running the binaries."""
+    ifconfig = (FIXTURES / "ifconfig.txt").read_text()
+    arp = (FIXTURES / "arp_an.txt").read_text()
+    monkeypatch.setattr(hosts, "_ip_json", lambda *a: None)
+    monkeypatch.setattr(hosts, "_ifconfig_text", lambda: ifconfig)
+    monkeypatch.setattr(hosts, "_arp_text", lambda: arp)
+
+
+class TestIfconfigAndArp:
+    """macOS (and Linux without iproute2): prefix length still comes from the kernel."""
+
+    def test_the_prefix_is_read_from_the_netmask(self, recorded_bsd: None) -> None:
+        wired = next(i for i in interfaces() if i.name == "en0")
+        assert wired.prefixlen == 24
+        assert wired.address == "192.0.2.20"
+        assert not wired.inferred
+
+        wide = next(i for i in interfaces() if i.name == "en1")
+        assert wide.prefixlen == 22
+
+    def test_loopback_is_not_an_interface_to_sweep(self, recorded_bsd: None) -> None:
+        assert "lo0" not in {i.name for i in interfaces(include_virtual=True)}
+
+    def test_tunnel_and_bridge_are_virtual(self, recorded_bsd: None) -> None:
+        names = {i.name for i in interfaces()}
+        assert "utun0" not in names
+        assert "bridge0" not in names
+        every = {i.name: i.virtual for i in interfaces(include_virtual=True)}
+        assert every["utun0"] is True
+        assert every["bridge0"] is True
+
+    def test_incomplete_arp_is_skipped(self, recorded_bsd: None) -> None:
+        found = neighbours()
+        assert "192.0.2.99" not in found
+        assert "192.0.2.24" in found
+        assert "192.0.2.1" in found
+
+    def test_neighbours_on_virtual_interfaces_do_not_leak_in(self, recorded_bsd: None) -> None:
+        found = neighbours()
+        assert "10.8.0.1" not in found
+        assert "192.168.2.2" not in found
+        assert "10.1.2.4" in found
+
+    def test_a_non_contiguous_netmask_is_ignored(self) -> None:
+        text = (
+            "en0: flags=8863<UP,BROADCAST> mtu 1500\n"
+            "	inet 192.0.2.20 netmask 0xffff00ff broadcast 192.0.2.255\n"
+        )
+        assert hosts._interfaces_from_ifconfig(text) == []
+

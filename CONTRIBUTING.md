@@ -25,6 +25,7 @@ uv run python scripts/deadcode.py      # unreferenced symbols
 uv run python scripts/duplication.py   # the same logic in two files
 uv run python scripts/uncalled.py      # wired but never invoked
 uv run pytest tests/                   # hermetic, random order, ~5 minutes
+uv run pytest tests/ -m "not live and not browser"  # skip Chromium too
 ```
 
 The three scripts exist because each failure mode shipped once. A deliberate duplicate
@@ -46,6 +47,10 @@ indistinguishable from one nobody fixed.
   after the loop closed is a named failure, not a traceback after a green run.
 - **Live checks** against a real endpoint are opt-in: `RAMP_TEST_ENDPOINT=http://host:8000
   uv run pytest -m live`. Exercise loop and prompt changes live before landing them.
+- **Browser checks** start Playwright Chromium. They carry the `browser` marker. CI
+  installs Chromium and runs them; locally, `-m "not browser"` deselects them, and a
+  missing install is a skip rather than a launch error. Argument-validation tests for
+  the browser tool do not start Chromium and stay unmarked.
 
 ## Where things are decided
 

@@ -35,6 +35,26 @@ log = get_logger(__name__)
 CACHE_VERSION = 2
 # Matched against ast.Call nodes: a module-level `register(...)` or `x.register(...)`.
 REGISTER_FUNCTION = "register"
+#: Builtins that honour ``web.enabled`` / ``web.consent``. ``check_fn`` cannot see
+#: config (it is zero-arg), so ``available(context)`` hides them when the config
+#: says the network search is off. ``context is None`` fails open: a schema preview
+#: must not drop tools because nobody handed it a config.
+_WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
+
+
+def _hidden_by_web_config(tool: ToolBase[Any], context: ToolContext | None) -> bool:
+    """Whether ``web.enabled`` / ``web.consent: deny`` have turned this builtin off."""
+    if context is None or tool.name not in _WEB_TOOL_NAMES:
+        return False
+    web = context.web
+    if web is None:
+        config = context.config
+        web = getattr(config, "web", None) if config is not None else None
+    if web is None:
+        return False
+    if not getattr(web, "enabled", True):
+        return True
+    return getattr(web, "consent", None) == "deny"
 
 
 class ToolRegistry:
@@ -178,9 +198,9 @@ class ToolRegistry:
         """Tools visible to the model right now.
 
         Filters on the disabled list and on service gates. ``context`` is accepted so
-        availability can be session-scoped (ARCH.md pattern #49) -- currently it gates
-        permission-denied tools out of the schema entirely, so the model is never
-        offered something it will always be refused.
+        availability can be session-scoped (ARCH.md pattern #49): plan mode, missing
+        handlers, hard-denied permission actions, and config that has turned the web
+        builtins off. Mid-session pack switching is still unused.
         """
         visible: list[ToolBase[Any]] = []
         for tool in self.all_tools:
@@ -209,6 +229,8 @@ class ToolRegistry:
             ):
                 continue
             if context is not None and self._is_hard_denied(tool, context):
+                continue
+            if _hidden_by_web_config(tool, context):
                 continue
             visible.append(tool)
         return visible

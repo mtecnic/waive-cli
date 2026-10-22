@@ -1,0 +1,6 @@
+? (192.0.2.1) at 00:11:22:33:44:55 on en0 ifscope [ethernet]
+? (192.0.2.24) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]
+? (192.0.2.99) at (incomplete) on en0 ifscope [ethernet]
+? (10.8.0.1) at 11:22:33:44:55:66 on utun0 ifscope
+? (192.168.2.2) at 22:33:44:55:66:77 on bridge0 ifscope
+? (10.1.2.4) at 33:44:55:66:77:88 on en1 ifscope [ethernet]

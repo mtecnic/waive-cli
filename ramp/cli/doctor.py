@@ -63,8 +63,8 @@ def check_platform() -> list[Check]:
     elif system == "Darwin":
         checks.append(Check(
             "warn", "platform",
-            "macOS works, but `ramp scan` cannot read the neighbour table without iproute2 "
-            "and finds fewer hosts; add servers with `ramp providers add`.",
+            "macOS works. `ramp scan` reads arp and ifconfig when iproute2 is missing; "
+            "add servers with `ramp providers add` if a host is absent.",
         ))
     else:
         checks.append(Check("ok", "platform", system))

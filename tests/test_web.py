@@ -7,6 +7,8 @@ network. The live endpoint is checked separately under -m live.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -152,6 +154,30 @@ class TestFetch:
             await WebFetchTool().run(FetchInput(url="not a url"), context())
         assert seen == []
 
+    async def test_spill_honours_max_result_chars(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """web_fetch called should_spill() with the 32k default and ignored the config."""
+        from ramp.file.output_store import OutputStore
+
+        stub(
+            monkeypatch,
+            lambda r: httpx.Response(
+                200, json={"found": True, "content": "x" * 500}
+            ),
+        )
+        ctx = context()
+        ctx.max_result_chars = 100
+        ctx.output_store = OutputStore(tmp_path / "out")
+        result = await WebFetchTool().run(FetchInput(url="https://example.com/a"), ctx)
+        # 500 chars is under SPILL_THRESHOLD, so a spill here means the live
+        # ceiling was used. The preview keeps a 6k+2k sample, so it can be
+        # longer than the body; the file is the proof nothing was lost.
+        assert "read_file" in result.content
+        spilled = list((tmp_path / "out").glob("*.txt"))
+        assert len(spilled) == 1
+        assert "x" * 500 in spilled[0].read_text()
+
 
 class TestServiceFailures:
     async def test_rate_limiting_backs_off_once_then_reports(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -242,6 +268,43 @@ class TestAvailability:
         from ramp.tool.packs import PACKS
 
         assert "web" in PACKS["core"], "web search should be default-on, not opt-in"
+
+    def test_enabled_false_hides_them_from_the_schema(self) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(enabled=False))}
+        assert "web_search" not in names
+        assert "web_fetch" not in names
+        assert "read_file" in names
+
+    def test_consent_deny_hides_them_from_the_schema(self) -> None:
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(consent="deny"))}
+        assert "web_search" not in names
+        assert "web_fetch" not in names
+
+    def test_unset_consent_still_offers_them(self) -> None:
+        """The first call has to be able to ask."""
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available(context(consent=None))}
+        assert {"web_search", "web_fetch"} <= names
+
+    def test_no_context_fails_open(self) -> None:
+        """A schema preview must not drop the tools because nobody handed it a config."""
+        from ramp.tool.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.discover()
+        names = {t.name for t in registry.available()}
+        assert {"web_search", "web_fetch"} <= names
 
 
 def context_with_read_only() -> ToolContext:

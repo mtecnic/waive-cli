@@ -44,6 +44,20 @@ behind each entry and the reference it was modelled on.
   which is not a dot-file, so nothing else hid it.
 
 ### Added
+- `delete_file` deletes one file in the workspace and is the tool that finally
+  emits the `delete` permission action every preset already declared. Directories
+  are refused; secrets and paths outside the workspace stay refused; plan mode
+  withholds it.
+- On a main-role window under 65,536 tokens, and only when `tool.packs` is unset,
+  ramp withholds `browser`, `code_intel`, `delegate` and `skill_write` so the schema
+  tax fits a small local model. 65,536 and above is unchanged. Set `tool.packs` to
+  keep every tool on a small window.
+- The release workflow records how a future PyPI name is wired (repository variable
+  `PYPI_PACKAGE`, Trusted Publishing). Nothing is uploaded. The name `ramp` is taken.
+- `ramp scan` on macOS (and Linux without iproute2) reads `arp -an` and `ifconfig`
+  for the neighbour table and prefix lengths, instead of falling back to a guessed /24
+  and an empty neighbour list. Virtual interfaces (`utun`, `bridge`, `awdl`) stay out
+  of the sweep, as docker bridges already did.
 - A summary now says where notes survive. One long turn re-read files 103 times, and 98
   of those followed a summary that had dropped the earlier read -- 19 summaries in 80
   minutes, with nothing in the scratch directory that was a note. The summary that
@@ -60,6 +74,20 @@ behind each entry and the reference it was modelled on.
   typed while the last one runs. With a dialog open, Esc still answers the dialog.
 
 ### Fixed
+- `browser` is withheld when Playwright is missing or Chromium is not on disk.
+  `check_fn` was wired to the registry and no builtin set it, so a box without a
+  browser still offered the tool and every call failed the same way.
+- `web_search` and `web_fetch` leave the schema when `web.enabled` is false or
+  `web.consent` is deny. Unset consent still offers them so the first call can ask.
+  `ramp tools` now lists what a session would see.
+- `skill` and `web_fetch` spill at `tool.max_result_chars`. They used the 32,000
+  constant and ignored the config key; the registry and `terminal` already honoured
+  it.
+- Completeness tests refuse a builtin with no presentation row, a Kind with no
+  CHARMS, a preset action with no tool (except `external_directory`), and a
+  `ToolErrorKind` that is neither raised nor listed unused.
+- `code_intel` on a `.ts`/`.js` file names the shipped ast-grep skill, instead of
+  only saying "use search_files".
 - The shell-risk check crashed on `sudo -l`, a bare `env`, `exec 3<>/dev/tcp/...`, long
   inline scripts and paths under unreadable directories, and the command failed with it.
   That was 139 of 8,373 recorded commands: 122 `IndexError`, 11 a name too long to look

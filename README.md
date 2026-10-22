@@ -48,6 +48,14 @@ ramp tui      # start working
 | 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
 | 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
 
+## Who this is for
+
+People running OpenAI-compatible servers on a desk or a LAN — vLLM, llama.cpp, Ollama,
+LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 is the
+comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
+ramp is built and tested; macOS works; Windows runs under WSL. The event stream
+(`ramp run --json`) is the integration surface for scripts and CI.
+
 ## Quick start
 
 ```bash
@@ -134,16 +142,17 @@ providers:
 LM Studio is the same, with `--url http://localhost:1234/v1` and the context length set
 when you load the model. A URL ending in `/v1` is fine either way.
 
-**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` finds fewer
-hosts without iproute2, so add servers with `ramp providers add`. On Windows, use WSL —
-the shell tool needs a POSIX terminal.
+**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` reads
+`arp` and `ifconfig` when iproute2 is missing, and still finds fewer hosts than Linux,
+so add servers with `ramp providers add`. On Windows, use WSL — the shell tool needs a
+POSIX terminal.
 
 ## What's in the box
 
-- **Edits code with 20 built-in tools.** `read_file`, `write_file`, `patch`,
+- **Edits code with 21 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 17 offered
+  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 18 offered
   without a session attached; `delegate` is withheld from subagents, `ask_user` from
   unattended runs, and `exit_plan` appears in plan mode. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
@@ -816,7 +825,7 @@ lists the rules each shipped bug left behind.
 > keys (`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`)
 > and are opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12.
 > There is no PyPI package — the name is taken — so installation is from this
-> repository.
+> repository: `git clone` and `./scripts/install.sh`.
 
 ## Examples
 
@@ -947,6 +956,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 ```bash
 ./scripts/install.sh --dev
 uv run pytest tests/                  # ~4,450 tests, hermetic, random order
+uv run pytest tests/ -m "not live and not browser"  # skip Chromium too
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
 uv run mypy ramp/

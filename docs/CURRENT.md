@@ -2,19 +2,19 @@
 
 *The delta document. `ARCH.md` is the frozen 2026-08 design; this file records where
 the build deviated, why, and what debt is known and deliberately unpaid. Amend this
-file, never the spec. Verified against the tree on 2026-08-27 by a three-way audit
-(spec conformance, simplicity drift, capability); re-verify numbers before trusting
-them a season later.*
+file, never the spec. Scorecard re-measured 2026-10-13; the 2026-08-27 three-way audit
+still stands for the deviations, not the counts.*
 
 ## Scorecard
 
 | Measure | Value |
 |---|---|
 | ARCH pattern-table rows implemented | **43 / 50** (5 partial, 2 absent — all listed below) |
-| Source | 43,216 LOC, 175 files (excl. vendored `ramp/skills/`; re-measured 2026-09-09) |
-| Tests | 3,772 across 126 files, hermetic + random order, both 3.11 and 3.12 in CI; 18 opt-in live tests |
-| Built-in tools | 20 · slash commands 25 · CLI commands 19 top-level + 29 in six groups · config keys 77 · packaged skills 45 · examples 18 |
+| Source | 48,935 LOC, 182 files (excl. vendored `ramp/skills/`; re-measured 2026-10-13) |
+| Tests | 4,448 hermetic + 18 opt-in live, 137 `test_*.py` modules; random order; both 3.11 and 3.12 in CI |
+| Built-in tools | 21 · slash commands 25 · CLI commands 21 top-level + 34 in eight groups · config keys 83 · packaged skills 41 · examples 18 indexed |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
+| Evals | 9-task canary in `evals/`; last full run 2026-08-29 (`evals/results.jsonl`). Not a benchmark. |
 
 ## Deliberate deviations from ARCH.md
 
@@ -76,15 +76,37 @@ one line here; the full arguments live as comments at the named sites.
 - **#18 — no epoch tracking.** `session/budget.py` owns "does it fit" instead.
 - **#25 fuzzy patch — 7 of 9 strategies.** Line-ending normalisation is handled by
   `TextForm` upstream; comment-only matching was judged unworkable and deleted.
-- **#39 — 16 of 17 error kinds.** `BEHAVIOR_UNSUPPORTED` never had a producer.
-- **#49 session-scoped tool availability — accepted-but-unused parameter.**
-  `tool/registry.py:175` takes the context so it *can* be session-scoped; today it
-  gates permission-denied and plan-mode tools only.
+- **#39 — 16 of 17 error kinds.** `BEHAVIOR_UNSUPPORTED` was never added. Eight of
+  the sixteen have no raise site in `ramp/` and live in `UNUSED_TOOL_ERROR_KINDS`.
+  Do not invent a producer so the set is empty; add a raise where the failure
+  actually happens, then take the kind out of the set.
+- **#49 session-scoped tool availability — used, not fully used.**
+  `available(context)` gates plan mode, missing handlers, hard-denied permission
+  actions, and `web.enabled` / `web.consent: deny`. Browser's `check_fn` hides the
+  tool when Playwright or Chromium is missing. Mid-session pack switching remains
+  unused.
 - **#50 persistent async loops — absent.** One `asyncio.run` per CLI command. Nothing
   has needed the loop to outlive a command.
 - **The plugin rung — struck.** The ladder is skill → MCP → CLI → core tool. MCP
   covers what plugins would have done; a fifth mechanism is a fifth thing to keep
   correct.
+
+## Limits we are not closing
+
+These were listed as product gaps. They stay closed by decision, not by accident.
+
+- **PyPI.** The name `ramp` is taken. GitHub tags ship the wheel; Trusted Publishing
+  waits on a distribution name (`PYPI_PACKAGE`). The CLI entry point stays `ramp`.
+- **A rewrite in Rust or TypeScript.** The harness is Python with the invariant suite
+  that made it. A rewrite throws that away.
+- **Desktop or web UI.** The loop already publishes typed events; `ramp run --json`
+  is the second renderer. A GUI is a new product.
+- **Legacy MCP SSE.** stdio and streamable HTTP are implemented. SSE is the old
+  transport.
+- **Native Windows.** The shell tool needs a POSIX pty. Doctor fails native Windows
+  and names WSL.
+- **Bundled git/ripgrep.** Doctor names the install command. Shipping binaries is a
+  supply-chain surface.
 
 ## Known debt (measured 2026-08-27, deliberately unfixed)
 
@@ -92,11 +114,11 @@ Recorded so the drift is on the books; the decision to leave code untouched was
 explicit. The gates (`deadcode`/`duplication`/`uncalled`) pass — these are the shapes
 they structurally cannot see.
 
-1. **"How many chars per token" answered twice**: `session/context.py:23` (3.2) vs
-   `cli/runtime.py:75` (3.0), both arguing "err low" independently.
+1. ~~**"How many chars per token" answered twice**~~ — closed 2026-10-13:
+   `cli/runtime.py` imports `ESTIMATE_CHARS_PER_TOKEN` from `session/context.py`.
 2. **"Does this fit" answered in two units**: `session/budget.py` in tokens (the
    stated one place) vs `cli/runtime.py:_summary_budget` in characters — the latter's
-   own comment names the risk while creating it.
+   own comment names the risk while creating it. The divisor is now shared.
 3. **The mode dial lives in `tui/modes.py`** and headless code imports it
    (`cli/main.py:278`); `cli` ↔ `tui` is a bidirectional dependency broken by
    deferred imports rather than by design. 91% of all function-body `ramp.*` imports
@@ -104,12 +126,15 @@ they structurally cannot see.
 4. **Model-ref splitting done four ways**: `config/schema.py:resolve_model_ref` is
    the stated one place; `provider/registry.py:305`, `provider/assign.py:315` do
    their own `partition("/")`; three sites do `rsplit("/", 1)[-1]`.
-5. **`SPILL_THRESHOLD` vs `tool.max_result_chars`**: same 32,000 declared in both
-   `file/output_store.py:24` and `config/schema.py:239`; `skill.py:63` and
-   `web.py:201` spill on the constant and silently ignore the config key.
-6. **`delete` permission action is unreachable** — declared in all four presets,
-   emitted by no tool.
-7. **`skills.index_budget` is read by nobody** outside its declaration and help text.
+5. ~~**`SPILL_THRESHOLD` vs `tool.max_result_chars`**~~ — closed 2026-10-16:
+   `skill` and `web_fetch` pass `context.max_result_chars` the way `registry._bound`
+   already did. `SPILL_THRESHOLD` stays the default when a caller does not pass a
+   limit.
+6. ~~**`delete` permission action is unreachable**~~ — closed 2026-10-13:
+   `delete_file` emits `permission_action = "delete"`. Directories are refused.
+7. ~~**`skills.index_budget` is read by nobody**~~ — closed 2026-09-07:
+   `ContextBuilder.skill_index_budget` is set from config at both composition-root
+   sites (`cli/runtime.py`). The 2026-08-27 line was left in this list by mistake.
 8. **Superseded config keys (4)**: `model.fallback_chain`, `model.subagent`,
    `model.compaction_model`, `agent.doom_threshold` — each a second way to say
    something. "Honoured so old configs keep routing" was only ever half true for the
@@ -1454,7 +1479,8 @@ other two exactly as they were. It also writes the *provider* when the model was
 by `/model <address>`, because `ProviderRegistry.adopt` keeps that endpoint in memory
 deliberately — a colleague's box must not quietly become the machine's default — and a
 saved role ref naming a provider the file has never heard of resolves to nothing on the
-next start. `RampApp.adopted` records what was borrowed so `/keep` knows.
+next start. `RampApp.adopted` records what was borrowed so `/keep` knows. The model
+manager later absorbed `/keep` as a key on that screen (2026-09-28, below).
 
 Three places now needed "front-load one role's chain, pass the other two through": the
 CLI's `providers add --role`, `/keep`, and `/models <role>`. That is

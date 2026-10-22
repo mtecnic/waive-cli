@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import socket
 import subprocess
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ _IP_TIMEOUT = 2.0
 # what the kernel gives us and it is stable across distributions.
 _VIRTUAL_PREFIXES = (
     "docker", "br-", "veth", "virbr", "vmnet", "tun", "tap", "wg", "zt", "tailscale",
+    "utun", "awdl", "llw", "bridge",
 )
 
 # A neighbour in one of these states has an entry but no confirmed host behind it:
@@ -125,29 +127,130 @@ def _inferred_interface() -> Interface | None:
     return Interface(name="?", address=address, prefixlen=24, inferred=True)
 
 
+def _command_text(args: list[str]) -> str | None:
+    """Run a probe command and return stdout, or None if it is missing or failed."""
+    try:
+        completed = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=_IP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("%s unavailable: %s", args[0], exc)
+        return None
+    if completed.returncode != 0:
+        log.debug("%s failed: %s", args[0], (completed.stderr or "").strip()[:200])
+        return None
+    return completed.stdout or ""
+
+
+def _ifconfig_text() -> str | None:
+    return _command_text(["ifconfig"])
+
+
+def _arp_text() -> str | None:
+    return _command_text(["arp", "-an"])
+
+
+def _prefixlen_from_netmask(mask: str) -> int | None:
+    """Hex (``0xffffff00``) or dotted (``255.255.255.0``) netmask to a prefix length."""
+    try:
+        packed = int(mask, 16) if mask.lower().startswith("0x") else int(ipaddress.IPv4Address(mask))
+    except (ValueError, ipaddress.AddressValueError):
+        return None
+    if packed < 0 or packed > 0xFFFFFFFF:
+        return None
+    prefix = bin(packed).count("1")
+    expected = (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF if prefix else 0
+    if packed != expected:
+        return None
+    return prefix
+
+
+def _interfaces_from_ifconfig(text: str, *, include_virtual: bool = False) -> list[Interface]:
+    """Parse ``ifconfig`` (Linux or BSD). Prefix length comes from the netmask."""
+    found: list[Interface] = []
+    name = ""
+    virtual = False
+    for line in text.splitlines():
+        header = line.split(":", 1)[0] if ":" in line[:32] and not line.startswith(("\t", " ")) else ""
+        if header and line.startswith(header + ":"):
+            name = header.strip()
+            virtual = _is_virtual(name)
+            continue
+        if not name:
+            continue
+        match = re.search(
+            r"inet\s+(\d+\.\d+\.\d+\.\d+)(?:\s+-->\s+\S+)?\s+netmask\s+(\S+)",
+            line,
+        )
+        if match is None:
+            continue
+        address, mask = match.group(1), match.group(2)
+        prefixlen = _prefixlen_from_netmask(mask)
+        if prefixlen is None:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(address)
+        except ValueError:
+            continue
+        if ip.is_loopback:
+            continue
+        if virtual and not include_virtual:
+            continue
+        found.append(Interface(name, address, prefixlen, virtual=virtual))
+    return found
+
+
+def _neighbours_from_arp(text: str) -> list[str]:
+    """Parse ``arp -an``. Incomplete entries and virtual interfaces are skipped."""
+    seen: list[str] = []
+    for line in text.splitlines():
+        match = re.search(
+            r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)",
+            line,
+        )
+        if match is None:
+            continue
+        dst, _mac, dev = match.group(1), match.group(2), match.group(3)
+        if _is_virtual(dev) or dst in seen:
+            continue
+        try:
+            ipaddress.IPv4Address(dst)
+        except ValueError:
+            continue
+        seen.append(dst)
+    return seen
+
+
 def interfaces(*, include_virtual: bool = False) -> list[Interface]:
     """Every IPv4 interface with a real address, prefix length read from the kernel."""
     payload = _ip_json("addr", "show")
-    if payload is None:
-        inferred = _inferred_interface()
-        return [inferred] if inferred is not None else []
+    if payload is not None:
+        found: list[Interface] = []
+        for link in payload:
+            name = str(link.get("ifname") or "")
+            if not name:
+                continue
+            virtual = _is_virtual(name)
+            for info in link.get("addr_info") or []:
+                if info.get("family") != "inet" or info.get("scope") == "host":
+                    continue
+                address, prefixlen = info.get("local"), info.get("prefixlen")
+                if not address or not isinstance(prefixlen, int):
+                    continue
+                if virtual and not include_virtual:
+                    continue
+                found.append(Interface(name, str(address), prefixlen, virtual=virtual))
+        return found
 
-    found: list[Interface] = []
-    for link in payload:
-        name = str(link.get("ifname") or "")
-        if not name:
-            continue
-        virtual = _is_virtual(name)
-        for info in link.get("addr_info") or []:
-            if info.get("family") != "inet" or info.get("scope") == "host":
-                continue
-            address, prefixlen = info.get("local"), info.get("prefixlen")
-            if not address or not isinstance(prefixlen, int):
-                continue
-            if virtual and not include_virtual:
-                continue
-            found.append(Interface(name, str(address), prefixlen, virtual=virtual))
-    return found
+    parsed = _interfaces_from_ifconfig(_ifconfig_text() or "", include_virtual=include_virtual)
+    if parsed:
+        return parsed
+    inferred = _inferred_interface()
+    return [inferred] if inferred is not None else []
 
 
 def neighbours() -> list[str]:
@@ -157,27 +260,27 @@ def neighbours() -> list[str]:
     unlike a swept range there is no question of whether anything is there.
     """
     payload = _ip_json("neigh", "show")
-    if payload is None:
-        return []
+    if payload is not None:
+        seen: list[str] = []
+        for entry in payload:
+            dst = str(entry.get("dst") or "")
+            if not dst or dst in seen:
+                continue
+            states = {str(s).upper() for s in entry.get("state") or []}
+            # No link-layer address and no usable state means the entry is a question, not
+            # an answer.
+            if states & _DEAD_STATES or not entry.get("lladdr"):
+                continue
+            if _is_virtual(str(entry.get("dev") or "")):
+                continue
+            try:
+                ipaddress.IPv4Address(dst)
+            except ValueError:
+                continue
+            seen.append(dst)
+        return seen
 
-    seen: list[str] = []
-    for entry in payload:
-        dst = str(entry.get("dst") or "")
-        if not dst or dst in seen:
-            continue
-        states = {str(s).upper() for s in entry.get("state") or []}
-        # No link-layer address and no usable state means the entry is a question, not
-        # an answer.
-        if states & _DEAD_STATES or not entry.get("lladdr"):
-            continue
-        if _is_virtual(str(entry.get("dev") or "")):
-            continue
-        try:
-            ipaddress.IPv4Address(dst)
-        except ValueError:
-            continue
-        seen.append(dst)
-    return seen
+    return _neighbours_from_arp(_arp_text() or "")
 
 
 class SweepTooWide(Exception):
@@ -242,7 +345,7 @@ def seeds(*, deep: bool = False, force: bool = False) -> tuple[list[str], list[s
         if interface.inferred:
             warnings.append(
                 f"could not read interface details; assuming {interface.address}/24. "
-                "Install iproute2 or pass --host explicitly."
+                "Install iproute2, or pass --host explicitly."
             )
         try:
             hosts.extend(sweep_range(interface, limit=1 << 20 if force else MAX_SWEEP_HOSTS))

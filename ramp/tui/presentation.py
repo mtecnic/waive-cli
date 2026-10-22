@@ -43,6 +43,7 @@ class Kind(StrEnum):
     LIST = "list"
     EDIT = "edit"
     WRITE = "write"
+    DELETE = "delete"
     RUN = "run"
     CHECK = "check"
     PLAN = "plan"
@@ -64,6 +65,7 @@ _VERBS: dict[Kind, tuple[str, str]] = {
     Kind.LIST: ("Listing", "Listed"),
     Kind.EDIT: ("Editing", "Edited"),
     Kind.WRITE: ("Writing", "Wrote"),
+    Kind.DELETE: ("Deleting", "Deleted"),
     Kind.RUN: ("Running", "Ran"),
     Kind.CHECK: ("Checking", "Checked"),
     Kind.PLAN: ("Planning", "Planned"),
@@ -83,6 +85,7 @@ _NOUNS: dict[Kind, tuple[str, str]] = {
     Kind.LIST: ("directory", "directories"),
     Kind.EDIT: ("edit", "edits"),
     Kind.WRITE: ("file", "files"),
+    Kind.DELETE: ("file", "files"),
     Kind.RUN: ("command", "commands"),
     Kind.CHECK: ("check", "checks"),
     Kind.PLAN: ("plan", "plans"),
@@ -197,6 +200,11 @@ def _write(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> st
     lines = meta.get("lines")
     what = "new" if meta.get("created") else "replaced"
     return f"{name} · {what}, {lines} lines" if lines else f"{name} · {what}"
+
+
+def _delete(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    name = _first_path(result, workdir)
+    return name or str(meta.get("path") or "")
 
 
 def _run(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
@@ -376,6 +384,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "list_dir": Presentation(Kind.LIST, _list),
     "patch": Presentation(Kind.EDIT, _edit),
     "write_file": Presentation(Kind.WRITE, _write),
+    "delete_file": Presentation(Kind.DELETE, _delete),
     "terminal": Presentation(Kind.RUN, _run),
     "process": Presentation(Kind.RUN, _bare),
     "diagnostics": Presentation(Kind.CHECK, _check),

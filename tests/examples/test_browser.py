@@ -8,40 +8,22 @@ its tool calls go through the CLI, the permission layer and the real browser ses
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterator
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from threading import Thread
 
 import pytest
 from typer.testing import CliRunner
 
 from ramp.cli.main import app
+from tests.browser_guard import launches_browser
 from tests.examples.corpus import EXAMPLES, argv, assert_output, block, output
 from tests.examples.scripts import browser_open
 from tests.scripted import text_turn, tool_turn
 
 PAGE_DIR = EXAMPLES / "browser" / "workspace"
-
-
-def _chromium_installed() -> bool:
-    """Whether `playwright install chromium` has been run on this machine.
-
-    Checked by path rather than by launching one: a skip that costs a browser start
-    is a skip nobody keeps.
-    """
-    root = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / ".cache" / "ms-playwright")
-    return any(root.glob("chromium*/**/chrome")) or any(root.glob("chromium*/**/headless_shell"))
-
-
-#: Per test, not module-wide: the README's snapshot cap is a claim about a constant and
-#: is checked on a machine with no browser installed.
-needs_chromium = pytest.mark.skipif(
-    not _chromium_installed(), reason="chromium is not installed; run `playwright install chromium`"
-)
 
 
 @pytest.fixture
@@ -65,7 +47,7 @@ def _tool_messages(request: dict) -> list[str]:
     return [str(m.get("content", "")) for m in request["messages"] if m.get("role") == "tool"]
 
 
-@needs_chromium
+@launches_browser
 def test_opening_a_page_returns_its_accessibility_tree(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]
@@ -83,7 +65,7 @@ def test_opening_a_page_returns_its_accessibility_tree(
     assert_output(output("browser", "snapshot"), _tool_messages(provider.requests[1])[-1])
 
 
-@needs_chromium
+@launches_browser
 def test_the_form_is_filled_by_role_and_name(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]
@@ -133,7 +115,7 @@ def test_the_readme_names_the_real_snapshot_cap() -> None:
         assert wrong == f"{MAX_SNAPSHOT_CHARS:,}", f"{wrong} is not the cap"
 
 
-@needs_chromium
+@launches_browser
 def test_the_browser_is_withheld_in_plan_mode(
     scripted_cli, example_workspace, browser_site: str
 ) -> None:  # type: ignore[no-untyped-def]

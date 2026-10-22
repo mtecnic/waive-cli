@@ -32,6 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from ramp.browser import probe as _browser_probe
 from ramp.browser.session import BrowserUnavailable
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.session.images import marker_for
@@ -100,6 +101,10 @@ class BrowserTool(ToolBase[BrowserInput]):
     permission_action = "network"
     mutates = True
     input_model = BrowserInput
+    # Looked up at call time so a test can patch probe.browser_available. Hidden when
+    # Playwright or Chromium is missing: offering a tool that will not start is the
+    # delete-permission-with-no-tool shape, from the model's side.
+    check_fn = staticmethod(lambda: _browser_probe.browser_available())
 
     async def run(self, args: BrowserInput, context: ToolContext) -> ToolResult:
         session = getattr(context, "browser", None)

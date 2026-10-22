@@ -89,6 +89,7 @@ testpaths = ["tests"]
 addopts = "-q --strict-markers --strict-config -m 'not live'"
 markers = [
     "live: exercises a real LLM endpoint over the network (deselect with '-m \"not live\"')",
+    "browser: starts Playwright Chromium (deselect with '-m \"not browser\"')",
 ]
 filterwarnings = [
     # An exception raised where nothing can catch it -- a __del__, a GC'd task, a

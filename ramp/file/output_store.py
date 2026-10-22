@@ -26,7 +26,9 @@ from ramp.util.text import cut_middle
 
 log = get_logger(__name__)
 
-# Results larger than this are spilled to disk instead of truncated.
+# Default ceiling when a caller does not pass one. The live path must pass
+# `context.max_result_chars` (`tool.max_result_chars`); skill and web_fetch used
+# to call should_spill() with this default and ignore the config key.
 SPILL_THRESHOLD = 32_000
 # How much of the content still goes inline alongside the path, in whole lines from
 # each end. Head-and-tail is the right sample for a log and the wrong one for source,

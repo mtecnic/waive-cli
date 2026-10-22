@@ -54,6 +54,23 @@ _RETRYABLE_TOOL_KINDS: frozenset[ToolErrorKind] = frozenset(
     }
 )
 
+#: Kinds that exist so the ARCH table is 16 of 17, with no raise site in `ramp/`.
+#: Tools do not go through ``RetryPolicy`` (that is the LLM chain). Do not invent
+#: a producer so this set is empty; add a raise where the failure actually happens,
+#: then take the kind out of this set. ``BEHAVIOR_UNSUPPORTED`` was never added.
+UNUSED_TOOL_ERROR_KINDS: frozenset[ToolErrorKind] = frozenset(
+    {
+        ToolErrorKind.UNAUTHORIZED,
+        ToolErrorKind.RATE_LIMITED,
+        ToolErrorKind.NETWORK_ERROR,
+        ToolErrorKind.TERMINAL_ERROR,
+        ToolErrorKind.CONTEXT_OVERFLOW,
+        ToolErrorKind.AUTH_ERROR,
+        ToolErrorKind.PROVIDER_ERROR,
+        ToolErrorKind.CUSTOM,
+    }
+)
+
 
 class LLMErrorKind(StrEnum):
     RATE_LIMIT = "rate_limit"

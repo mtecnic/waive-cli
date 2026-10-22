@@ -98,6 +98,14 @@ class TestSummaries:
         )
         assert describe("list_dir", result, tmp_path) == "Listed 1 directory, 4 files"
 
+    def test_delete_file(self, tmp_path: Path) -> None:
+        result = ToolResult(
+            content="deleted gone.txt",
+            paths=[str(tmp_path / "gone.txt")],
+            metadata={"path": "gone.txt"},
+        )
+        assert describe("delete_file", result, tmp_path) == "Deleted gone.txt"
+
     def test_patch(self, tmp_path: Path) -> None:
         diff = "--- a/cli.py\n+++ b/cli.py\n@@\n-old\n+new\n+extra\n"
         result = ToolResult(
