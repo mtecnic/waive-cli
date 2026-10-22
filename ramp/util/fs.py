@@ -50,7 +50,7 @@ def resolve_in_workspace(
     if allow_outside:
         return resolved
     for allowed in (root, *(Path(extra).expanduser().resolve() for extra in extra_roots)):
-        if allowed == resolved or allowed in resolved.parents:
+        if relative_inside(resolved, allowed) is not None:
             return resolved
     raise PathEscapeError(f"{resolved} is outside the workspace root {root}")
 
@@ -59,23 +59,69 @@ def resolve_lenient(path: Path) -> Path:
     """``Path.resolve`` that works for not-yet-existing files.
 
     ``strict=False`` already handles this, but it does not resolve symlinked *parents*
-    consistently across platforms when the leaf is missing, so resolve the deepest
-    existing ancestor and re-attach the remainder.
+    consistently across platforms when the leaf is missing. So the path is resolved one
+    component at a time, left to right, as the kernel resolves it: a component that
+    exists is followed, through a symlink if it is one, and the first that does not, and
+    everything below it, is kept by its spelling -- nothing there exists to follow, and
+    `atomic_write_bytes` creates those directories as they are spelled.
+
+    Every probe is ``os.path.exists``, which answers False where ``Path.exists`` raises:
+    a name longer than the OS will look up (ENAMETOOLONG), or one under a directory that
+    may not be searched (EACCES). Such a component counts as missing, so `sudo cat
+    /root/.env` is judged by what it names -- a secret -- instead of crashing whatever
+    asked. A symlink loop, or a link to nothing, counts as missing too.
+
+    A ``..`` below a missing component takes it back off, which is where the kernel lands
+    once the directory exists. Kept as spelled, `missing/../../outside/x` passed the
+    workspace check and was then written outside the workspace, and
+    `locked/../../.aws/credentials` matched no absolute pattern, so a pinned secret was
+    asked about instead of refused. A ``..`` that climbs back into the tree that exists
+    goes on being resolved there. Folded by spelling, `missing/../link/x` was `link/x`:
+    inside the workspace on paper while `link` pointed out of it, and `write_file` wrote
+    through it. The result is `realpath`'s, apart from a loop or a link to nothing.
+
+    It takes one pass, and below a missing component no syscall at all. It used to walk
+    up from the leaf, building a new Path for each missing component, which is
+    quadratic: past PATH_MAX nothing refuses a long path any more, and at 20,000
+    components that walk alone took 4 s on the event loop.
     """
     path = path.absolute()
-    if path.exists():
+    if os.path.exists(path):
         return path.resolve()
 
-    existing = path
-    tail: list[str] = []
-    while not existing.exists() and existing != existing.parent:
-        tail.append(existing.name)
-        existing = existing.parent
+    parts = path.parts
+    known = parts[0]  # the root: it exists, and is resolved
+    missing: list[str] = []  # spelled, from the first component that does not exist
+    for part in parts[1:]:
+        if part == "..":
+            if missing:
+                missing.pop()
+            else:
+                known = os.path.dirname(known)  # resolved, so its parent is its dirname
+        elif missing:
+            missing.append(part)
+        else:
+            step = os.path.join(known, part)
+            if not os.path.exists(step):
+                missing.append(part)
+            else:
+                known = os.path.realpath(step) if os.path.islink(step) else step
+    return Path(known, *missing)
 
-    resolved = existing.resolve()
-    for part in reversed(tail):
-        resolved = resolved / part
-    return resolved
+
+def relative_inside(path: Path, root: Path) -> str | None:
+    """``path`` relative to ``root`` (``.`` for the root itself), or None when it is not
+    inside it. Both must already be resolved.
+
+    Compared as strings. On 3.12, `Path.relative_to` and `root in path.parents` build a
+    Path for every parent, quadratic in the components, and both ran on every
+    protected-path check and every file tool's workspace check.
+    """
+    text, base = str(path), str(root)
+    if text == base:
+        return "."
+    prefix = base if base.endswith("/") else f"{base}/"
+    return text[len(prefix) :] if text.startswith(prefix) else None
 
 
 @dataclass(frozen=True, slots=True)

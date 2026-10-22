@@ -426,7 +426,7 @@ def _bound(result: ToolResult, context: ToolContext) -> ToolResult:
     )
     if store is not None and not reads_spill and store.should_spill(result.content, limit):
         return ToolResult(
-            content=store.spill(result.content, tool="tool"),
+            content=store.spill(result.content, tool="tool", limit=limit),
             display=result.display,
             paths=list(result.paths),
             metadata={**result.metadata, "spilled": True},

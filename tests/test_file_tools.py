@@ -9,12 +9,14 @@ byte-identical.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ramp.config.schema import PermissionConfig
 from ramp.file.concurrency import FileStateCache
+from ramp.file.output_store import OutputStore
 from ramp.file.write import validate_syntax
 from ramp.permission.manager import PermissionManager
 from ramp.tool.base import ToolContext
@@ -121,6 +123,48 @@ class TestWriteFile:
             "write_file", {"path": "a/b/c.txt", "content": "deep\n"}, context
         )
         assert (workspace / "a" / "b" / "c.txt").read_text() == "deep\n"
+
+    async def test_a_dot_dot_below_a_new_directory_cannot_leave_the_workspace(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        """It passed the workspace check on its spelling; the write then created
+        `nonexist`, and the kernel resolved the rest to a file beside the workspace."""
+        result = await registry.execute(
+            "write_file", {"path": "nonexist/../../escaped.txt", "content": "x\n"}, context
+        )
+        assert result.is_error
+        assert "outside the workspace" in result.content
+        assert not (workspace.parent / "escaped.txt").exists()
+        assert not (workspace / "nonexist").exists()
+
+    async def test_a_dot_dot_back_into_the_workspace_cannot_follow_a_symlink_out(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path, tmp_path: Path
+    ) -> None:
+        """`missing/../link` climbs back into the workspace, where `link` points out of
+        it. The path was resolved by its spelling past `missing`, so it read as
+        `link/...`, inside on paper, and the write went through the link -- in `auto`
+        and in `dev` alike, where `link/escaped.txt` itself was refused."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s\n", encoding="utf-8")
+        (workspace / "link").symlink_to(outside)
+
+        result = await registry.execute(
+            "write_file", {"path": "missing/../link/escaped.txt", "content": "x\n"}, context
+        )
+        assert result.is_error
+        assert "outside the workspace" in result.content
+        assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+
+        strict = ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="safe"), non_interactive=True),
+        )
+        direct = await registry.execute("read_file", {"path": "link/secret.txt"}, strict)
+        around = await registry.execute("read_file", {"path": "missing/../link/secret.txt"}, strict)
+        assert around.is_error and "external_directory" in around.content
+        assert around.content == direct.content
 
     async def test_syntax_warning_is_reported_but_the_write_happens(
         self, registry: ToolRegistry, context: ToolContext, workspace: Path
@@ -365,6 +409,40 @@ class TestSearchTool:
         assert "before" in result.content
         assert "after" in result.content
 
+    async def test_a_minified_line_is_clipped_and_numbers_stay_real(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path, tmp_path: Path
+    ) -> None:
+        """ripgrep ignores --max-columns under --json, so a match in a minified bundle
+        came back whole: one 633,007-character line of three.js, spilled six times."""
+        (workspace / "vendor.min.js").write_text("needle " + "x" * 100_000, encoding="utf-8")
+        (workspace / "app.js").write_text("first\nneedle here\n", encoding="utf-8")
+        ctx = replace(
+            context, output_store=OutputStore(tmp_path / "out"), max_result_chars=32_000
+        )
+
+        result = await registry.execute("search_files", {"pattern": "needle"}, ctx)
+
+        assert not result.metadata.get("spilled")
+        assert len(result.content) < 8_000
+        assert "[line truncated, 100007 chars]" in result.content
+        assert "     2:needle here" in result.content
+
+    async def test_a_long_context_line_is_clipped_too(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        (workspace / "a.js").write_text(
+            "y" * 50_000 + "\nneedle\n" + "z" * 40_000 + "\n", encoding="utf-8"
+        )
+
+        result = await registry.execute(
+            "search_files", {"pattern": "needle", "context": 1}, context
+        )
+
+        assert "[line truncated, 50000 chars]" in result.content
+        assert "[line truncated, 40000 chars]" in result.content
+        assert "     2:needle" in result.content
+        assert len(result.content) < 5_000
+
 
 class TestSyntaxValidation:
     @pytest.mark.parametrize(
@@ -431,6 +509,20 @@ class TestSearchLiteralFallback:
         assert "did not parse as a regex" in result.content
         assert "literal" in result.content
         assert "a.ts" in result.content
+
+    async def test_the_literal_retry_still_keeps_secrets_out(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        """The retry dropped the protected-path exclusions, so a pattern that failed to
+        parse searched `id_rsa` -- not a dot-file, so nothing else hid it -- and returned
+        its lines (invariant 20)."""
+        (workspace / "id_rsa").write_text("TOP SECRET x[y\n")
+        (workspace / "notes.txt").write_text("plain x[y\n")
+        result = await registry.execute("search_files", {"pattern": "x[y", "path": "."}, context)
+        assert "did not parse as a regex" in result.content
+        assert "notes.txt" in result.content
+        assert "TOP SECRET" not in result.content
+        assert "id_rsa" not in result.content
 
     async def test_a_valid_regex_never_carries_the_note(
         self, registry: ToolRegistry, context: ToolContext, workspace: Path

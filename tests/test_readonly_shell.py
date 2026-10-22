@@ -142,6 +142,21 @@ class TestWhatItRefuses:
     def test_substitution_runs_something_unseen(self, command: str) -> None:
         assert not is_read_only(command)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls # list it \\\nrm -f victim.txt",
+            "ls # it's\nrm -f victim.txt #'",
+            'ls # say "hi\nrm -f victim.txt #"',
+        ],
+        ids=["continuation", "single-quote", "double-quote"],
+    )
+    def test_a_comment_ends_at_its_newline(self, command: str) -> None:
+        """bash ends a comment at the newline and runs the next line on its own. The
+        backslash or quote in the comment carried the `rm` into the `ls`, and a plan-mode
+        session or a read-only subagent ran it."""
+        assert not is_read_only(command)
+
     def test_one_bad_link_condemns_the_chain(self) -> None:
         """`ls` is fine. `ls; rm x` is not."""
         assert not is_read_only("ls; rm x")

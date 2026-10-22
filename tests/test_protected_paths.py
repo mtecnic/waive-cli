@@ -9,6 +9,7 @@ cannot disagree, and rules cannot lift it -- only `permission.unprotect` can.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,17 @@ class TestTheRegistry:
 
     def test_dotdot_is_normalised(self, registry, workspace: Path) -> None:
         assert registry.classify(workspace / "sub" / ".." / ".env", workdir=workspace) == "secret"
+
+    def test_a_secret_at_the_end_of_a_long_path_is_found_in_one_pass(self, workspace: Path) -> None:
+        """Past PATH_MAX a path is judged by its spelling, so the shell judge hands this
+        paths of any length -- an inline script is a path operand. The workspace-relative
+        candidate came from `Path.relative_to`, which built every parent: 6 s at this
+        depth, on the event loop. One pattern keeps the matching out of the measurement."""
+        registry = protected.ProtectedPaths(secret=("**/.env",), guarded=(), exempt=())
+        deep = workspace / Path(*["a"] * 40_000) / ".env"
+        started = time.monotonic()
+        assert registry.classify(deep, workdir=workspace) == "secret"
+        assert time.monotonic() - started < 2.0
 
     def test_ordinary_files_are_not_protected(self, registry, workspace: Path) -> None:
         assert registry.classify(workspace / "main.py", workdir=workspace) is None

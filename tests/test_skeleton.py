@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from ramp.config.schema import PermissionConfig
-from ramp.file.skeleton import render_skeleton
+from ramp.file.skeleton import MAX_LINE_CHARS, clip_line, number_line, render_skeleton
 from ramp.permission.manager import PermissionManager
 from ramp.tool.base import ToolContext
 from ramp.tool.registry import ToolRegistry
@@ -51,6 +51,21 @@ def registry() -> ToolRegistry:
     r = ToolRegistry()
     r.discover()
     return r
+
+
+class TestClipLine:
+    """One rule for a line of a file reaching the model, wherever it reaches it."""
+
+    def test_a_long_line_is_cut_and_says_how_long_it_was(self) -> None:
+        clipped = clip_line("z" * 5000)
+        assert clipped[:MAX_LINE_CHARS] == "z" * 2000
+        assert clipped[MAX_LINE_CHARS:] == "… [line truncated, 5000 chars]"
+
+    def test_a_line_at_the_limit_is_unchanged(self) -> None:
+        assert clip_line("z" * 2000) == "z" * 2000
+
+    def test_number_line_goes_through_it(self) -> None:
+        assert number_line(7, "z" * 5000) == f"{7:6d}\t{clip_line('z' * 5000)}"
 
 
 class TestRenderSkeleton:
