@@ -599,6 +599,76 @@ class TestProviderRegistry:
         await registry.aclose()
 
 
+class TestADeadPrimary:
+    """A role whose first choice is down is budgeted for the box that answers.
+
+    Measured in the 2026-10-22 eval: the subagent primary was off, its window fell to
+    the 8,192-token fallback while failover sent every request to a 262,144-token box,
+    and `trim_to_fit` dropped each subagent's task two tool rounds in.
+    """
+
+    def _registry(self, tmp_path: Path) -> ProviderRegistry:
+        config = Config(
+            providers=[
+                ProviderConfig(name="dead", url="http://192.0.2.42:8080"),
+                ProviderConfig(name="live", url="http://192.0.2.23:8000"),
+            ],
+            model={"roles": {"subagent": ["dead/flash", "live/big"]}},  # type: ignore[arg-type]
+        )
+        registry = ProviderRegistry(config, tmp_path)
+        registry._discovered["dead"] = DiscoveryResult(
+            address="http://192.0.2.42:8080", healthy=False, error="connection refused"
+        )
+        registry._discovered["live"] = DiscoveryResult(
+            address="http://192.0.2.23:8000",
+            healthy=True,
+            models=[ModelInfo(id="/app/models/big", context_window=32_768)],
+        )
+        return registry
+
+    async def test_it_resolves_to_the_first_chain_member_that_answers(
+        self, tmp_path: Path
+    ) -> None:
+        registry = self._registry(tmp_path)
+
+        resolved = await registry.resolve("dead/flash", role="subagent")
+
+        assert resolved.provider == "live"
+        assert resolved.model_id == "/app/models/big"
+        assert resolved.context_window == 32_768, "the window of the box that answers"
+        assert resolved.context_window != FALLBACK_CONTEXT_WINDOW
+        assert registry.chain_for(resolved).endpoints[0].name == "live"
+        await registry.aclose()
+
+    async def test_the_role_default_takes_the_same_path(self, tmp_path: Path) -> None:
+        registry = self._registry(tmp_path)
+
+        resolved = await registry.resolve(role="subagent")
+
+        assert resolved.provider == "live"
+        await registry.aclose()
+
+    async def test_nothing_answering_resolves_as_before(self, tmp_path: Path) -> None:
+        registry = self._registry(tmp_path)
+        registry._discovered["live"] = DiscoveryResult(
+            address="http://192.0.2.23:8000", healthy=False, error="connection refused"
+        )
+
+        resolved = await registry.resolve("dead/flash", role="subagent")
+
+        assert resolved.provider == "dead", "no survivor: the request fails loudly later"
+        await registry.aclose()
+
+    async def test_a_ref_outside_the_chain_is_taken_at_its_word(self, tmp_path: Path) -> None:
+        """`/model` on a borrowed box is a deliberate choice, not a role's preference."""
+        registry = self._registry(tmp_path)
+
+        resolved = await registry.resolve("dead/flash", role="main")
+
+        assert resolved.provider == "dead"
+        await registry.aclose()
+
+
 class TestUsageDetails:
     """Every completion this machine recorded came through the OpenAI wire, and the
     parser read only the three top-level counts, so `ramp usage` reported
