@@ -31,9 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from rich.console import Console
 from rich.table import Table
 
-from evals.tasks import ALL_TASKS, Task
+from evals.tasks import ALL_TASKS, Task, TaskResult
 from ramp.cli.headless import HeadlessRenderer
 from ramp.cli.runtime import Runtime
+from ramp.session.friction import error_kind, is_command_failure
+from ramp.session.store import SessionStore
 
 console = Console()
 RESULTS = Path(__file__).resolve().parent / "results.jsonl"
@@ -57,6 +59,20 @@ class Attempt:
     # Why this attempt did not run (e.g. "npx not on PATH"). A skip is neither a pass
     # nor a fail -- reporting it as either would make the corpus lie about coverage.
     skipped: str = ""
+    # How the run went, not only where it ended. 103 of 105 attempts had passed while
+    # the session store showed delegate failing 47% of its calls and read-only
+    # subagents refused 64 times: a corpus graded on the end state cannot see a run
+    # that recovered from ten failed calls. Subagent sessions count -- they share the
+    # eval's unique workdir. Harness errors only; a failing test command is the work.
+    requests: int | None = None
+    model_seconds: float | None = None
+    tool_calls: int = 0
+    tool_errors: int = 0
+    errors_by_kind: dict[str, int] = field(default_factory=dict)
+    readonly_refusals: int = 0
+    tools_used: list[str] = field(default_factory=list)
+    # Passed on disk, but with more harness errors than the task's budget allows.
+    noisy: bool = False
 
 
 @dataclass(slots=True)
@@ -78,6 +94,64 @@ class RunSummary:
         return self.passed / self.total if self.total else 0.0
 
 
+@dataclass(slots=True)
+class Conduct:
+    """What the store recorded about one attempt's sessions, the parent's and its
+    subagents'."""
+
+    requests: int | None = None
+    model_seconds: float | None = None
+    tool_calls: int = 0
+    tool_errors: int = 0
+    errors_by_kind: dict[str, int] = field(default_factory=dict)
+    readonly_refusals: int = 0
+    tools_used: list[str] = field(default_factory=list)
+
+
+async def measure_conduct(store: SessionStore, workdir: Path) -> Conduct:
+    """Read the attempt's tool calls, results and requests back out of the store."""
+    conduct = Conduct()
+    async with store.db.execute(
+        "SELECT id FROM sessions WHERE workdir = ?", (str(workdir),)
+    ) as cursor:
+        ids = [str(row["id"]) for row in await cursor.fetchall()]
+    if not ids:
+        return conduct
+    marks = ",".join("?" * len(ids))
+    async with store.db.execute(
+        f"SELECT role, tool_calls, is_error, substr(content, 1, 400) AS head FROM messages "
+        f"WHERE session_id IN ({marks}) AND role IN ('assistant', 'tool')",
+        ids,
+    ) as cursor:
+        rows = list(await cursor.fetchall())
+    used: set[str] = set()
+    for row in rows:
+        if row["role"] == "assistant":
+            for call in json.loads(row["tool_calls"] or "[]"):
+                used.add(str(call.get("function", {}).get("name", "")))
+            continue
+        conduct.tool_calls += 1
+        head = str(row["head"] or "")
+        if not row["is_error"] or is_command_failure(head):
+            continue
+        conduct.tool_errors += 1
+        kind = error_kind(head)
+        conduct.errors_by_kind[kind] = conduct.errors_by_kind.get(kind, 0) + 1
+        if "read-only errand" in head:
+            conduct.readonly_refusals += 1
+    conduct.tools_used = sorted(used - {""})
+    async with store.db.execute(
+        f"SELECT COUNT(*) AS n, SUM(duration_ms) AS ms FROM usage_events "
+        f"WHERE session_id IN ({marks})",
+        ids,
+    ) as cursor:
+        usage = await cursor.fetchone()
+    if usage is not None and usage["n"]:
+        conduct.requests = int(usage["n"])
+        conduct.model_seconds = round(float(usage["ms"] or 0.0) / 1000, 1)
+    return conduct
+
+
 async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
     if task.available is not None and (reason := task.available()) is not None:
         return Attempt(task=task.name, passed=False, seconds=0.0, skipped=reason)
@@ -96,6 +170,7 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
         turns = 0
         tokens_out: int | None = None
         tokens_in: int | None = None
+        conduct = Conduct()
         try:
             session, actor, _ = await runtime.start_session(model_ref=model)
             renderer = HeadlessRenderer(console=console, quiet=True)
@@ -137,11 +212,15 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             other = [m.tokens for m in messages if m.role != "assistant" and m.tokens]
             tokens_out = sum(out) if out else None
             tokens_in = sum(other) if other else None
+            conduct = await measure_conduct(runtime.store, workdir)
         finally:
             await runtime.aclose()
 
         # Checked against the code on disk, not against what the agent claimed.
         result = task.check(workdir)
+        missing = [name for name in task.requires_tools if name not in conduct.tools_used]
+        if result.passed and missing:
+            result = TaskResult(False, f"never called {', '.join(missing)}")
         return Attempt(
             task=task.name,
             passed=result.passed,
@@ -150,6 +229,14 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             turns=turns,
             tokens_out=tokens_out,
             tokens_in=tokens_in,
+            requests=conduct.requests,
+            model_seconds=conduct.model_seconds,
+            tool_calls=conduct.tool_calls,
+            tool_errors=conduct.tool_errors,
+            errors_by_kind=conduct.errors_by_kind,
+            readonly_refusals=conduct.readonly_refusals,
+            tools_used=conduct.tools_used,
+            noisy=result.passed and conduct.tool_errors > task.max_tool_errors,
         )
 
     except TimeoutError:
@@ -205,7 +292,8 @@ async def main() -> int:
             if attempt.skipped:
                 console.print(f"  [yellow]∅ skipped[/] [dim]{attempt.skipped}[/]")
             elif attempt.passed:
-                console.print(f"  [green]✓ pass[/] [dim]{attempt.seconds:.0f}s[/]")
+                noise = f" · {attempt.tool_errors} tool errors" if attempt.noisy else ""
+                console.print(f"  [green]✓ pass[/] [dim]{attempt.seconds:.0f}s{noise}[/]")
             else:
                 reason = attempt.error or attempt.detail.split("\n")[0]
                 console.print(f"  [red]✗ fail[/] [dim]{attempt.seconds:.0f}s[/] {reason[:120]}")
@@ -214,20 +302,35 @@ async def main() -> int:
     table.add_column("task")
     table.add_column("result")
     table.add_column("time", justify="right")
+    table.add_column("requests", justify="right")
+    table.add_column("tool errors", justify="right")
     for attempt in summary.attempts:
         verdict = (
             "[yellow]skip[/]" if attempt.skipped
+            else "[yellow]pass (noisy)[/]" if attempt.noisy
             else "[green]pass[/]" if attempt.passed
             else "[red]fail[/]"
         )
-        table.add_row(attempt.task, verdict, f"{attempt.seconds:.0f}s")
+        errors = ", ".join(f"{k} {n}" for k, n in sorted(attempt.errors_by_kind.items()))
+        table.add_row(
+            attempt.task,
+            verdict,
+            f"{attempt.seconds:.0f}s",
+            "-" if attempt.requests is None else str(attempt.requests),
+            f"{attempt.tool_errors}/{attempt.tool_calls}" + (f"  {errors}" if errors else ""),
+        )
     console.print()
     console.print(table)
     ran = [a for a in summary.attempts if not a.skipped]
     skips = len(summary.attempts) - len(ran)
     passed = sum(1 for a in ran if a.passed)
+    noisy = sum(1 for a in ran if a.noisy)
+    calls = sum(a.tool_calls for a in ran)
+    errors = sum(a.tool_errors for a in ran)
     console.print(
         f"\n[bold]{passed}/{len(ran)} passed[/]"
+        + (f" ({noisy} noisy)" if noisy else "")
+        + (f"  ·  tool errors {errors}/{calls}" if calls else "")
         + (f"  ·  {skips} skipped" if skips else "")
         + f"  ·  model {summary.model}"
     )
