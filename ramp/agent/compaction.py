@@ -77,6 +77,10 @@ PREFIX_PRESSURE = 0.5
 # Below this there is nothing worth summarising.
 MIN_MESSAGES_TO_COMPACT = 12
 
+#: How long compaction waits for a pass-1 summary already in flight. About what one
+#: rolling update takes on the mechanical role; past it, starting over is no slower.
+BACKGROUND_WAIT = 30.0
+
 SUMMARY_PROMPT = """\
 Summarise this portion of a coding session so that work can continue without the \
 original messages.
@@ -400,6 +404,14 @@ class CompactionEngine:
         older = visible[: len(visible) - keep]
         if not older:
             return CompactionOutcome(performed=False, reason="nothing outside the kept tail")
+
+        # A pass 1 still running is a summary of most of `older`, partly paid for.
+        # Ignored, it lands after this one and is thrown away, and this pass summarises
+        # everything itself; waited for, it leaves only the tail it did not cover.
+        # `asyncio.wait` neither cancels it on timeout nor turns its cancellation into
+        # this coroutine's (invariant 13).
+        if self._background is not None and not self._background.done():
+            await asyncio.wait({self._background}, timeout=BACKGROUND_WAIT)
 
         # Reuse the cached prefix summary when pass 1 got there first: one UPDATE
         # call folds the uncovered tail into it (zero calls when there is no tail --
