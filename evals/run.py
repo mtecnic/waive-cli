@@ -158,6 +158,9 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
 
     workdir = Path(tempfile.mkdtemp(prefix=f"ramp-eval-{task.name}-"))
     started = time.monotonic()
+    # Measured in the runtime's `finally`, so a timed-out attempt still says what it
+    # spent its 300 seconds on -- the attempts most worth explaining are those.
+    conduct = Conduct()
 
     try:
         task.materialise(workdir)
@@ -170,7 +173,6 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
         turns = 0
         tokens_out: int | None = None
         tokens_in: int | None = None
-        conduct = Conduct()
         try:
             session, actor, _ = await runtime.start_session(model_ref=model)
             renderer = HeadlessRenderer(console=console, quiet=True)
@@ -212,9 +214,11 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             other = [m.tokens for m in messages if m.role != "assistant" and m.tokens]
             tokens_out = sum(out) if out else None
             tokens_in = sum(other) if other else None
-            conduct = await measure_conduct(runtime.store, workdir)
         finally:
-            await runtime.aclose()
+            try:
+                conduct = await measure_conduct(runtime.store, workdir)
+            finally:
+                await runtime.aclose()
 
         # Checked against the code on disk, not against what the agent claimed.
         result = task.check(workdir)
@@ -245,6 +249,13 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             passed=False,
             seconds=time.monotonic() - started,
             error=f"exceeded {task.max_seconds:.0f}s",
+            requests=conduct.requests,
+            model_seconds=conduct.model_seconds,
+            tool_calls=conduct.tool_calls,
+            tool_errors=conduct.tool_errors,
+            errors_by_kind=conduct.errors_by_kind,
+            readonly_refusals=conduct.readonly_refusals,
+            tools_used=conduct.tools_used,
         )
     except Exception as exc:
         return Attempt(
