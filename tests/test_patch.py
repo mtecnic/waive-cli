@@ -132,6 +132,73 @@ class TestStrategies:
             apply_patch(SAMPLE, "class Whatever:\n    pass", "x")
 
 
+class TestIndentationDrift:
+    """patch's largest failure was `old_string was not found`, and its commonest shape
+    was a block quoted at the wrong depth -- from a prompt, or from memory -- against a
+    file nested in tabs. Matching it is half the job; the other half is not splicing
+    the drift in."""
+
+    INVENTORY = (
+        "function settle(items) {\n"
+        "\tfor (const item of items) {\n"
+        "\t\tif (item.count < 0) {\n"
+        "\t\t\titem.count = 0;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\treturn items;\n"
+        "}\n"
+    )
+
+    def test_a_block_quoted_at_column_zero_matches_its_nested_self(self) -> None:
+        old = "if (item.count < 0) {\n    item.count = 0;\n}"
+        new = "if (item.count < 0) {\n    item.backorder = -item.count;\n    item.count = 0;\n}"
+        result = apply_patch(self.INVENTORY, old, new)
+        assert result.strategy is Strategy.SHIFTED_INDENT
+        assert result.reindented
+        assert result.text == self.INVENTORY.replace(
+            "\t\t\titem.count = 0;\n", "\t\t\titem.backorder = -item.count;\n\t\t\titem.count = 0;\n"
+        )
+
+    def test_a_trailing_newline_on_both_sides_does_not_add_a_blank_line(self) -> None:
+        """It made every line strategy demand a blank line after the block, and let
+        `blank-lines` splice the newline in as an extra one."""
+        old = "    if (item.count < 0) {\n        item.count = 0;\n    }\n"
+        new = "    if (item.count < 0) {\n        item.count = 1;\n    }\n"
+        result = apply_patch(self.INVENTORY, old, new)
+        assert result.text == self.INVENTORY.replace("item.count = 0;", "item.count = 1;")
+
+    def test_spaces_keep_the_files_step(self) -> None:
+        text = "class A:\n    def f(self):\n        if x:\n            y = 1\n        return y\n"
+        result = apply_patch(text, "if x:\n    y = 1", "if x:\n    y = 2\n    z = 3")
+        assert result.text == (
+            "class A:\n    def f(self):\n        if x:\n            y = 2\n"
+            "            z = 3\n        return y\n"
+        )
+
+    def test_tabs_quoted_as_spaces_are_written_as_tabs(self) -> None:
+        text = "def f():\n\treturn 1\n"
+        result = apply_patch(text, "def f():\n    return 1", "def f():\n    return 2")
+        assert result.text == "def f():\n\treturn 2\n"
+
+    def test_a_replacement_shallower_than_its_quote_is_left_verbatim(self) -> None:
+        """Its intent is not a shift, so re-expressing it would be a guess."""
+        text = "def f():\n\tif x:\n\t\treturn 1\n"
+        result = apply_patch(text, "    if x:\n        return 1", "return 1")
+        assert not result.reindented
+        assert result.text == "def f():\nreturn 1\n"
+
+    def test_two_shifted_copies_are_ambiguous(self) -> None:
+        text = "a:\n\tif x:\n\t\ty()\nb:\n\t\tif x:\n\t\t\ty()\n"
+        with pytest.raises(PatchError, match="matches 2 places"):
+            apply_patch(text, "if x:\n    y()", "if x:\n    z()")
+
+    def test_an_exact_match_is_never_reindented(self) -> None:
+        text = "def f():\n    return 1\n"
+        result = apply_patch(text, "    return 1", "\treturn 2")
+        assert result.strategy is Strategy.EXACT
+        assert result.text == "def f():\n\treturn 2\n"
+
+
 class TestSpliceLocation:
     @pytest.mark.parametrize(
         ("text", "old"),

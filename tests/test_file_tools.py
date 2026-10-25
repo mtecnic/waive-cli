@@ -309,15 +309,33 @@ class TestWriteFile:
 
 
 class TestPatchTool:
-    async def test_requires_reading_the_file_first(
+    async def test_an_unread_file_takes_only_an_exact_unique_quote(
         self, registry: ToolRegistry, context: ToolContext, workspace: Path
     ) -> None:
+        """Quoting unseen text exactly, once, proves the model's picture of it right;
+        refusing cost a round to read what it already had."""
         (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
         result = await registry.execute(
             "patch", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"}, context
         )
+        assert not result.is_error
+        assert "without a read" in result.content
+        assert (workspace / "a.py").read_text() == "x = 2\n"
+
+    async def test_an_unread_file_refuses_a_loose_match(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        """Anything looser than exact against unseen text is a guess the matcher would
+        be completing, and the file stays byte-identical."""
+        (workspace / "a.py").write_text("def f():\n    x  =  1\n    return x\n", encoding="utf-8")
+        result = await registry.execute(
+            "patch",
+            {"path": "a.py", "old_string": "def f():\n    x = 1", "new_string": "def f():\n    x = 2"},
+            context,
+        )
         assert result.is_error
         assert "read a.py before editing" in result.content
+        assert (workspace / "a.py").read_text() == "def f():\n    x  =  1\n    return x\n"
 
     async def test_patches_after_reading(
         self, registry: ToolRegistry, context: ToolContext, workspace: Path

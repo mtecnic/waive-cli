@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from ramp.error.types import StaleContentError, ToolError, ToolErrorKind
-from ramp.file.patch import PatchError, apply_patch
+from ramp.file.patch import PatchError, Strategy, apply_patch
 from ramp.file.write import write_text
 from ramp.tool.access import resolve_writable
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
@@ -74,14 +74,14 @@ class PatchTool(ToolBase[PatchInput]):
 
         raw = path.read_bytes()
 
-        # Refuse to edit content the agent has not seen, and content that changed
-        # since it saw it. Both would apply an edit to text the model never read.
+        # Content that changed since the agent saw it is refused outright: its picture
+        # of the file is wrong. Content it never saw is a weaker case -- see `blind`.
+        unread: str | None = None
         if context.file_state is not None:
             if not context.file_state.has_seen(path):
-                raise ToolError(
-                    ToolErrorKind.INVALID_ARGS,
+                unread = (
                     f"read {args.path} before editing it, so the edit applies to its "
-                    "current content",
+                    "current content"
                 )
             try:
                 context.file_state.assert_current(path, raw)
@@ -97,18 +97,17 @@ class PatchTool(ToolBase[PatchInput]):
         # rest from memory). Locate the first edit's target; if it exists in the file
         # but every occurrence is outside the seen ranges, say so instead of letting
         # the fuzzy matcher fail with a bare not-found.
-        if context.file_state is not None and args.old_string:
+        if context.file_state is not None and args.old_string and unread is None:
             first_line = _line_of(text, args.old_string)
             if first_line is not None:
                 span = args.old_string.count("\n")
                 if not context.file_state.has_seen_lines(
                     path, first_line, first_line + span
                 ):
-                    raise ToolError(
-                        ToolErrorKind.INVALID_ARGS,
+                    unread = (
                         f"the target text sits at line {first_line}, which was not in "
                         f"any range you read of {args.path}. Read that region first "
-                        "so the edit applies to what is actually there.",
+                        "so the edit applies to what is actually there."
                     )
 
         # One list of edits either way: the single-edit fields become a batch of one,
@@ -154,6 +153,13 @@ class PatchTool(ToolBase[PatchInput]):
             ) from exc
         result = results[-1]
 
+        # Unseen text may be edited only by quoting it exactly, once: then the model's
+        # picture of it is provably right, and refusing cost a round to read what it
+        # already had -- 4 of patch's 18 failures in a month. Anything looser against
+        # unseen text is a guess the matcher would be completing, so it is refused.
+        if unread is not None and any(r.strategy is not Strategy.EXACT for r in results):
+            raise ToolError(ToolErrorKind.INVALID_ARGS, unread)
+
         outcome = write_text(path, text, form=form)
 
         if context.file_state is not None:
@@ -165,6 +171,13 @@ class PatchTool(ToolBase[PatchInput]):
         plural = "" if replacements == 1 else "s"
         edits_note = f" across {len(results)} edits" if len(results) > 1 else ""
         message = f"patched {args.path}: {replacements} replacement{plural}{edits_note}{note}"
+        if any(r.reindented for r in results):
+            message += "\n\nThe replacement was re-indented to match the file."
+        if unread is not None:
+            message += (
+                "\n\nApplied without a read of that text: it matched exactly, once. "
+                "The diff below is what changed."
+            )
 
         if outcome.issue is not None:
             message += f"\n\nWARNING: {outcome.issue.describe()}"

@@ -15,6 +15,8 @@ The design here makes that class of bug hard to express:
   helper.
 - Strategies are ordered exact to loose; the first that matches wins. Each is
   independently tested. A strategy that cannot be made to work is deleted, not stubbed.
+- A match despite drifted indentation re-indents the replacement to the block it
+  replaces, so the drift is not spliced into the file.
 - An ambiguous match is an **error**, never a silent pick of the first occurrence.
 - Encoding is captured before and restored after via ``TextForm``.
 """
@@ -44,6 +46,7 @@ class Strategy(StrEnum):
     EXACT = "exact"
     TRAILING_WHITESPACE = "trailing-whitespace"
     INDENTATION = "indentation"
+    SHIFTED_INDENT = "shifted-indent"
     INNER_WHITESPACE = "inner-whitespace"
     ALL_WHITESPACE = "all-whitespace"
     BLANK_LINES = "blank-lines"
@@ -69,6 +72,8 @@ class PatchResult:
     replacements: int
     span: Span
     diff: str
+    #: `new_string` was rewritten in the matched block's indentation (tabs, depth).
+    reindented: bool = False
 
 
 # --- exact substring matching -----------------------------------------------------
@@ -160,6 +165,90 @@ def _find_normalised(
         for index in range(len(haystack) - width + 1)
         if haystack[index : index + width] == target
     ]
+
+
+def _indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip("\t "))]
+
+
+def _width(indent: str) -> int:
+    return indent.count(" ") + indent.count("\t") * _TAB_WIDTH
+
+
+def _base_indent(lines: list[str]) -> str:
+    """The shallowest indent among the non-blank lines."""
+    indents = [_indent_of(line) for line in lines if line.strip()]
+    return min(indents, key=_width) if indents else ""
+
+
+def _dedented(lines: list[str]) -> list[str]:
+    """Lines with their common indent removed and the rest measured in columns."""
+    base = _width(_base_indent(lines))
+    return [
+        " " * (_width(_indent_of(line)) - base) + line.strip() if line.strip() else ""
+        for line in lines
+    ]
+
+
+def _find_shifted_indent(lines: list[str], needle: list[str], offsets: list[int]) -> list[Span]:
+    """Match a block quoted at the wrong depth: the same shape, shifted as a whole.
+
+    The commonest form of patch's commonest failure. A block quoted in a prompt or
+    recalled from memory sits at column zero, or at four spaces, and the file has it
+    nested two levels deep in tabs. `indentation` cannot see it -- it compares absolute
+    widths -- and `all-whitespace` loses the relative structure that makes it safe.
+    """
+    if not needle or len(needle) > len(lines):
+        return []
+    target = _dedented(needle)
+    head = needle[0].strip()
+    if not head:
+        return []
+    width = len(needle)
+    return [
+        _line_span_to_span(offsets, index, index + width)
+        for index in range(len(lines) - width + 1)
+        if lines[index].strip() == head and _dedented(lines[index : index + width]) == target
+    ]
+
+
+def _reindent(new: str, needle: list[str], block: list[str]) -> str:
+    """Rewrite ``new``'s indentation in the terms of the block it replaces.
+
+    A match found despite drifted indentation would otherwise splice the drift into
+    the file -- spaces into a tab-indented file, or a block at the wrong depth. Each
+    line keeps its depth relative to the quoted block, re-expressed with the matched
+    block's base indent and its character (tabs stay tabs). A replacement that reaches
+    shallower than the quote is left verbatim: its intent is not a shift.
+    """
+    block_base = _base_indent(block)
+    tabs = "\t" in "".join(_indent_of(line) for line in block if line.strip())
+    needle_tabs = "\t" in "".join(_indent_of(line) for line in needle if line.strip())
+    if block_base == _base_indent(needle) and tabs == needle_tabs:
+        return new
+    needle_base = _width(_base_indent(needle))
+    new_lines = new.split("\n")
+    written = [line for line in new_lines if line.strip()]
+    if any(_width(_indent_of(line)) < needle_base for line in written):
+        return new
+    steps = sorted(
+        {_width(_indent_of(line)) - needle_base for line in [*needle, *written] if line.strip()}
+        - {0}
+    )
+    unit = steps[0] if steps else _TAB_WIDTH
+    block_steps = sorted(
+        {_width(_indent_of(line)) - _width(block_base) for line in block if line.strip()} - {0}
+    )
+    block_unit = block_steps[0] if block_steps else unit
+    out: list[str] = []
+    for line in new_lines:
+        if not line.strip():
+            out.append(line)
+            continue
+        levels, rest = divmod(_width(_indent_of(line)) - needle_base, unit)
+        relative = "\t" * levels + " " * rest if tabs else " " * (levels * block_unit + rest)
+        out.append(block_base + relative + line.lstrip("\t "))
+    return "\n".join(out)
 
 
 def _find_blank_lines(lines: list[str], needle: list[str], offsets: list[int]) -> list[Span]:
@@ -453,6 +542,12 @@ def _all_matches(text: str, old: str) -> tuple[list[Span], Strategy] | None:
         spans = _dedupe(_find_normalised(lines, needle, normalise, offsets))
         if spans:
             return spans, strategy
+        if strategy is Strategy.INDENTATION:
+            # Precedence: a shifted block is a looser claim than an equal-width one,
+            # and tighter than collapsing the whitespace inside lines.
+            spans = _dedupe(_find_shifted_indent(lines, needle, offsets))
+            if spans:
+                return spans, Strategy.SHIFTED_INDENT
 
     for strategy, finder in (
         (Strategy.BLANK_LINES, _find_blank_lines),
@@ -500,6 +595,12 @@ def apply_patch(
             "to verify an edit you already made, re-read the file instead of re-sending it."
         )
 
+    if old.endswith("\n") and new.endswith("\n") and old.strip() and not _find_exact(text, old):
+        # A block quoted with its final newline makes every line strategy demand a
+        # blank line after it, gives `anchored-fuzzy` an empty last anchor, and lets
+        # `blank-lines` splice the newline in as an extra one. It is part of both
+        # sides, so it is dropped from both: the splice is the same edit.
+        old, new = old[:-1], new[:-1]
     matches = _all_matches(text, old)
     if matches is None:
         raise _not_found(text, old)
@@ -515,9 +616,16 @@ def apply_patch(
 
     targets = _non_overlapping(spans) if replace_all else [spans[0]]
 
+    reindent = strategy is not Strategy.EXACT
+    needle = old.split("\n")
     updated = text
+    reindented = False
     for span in reversed(targets):  # right-to-left keeps earlier offsets valid
-        updated = updated[: span.start] + new + updated[span.end :]
+        replacement = (
+            _reindent(new, needle, text[span.start : span.end].split("\n")) if reindent else new
+        )
+        reindented = reindented or replacement != new
+        updated = updated[: span.start] + replacement + updated[span.end :]
 
     return PatchResult(
         text=updated,
@@ -525,6 +633,7 @@ def apply_patch(
         replacements=len(targets),
         span=targets[0],
         diff=unified_diff(text, updated, path),
+        reindented=reindented,
     )
 
 
