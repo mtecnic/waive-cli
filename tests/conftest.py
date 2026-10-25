@@ -47,6 +47,23 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     reset_logging_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def default_registry_config() -> Iterator[None]:
+    """Put the process-wide tool registry's config back after every test.
+
+    `Runtime.create` assigns `default_registry().config`, which is right for a process
+    with one runtime and leaks between tests: a `packs: [shell]` runtime in
+    test_packs left `available()` returning only `terminal` for whatever ran next, and
+    test_web's plan-mode check failed on 3.11 in CI under one random order.
+    """
+    from ramp.tool.registry import default_registry
+
+    registry = default_registry()
+    saved = registry.config
+    yield
+    registry.config = saved
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     """An empty project directory, distinct from the ramp home."""
