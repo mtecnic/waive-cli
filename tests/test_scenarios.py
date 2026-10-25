@@ -19,6 +19,7 @@ Three requests, one per phase, plus the two places they meet:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import subprocess
 from collections.abc import AsyncIterator
@@ -410,10 +411,16 @@ class TestSplittingWorkAcrossSubagents:
         refusal has to arrive as tool output rather than as a raised exception that
         ends the turn."""
         runtime, build, _repo = delegating
+        # Both seeded before either writes. Without it, a runner that never awaits
+        # could seed, edit and apply before the second had seeded, and the second
+        # then built on the first's edit -- no collision, and the test failed under
+        # one CI scheduling on 3.11.
+        both_seeded = asyncio.Barrier(2)
 
         async def both_touch_alpha(session, task, tree):  # type: ignore[no-untyped-def]
             from ramp.agent.delegation import SubagentOutcome
 
+            await both_seeded.wait()
             (tree.path / "alpha.py").write_text(f"# {task.goal}\ndef helper(): ...\n")
             return SubagentOutcome(summary="edited alpha")
 

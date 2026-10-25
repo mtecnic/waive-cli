@@ -58,6 +58,9 @@ def test_the_tools_table_is_what_the_tools_panel_shows(
     ws.mkdir()
     scripted_cli("tui-basics", workspace=ws)
     monkeypatch.chdir(ws)
+    # The README's table is a default configuration on a machine with Chromium, and
+    # `browser` is hidden without it -- so the row count would depend on the box.
+    monkeypatch.setattr("ramp.browser.probe.browser_available", lambda: True)
 
     result = CliRunner().invoke(app, argv(block("tui-basics", "tools")))
 

@@ -130,6 +130,7 @@ class TestNavigation:
         assert (await browser.snapshot()).title == "Home"
 
 
+@launches_browser
 class TestTyping:
     async def test_text_reaches_the_field(
         self, browser: BrowserSession, site: str
@@ -149,6 +150,7 @@ class TestTyping:
         assert state.title == "Results"
 
 
+@launches_browser
 class TestAmbiguity:
     async def test_the_first_match_is_used_by_default(
         self, browser: BrowserSession, site: str
@@ -179,6 +181,7 @@ class TestAmbiguity:
         assert loop.time() - started < 15, "the action timeout is not being applied"
 
 
+@launches_browser
 class TestWaiting:
     async def test_a_late_rendering_element_is_still_found(
         self, browser: BrowserSession, site: str
@@ -191,6 +194,7 @@ class TestWaiting:
         assert 'heading "After"' in state.snapshot
 
 
+@launches_browser
 class TestLimits:
     async def test_a_huge_page_is_truncated_with_a_note(
         self, browser: BrowserSession, site: str
@@ -223,6 +227,7 @@ class TestLimits:
         assert not browser.started
 
 
+@launches_browser
 class TestScreenshots:
     async def test_a_png_is_written_and_its_path_reported(
         self, browser: BrowserSession, site: str
@@ -246,6 +251,7 @@ class TestScreenshots:
         assert is_image(path)
 
 
+@launches_browser
 class TestTheSessionLives:
     async def test_the_browser_is_not_started_until_it_is_used(
         self, browser: BrowserSession

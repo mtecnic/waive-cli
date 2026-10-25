@@ -86,6 +86,8 @@ class ProviderRegistry:
         self._scan_cache = DiscoveryCache(scan_cache_root) if scan_cache_root is not None else None
         # Shared across every chain this registry builds. See FallbackChain.__init__.
         self._health: dict[str, EndpointHealth] = {}
+        # `resolve` runs every turn; a dead primary is said once per (role, ref).
+        self._demotions_logged: set[tuple[str, str]] = set()
 
         for provider in config.providers:
             self.add(provider)
@@ -302,7 +304,44 @@ class ProviderRegistry:
                 f"unknown provider {provider_name!r} (known: {known})",
             )
 
+        if ref in chain and not await self._answers(provider_name):
+            survivor = await self._survivor(chain, ref)
+            if survivor is not None:
+                if (role, ref) not in self._demotions_logged:
+                    self._demotions_logged.add((role, ref))
+                    log.info("%s: %s did not answer; resolving to %s", role, ref, survivor[0])
+                ref = survivor[0]
+                provider_name, model_name, endpoint = survivor[1:]
+
         return await self._resolve_on(endpoint, provider_name, model_name, role=role)
+
+    async def _answers(self, provider_name: str) -> bool:
+        await self.models_for(provider_name)
+        result = self._discovered.get(provider_name)
+        return result is not None and result.healthy
+
+    async def _survivor(
+        self, chain: list[str], ref: str
+    ) -> tuple[str, str, str, Endpoint] | None:
+        """The first ref in ``chain`` after ``ref`` (then before it) whose endpoint answers.
+
+        A dead primary used to resolve anyway: its window fell to
+        `FALLBACK_CONTEXT_WINDOW` while `chain_for` sent every request to the next box,
+        so a role ran on a 262k endpoint with an 8,192-token budget. The tool schemas
+        alone took 3,517 of it, `trim_to_fit` dropped the task two tool rounds in, and
+        the eval's subagents wandered until the 300s limit. The order is
+        `readiness.assess`'s -- what the session reports is where it lands.
+        """
+        at = chain.index(ref)
+        for candidate in [*chain[at + 1 :], *chain[:at]]:
+            try:
+                provider_name, model_name = self.config.resolve_model_ref(candidate)
+            except ValueError:
+                continue
+            endpoint = self._endpoints.get(provider_name)
+            if endpoint is not None and await self._answers(provider_name):
+                return candidate, provider_name, model_name, endpoint
+        return None
 
     async def _resolve_implicit(self, role: str = "main") -> ResolvedModel:
         if not self._endpoints:
