@@ -140,10 +140,19 @@ class TsService:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[ident] = future
         assert process.stdin is not None
-        process.stdin.write((json.dumps({"id": ident, "root": str(root), **request}) + "\n").encode())
         try:
+            process.stdin.write((json.dumps({"id": ident, "root": str(root), **request}) + "\n").encode())
             await process.stdin.drain()
             reply = await asyncio.wait_for(future, timeout=REQUEST_TIMEOUT)
+        except (ConnectionResetError, BrokenPipeError) as exc:
+            # The child died between being started and being asked -- or while this
+            # question was being written. On 3.11 that surfaces from `drain()` before the
+            # reader has failed the future; it is the same event, so it gets the same
+            # answer. The dead child is torn down here, transport released, so the next
+            # question starts a fresh one rather than writing to this one again.
+            self._pending.pop(ident, None)  # this question is answered by the raise
+            await self.aclose()
+            raise CodeIntelError("the TypeScript service exited") from exc
         except TimeoutError as exc:
             raise CodeIntelError(
                 f"the TypeScript service took more than {REQUEST_TIMEOUT:.0f}s -- the project "
@@ -156,7 +165,15 @@ class TsService:
         return reply
 
     async def _ensure(self, root: Path) -> asyncio.subprocess.Process:
-        if self._process is not None and self._process.returncode is None:
+        # Alive means its output is still being read. `returncode` alone lags: a child
+        # that has closed its stdout can be unreaped for a moment, and a question sent
+        # in that moment went to a dead process -- intermittently, on 3.11 only.
+        if (
+            self._process is not None
+            and self._process.returncode is None
+            and self._reader is not None
+            and not self._reader.done()
+        ):
             return self._process
         # Started once however many questions arrive together: two concurrent first
         # questions each spawned a child, and one reply went to a process nobody read.
