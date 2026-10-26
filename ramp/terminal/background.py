@@ -50,6 +50,9 @@ class BackgroundProcess:
     process: asyncio.subprocess.Process
     state: ProcessState = ProcessState.RUNNING
     exit_code: int | None = None
+    #: Where and with what it was started, so it can be started again as it was.
+    workdir: Path | None = None
+    env: dict[str, str] | None = None
 
     @property
     def uptime_seconds(self) -> float:
@@ -62,6 +65,20 @@ class BackgroundProcess:
             self.exit_code = self.process.returncode
             self.state = ProcessState.EXITED
         return self.state
+
+    def read_since(self, offset: int) -> tuple[str, int]:
+        """The log written since byte ``offset``, and the offset to ask from next.
+
+        For following a log live: reading the whole file every second to show its tail
+        costs as much as the file has grown, forever.
+        """
+        try:
+            with self.log_path.open("rb") as handle:
+                handle.seek(offset)
+                chunk = handle.read()
+        except OSError:
+            return "", offset
+        return chunk.decode("utf-8", "replace"), offset + len(chunk)
 
     def read_log(self, lines: int = 200, from_start: bool = False) -> str:
         if not self.log_path.is_file():
@@ -228,10 +245,27 @@ class ProcessManager:
             log_path=log_path,
             started_at=time.monotonic(),
             process=process,
+            workdir=workdir,
+            env=env,
         )
         self._processes[process_id] = background
         log.info("spawned background process %s (pid %d): %s", process_id, process.pid, command)
         return background
+
+    async def restart(self, process_id: str) -> BackgroundProcess | None:
+        """Stop a background process and start its command again, where it started.
+
+        The replacement gets a new id and a new log: the old log is what the user is
+        restarting to get away from, and it stays on disk under the old id.
+        """
+        old = self._processes.pop(process_id, None)
+        if old is None:
+            return None
+        with contextlib.suppress(Exception):
+            await old.close_stdin()
+            await old.kill()
+            await old.release()
+        return await self.spawn(old.command, old.workdir or Path.cwd(), env=old.env)
 
     async def kill_all(self) -> None:
         """Kill everything this session started, and release its transports.

@@ -19,6 +19,7 @@ import signal
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from ramp.terminal.env import ShellState, build_script
 from ramp.terminal.timing import command_kind
@@ -26,7 +27,7 @@ from ramp.util import install
 from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.listeners import Listener, left_listening, processes_in
 from ramp.util.log import get_logger
-from ramp.util.proc import release
+from ramp.util.proc import KILL_GRACE, release
 from ramp.util.text import cut_middle
 
 log = get_logger(__name__)
@@ -43,8 +44,6 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 # Programs whose exit 1 means "nothing matched" rather than "something broke".
 _SEARCHERS = frozenset({"grep", "rg", "ag", "ack"})
 DRAIN_CEILING = 64 * 1024 * 1024
-# Grace between SIGTERM and SIGKILL so a process can flush and clean up.
-KILL_GRACE = 3.0
 
 #: How long the pipes get to drain after the shell itself has exited. The case: a
 #: command backgrounds a child (`nohup … &`), the shell exits in seconds, but the child
@@ -53,6 +52,15 @@ KILL_GRACE = 3.0
 #: child that exited just after its parent closes the pipes inside it and is not
 #: mistaken for a survivor.
 EXIT_PIPE_GRACE = 0.5
+
+
+class CommandTracker(Protocol):
+    """Told when a foreground command starts and stops, so it can be listed and killed
+    while it runs. `TerminalSession` is the one implementation."""
+
+    def started(self, pid: int, command: str) -> None: ...
+
+    def finished(self, pid: int) -> None: ...
 
 
 @dataclass(slots=True)
@@ -187,6 +195,7 @@ async def run_command(
     max_output: int = MAX_OUTPUT_BYTES,
     shell: str = "/bin/bash",
     derived_timeout: bool = False,
+    tracker: CommandTracker | None = None,
 ) -> CommandResult:
     """Run ``command`` and return its result, never raising for a non-zero exit."""
     state = state if state is not None else ShellState()
@@ -211,6 +220,8 @@ async def run_command(
             # SIGTERM itself on every timeout.
             start_new_session=True,
         )
+        if tracker is not None:
+            tracker.started(process.pid, command)
 
         # Owned here, not inside the reader, so a timeout keeps what was already
         # read. They used to live in a list local to the coroutine `wait_for` cancels,
@@ -252,6 +263,8 @@ async def run_command(
             # `RuntimeError: Event loop is closed` with a traceback after the program
             # had finished.
             release(process)
+            if tracker is not None:
+                tracker.finished(process.pid)
 
     stdout = stdout_raw.decode("utf-8", "replace")
     stderr = stderr_raw.decode("utf-8", "replace")

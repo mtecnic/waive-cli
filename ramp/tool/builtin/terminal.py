@@ -156,14 +156,17 @@ class TerminalTool(ToolBase[TerminalInput]):
                 timeout=float(args.timeout),
                 env=session.child_env(),
                 max_output=context.max_output_bytes,
+                tracker=session,
             )
+            killed = _killed_note(session, pty_result.pid)
             return ToolResult(
-                content=pty_result.output.strip() or "[no output]",
+                content=killed + (pty_result.output.strip() or "[no output]"),
                 is_error=not pty_result.ok,
                 metadata={
                     "exit_code": pty_result.exit_code,
                     "pty": True,
                     "command": args.command,
+                    "killed_by_user": bool(killed),
                 },
             )
 
@@ -176,7 +179,9 @@ class TerminalTool(ToolBase[TerminalInput]):
             state=session.state_for_next_command(),
             max_output=context.max_output_bytes,
             derived_timeout=timeout > args.timeout,
+            tracker=session,
         )
+        killed = _killed_note(session, result.session_id)
         session.timings.observe(
             args.command, result.duration_ms, completed=not result.timed_out
         )
@@ -186,11 +191,12 @@ class TerminalTool(ToolBase[TerminalInput]):
             # file held the 32K cut, not the output, so "the full output is at <path>"
             # pointed at a file with the middle already gone. The capture is bounded
             # by `max_output_bytes`, so the spill is too.
-            content=result.render(0 if context.output_store is not None else context.max_result_chars),
+            content=killed + result.render(0 if context.output_store is not None else context.max_result_chars),
             is_error=not result.ok,
             metadata={
                 "exit_code": result.exit_code,
                 "timed_out": result.timed_out,
+                "killed_by_user": bool(killed),
                 "background_child": result.background_child,
                 "command": args.command,
                 # Recorded so the next derivation can read the tool's own numbers, and
@@ -232,3 +238,18 @@ async def _effective_timeout(
         session.timings.load(rows)
 
     return session.timings.timeout_for(args.command, requested, ceiling=MAX_TIMEOUT)
+
+
+def _killed_note(session: Any, pid: int) -> str:
+    """The first line of a result the user stopped, or "" when they did not.
+
+    Without it a user kill reads as `Exit code: -15` -- a crash, which the model answers
+    by running the same command again.
+    """
+    if not pid or pid not in session.killed_by_user:
+        return ""
+    session.killed_by_user.discard(pid)
+    return (
+        "The user stopped this command while it ran. Do not run it again unless they "
+        "ask; anything it printed is below.\n\n"
+    )

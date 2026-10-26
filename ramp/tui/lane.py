@@ -24,6 +24,7 @@ brightness, exactly as before.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from textual.widgets import Collapsible, Static
@@ -82,6 +83,10 @@ class ActivityLane(Static):
         self._last_charm = 0.0
         self._charms_enabled = True
         self._relay: dict[str, str] = {}
+        #: Whether a shell command is in flight that ctrl+k could stop; set by the app.
+        self.killable: Callable[[], bool] | None = None
+        #: The line as last painted, for tests (Textual 8.x Static keeps it private).
+        self.last_line = ""
         self.display = False
 
     def on_mount(self) -> None:
@@ -195,9 +200,14 @@ class ActivityLane(Static):
             tail = styled("faint", f"  {elapsed:.0f}s")
         else:
             tail = ""
+        if elapsed >= SHOW_ELAPSED_AFTER and self.killable is not None and self.killable():
+            # Said only once a command has been running a while: under that, it would be
+            # a hint on every `ls`.
+            tail += styled("faint", " · ctrl+k to stop it")
         line = f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}"
         for text in self._relay.values():
             line += "\n" + styled("faint", f"   {safe(text)}")
+        self.last_line = line
         self.update(line)
 
     @property

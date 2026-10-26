@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +13,20 @@ from ramp.terminal.foreground import CommandResult, run_command
 from ramp.terminal.timing import TimingCache, command_kind, derive_timeout
 from ramp.util.env import TERMINAL_EXTRA, Passthrough, child_env
 from ramp.util.listeners import Listener, left_listening
+from ramp.util.proc import kill_group
+
+
+@dataclass(frozen=True, slots=True)
+class RunningCommand:
+    """A foreground command the agent (or the user, with `!`) is waiting on."""
+
+    pid: int
+    command: str
+    started_at: float
+
+    @property
+    def seconds(self) -> float:
+        return time.monotonic() - self.started_at
 
 
 @dataclass(slots=True)
@@ -58,6 +74,26 @@ class TerminalSession:
     #: Every foreground command's session id, for the sweep at shutdown.
     command_sessions: set[int] = field(default_factory=set)
 
+    #: Foreground commands in flight, by the pid of the shell that runs them. The TUI
+    #: lists these and can kill one without stopping the turn that is waiting on it.
+    running: dict[int, RunningCommand] = field(default_factory=dict)
+    #: Pids the user killed, so the result can say so rather than look like a crash.
+    killed_by_user: set[int] = field(default_factory=set)
+
+    def started(self, pid: int, command: str) -> None:
+        self.running[pid] = RunningCommand(pid=pid, command=command, started_at=time.monotonic())
+
+    def finished(self, pid: int) -> None:
+        self.running.pop(pid, None)
+
+    async def kill_running(self, pid: int | None = None, *, force: bool = False) -> list[RunningCommand]:
+        """Kill one running foreground command, or all of them; return what was killed."""
+        targets = [c for c in list(self.running.values()) if pid is None or c.pid == pid]
+        for command in targets:
+            self.killed_by_user.add(command.pid)
+        await asyncio.gather(*(kill_group(c.pid, force=force) for c in targets))
+        return targets
+
     def note(self, result: CommandResult) -> None:
         if result.session_id:
             self.command_sessions.add(result.session_id)
@@ -75,6 +111,7 @@ __all__ = [
     "CommandResult",
     "ProcessManager",
     "ProcessState",
+    "RunningCommand",
     "ShellState",
     "TerminalSession",
     "TimingCache",

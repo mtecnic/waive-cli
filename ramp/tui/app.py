@@ -49,6 +49,7 @@ from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
 from ramp.tui.presentation import kind_of, title_for, verb
+from ramp.tui.shell import CommandLog, ShellScreen, snapshot
 from ramp.tui.theme import RAMP_THEME, mark, pill, resolve, styled
 from ramp.tui.widgets import (
     AssistantMessage,
@@ -100,6 +101,7 @@ class StatusBar(Widget):
         modes: list[str] | None = None,
         elapsed: str = "",
         tokens: str = "",
+        jobs: str = "",
     ) -> None:
         # A pill, and its colour is the one bit of state worth glancing at: accent
         # while a turn is running, quiet otherwise. Not `success` -- that is reserved
@@ -109,6 +111,9 @@ class StatusBar(Widget):
             left.append(styled("muted", elapsed))
         if tokens:
             left.append(styled("muted", tokens))
+        if jobs:
+            # What ramp left running, and where -- the one place it is always visible.
+            left.append(styled("accent", safe(jobs)) + styled("faint", " ctrl+o"))
 
         right = []
         if model:
@@ -319,6 +324,10 @@ class RampApp(App[None]):
         Binding("escape", "stop", "Stop", priority=True),
         Binding("ctrl+u", "undo", "Undo", priority=True),
         Binding("ctrl+r", "show_diff", "Diff", priority=True),
+        Binding("ctrl+o", "open_shell", "Shell", priority=True),
+        # Priority, and it skips itself unless a command is running: idle, ctrl+k is the
+        # prompt's delete-to-end-of-line and must stay that (the same shape as escape).
+        Binding("ctrl+k", "kill_command", "Kill command", priority=True),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
         Binding("ctrl+l", "clear", "Clear"),
         # priority, because TextArea binds ctrl+z to its own undo stack and the prompt
@@ -372,6 +381,14 @@ class RampApp(App[None]):
         # and the last one completed -- /last reprints it in full.
         self._group: ActivityGroup | None = None
         self.last_group: ActivityGroup | None = None
+        #: Every command this session ran, for the shell screen (`ctrl+o`).
+        self.shell_commands = CommandLog()
+        #: The user's own `!` commands since the last prompt, for the model to read.
+        self._shell_notes: list[str] = []
+        self._user_command: asyncio.Task[None] | None = None
+        #: Background processes already announced as exited, so each is said once.
+        self._announced_exits: set[str] = set()
+        self._last_jobs = ""
         self._goal_task: asyncio.Task[None] | None = None
         self._session_label = ""
         self._last_task = ""
@@ -452,6 +469,7 @@ class RampApp(App[None]):
         self.runtime.set_plan_handler(self._approve_plan)
         self.runtime.set_ask_handler(self._ask_user)
         self.runtime.set_event_sink(self._relay_subagent)
+        self.lane.killable = lambda: self.running_commands() > 0
 
         pending = self.runtime.project_trust
         if pending is not None and not pending.trusted:
@@ -510,6 +528,11 @@ class RampApp(App[None]):
         interleave three transcripts into one column. Only the newest line survives --
         this is a progress indicator, not a record.
         """
+        # Subagents' commands are the session's commands too: the shell screen lists them.
+        if isinstance(event, ev.ToolCallStartEvent) and event.name == "terminal":
+            self.shell_commands.started(event.call_id, str(event.arguments.get("command", "")), origin)
+        elif isinstance(event, ev.ToolResultEvent) and event.name == "terminal":
+            self.shell_commands.finished(event.call_id, event.result, event.duration_ms)
         if isinstance(event, ev.ToolCallStartEvent):
             # Only the detailed one. The stream publishes a first, argument-less event
             # as soon as the *name* is known, and relaying that produced lines reading
@@ -523,6 +546,9 @@ class RampApp(App[None]):
             self.lane.relay(origin, "")
 
     async def on_unmount(self) -> None:
+        if self._user_command is not None and not self._user_command.done():
+            self._user_command.cancel()
+            await asyncio.gather(self._user_command, return_exceptions=True)
         if self.actor is not None:
             await self.actor.stop()
         await self.runtime.aclose()
@@ -548,6 +574,10 @@ class RampApp(App[None]):
             self.run_worker(dispatch(self, *command), exclusive=False)
             return
 
+        if text.startswith("!"):
+            await self._submit_user_command(text[1:].strip())
+            return
+
         if self.goal_running:
             await self.write(
                 "a goal loop is running — esc to stop it first", "warning"
@@ -556,6 +586,10 @@ class RampApp(App[None]):
 
         if self._busy:
             await self.write("still working — esc to stop first", "warning")
+            return
+
+        if self._user_command is not None and not self._user_command.done():
+            await self.write("your ! command is still running — ctrl+k stops it", "warning")
             return
 
         expansion = expand(text, self.runtime.workdir)
@@ -568,7 +602,30 @@ class RampApp(App[None]):
             await self.write(f"attached: {', '.join(expansion.images)}")
 
         if self.actor is not None:
-            await self.actor.prompt(expansion.prompt)
+            prompt = expansion.prompt
+            if self._shell_notes:
+                # What the user ran with `!` since the last prompt, ahead of what they
+                # now ask: the model reads it as context, the transcript already showed it.
+                prompt = "\n\n".join([*self._shell_notes, prompt])
+                self._shell_notes.clear()
+            await self.actor.prompt(prompt)
+
+    async def _submit_user_command(self, command: str) -> None:
+        if not command:
+            await self.write("type a command after ! to run it in the session's shell")
+            return
+        if self._busy or self.goal_running:
+            # One shell state, two writers: the agent's next command would start wherever
+            # the user's `cd` left it, mid-turn, with nobody having said so.
+            await self.write(
+                "the agent is using the shell — esc to stop it, or ctrl+o to look", "warning"
+            )
+            return
+        if self._user_command is not None and not self._user_command.done():
+            await self.write("your last ! command is still running — ctrl+k stops it", "warning")
+            return
+        await self.mount_widget(UserMessage(f"!{command}"))
+        self._user_command = asyncio.create_task(self._run_user_command(command))
 
     @on(PromptInput.Changed)
     def on_prompt_changed(self) -> None:
@@ -579,6 +636,84 @@ class RampApp(App[None]):
             hint.first(HintBar).show(self.prompt.suggestions())
 
     # --- actions --------------------------------------------------------------------
+
+    def action_open_shell(self, tab: str = "commands") -> None:
+        """ctrl+o: every command this session ran, and everything still running."""
+        if isinstance(self.screen, ShellScreen):
+            self.pop_screen()
+            return
+        if len(self.screen_stack) > 1:
+            raise SkipAction()  # a dialog is open and is owed its answer first
+        self.push_screen(ShellScreen(self.shell_commands, self.runtime.terminals, tab=tab))
+
+    def running_commands(self) -> int:
+        return sum(len(t.running) for t in self.runtime.terminals().values())
+
+    async def action_kill_command(self) -> None:
+        """ctrl+k: stop the command the turn is waiting on -- not the turn.
+
+        Idle, the key is the prompt's (delete to end of line), so the action skips itself
+        unless something is running, exactly as escape does.
+        """
+        if len(self.screen_stack) > 1 or not self.running_commands():
+            raise SkipAction()
+        killed = []
+        for terminal in self.runtime.terminals().values():
+            killed.extend(await terminal.kill_running())
+        if killed:
+            names = ", ".join(safe(c.command[:40]) for c in killed)
+            await self.write(f"stopped {names} — the turn carries on", "warning")
+
+    async def _run_user_command(self, command: str) -> None:
+        """`!command`: the user's own, in the session's shell, for the model to read next."""
+        from ramp.terminal.foreground import run_command
+        from ramp.util.env import TERMINAL_EXTRA, child_env
+        from ramp.util.text import cut_middle
+
+        terminal = self.runtime.terminal_for(self.session_id or "")
+        key = f"user-{time.monotonic_ns()}"
+        self.shell_commands.started(key, command, "you")
+        self.lane.start(kind_of("terminal"), command)
+        try:
+            # The full environment: this argv is the user's, typed at their own prompt.
+            # The allowlist exists for argv the model chose (invariant 19).
+            result = await run_command(
+                command,
+                self.runtime.workdir,
+                env=child_env("all", extra=TERMINAL_EXTRA),
+                state=terminal.state_for_next_command(),
+                tracker=terminal,
+            )
+        finally:
+            self.lane.finish()
+        terminal.note(result)
+        killed = result.session_id in terminal.killed_by_user
+        terminal.killed_by_user.discard(result.session_id)
+        rendered = result.render(0)
+        from ramp.tool.base import ToolResult
+
+        self.shell_commands.finished(
+            key,
+            ToolResult(content=rendered, is_error=not result.ok,
+                       metadata={"exit_code": result.exit_code, "timed_out": result.timed_out,
+                                 "killed_by_user": killed}),
+            result.duration_ms,
+        )
+        status = "stopped by you" if killed else ("ok" if result.ok else f"exit {result.exit_code}")
+        await self.mount_widget(
+            ToolOutput(
+                "shell",
+                rendered,
+                is_error=not result.ok,
+                duration_ms=result.duration_ms,
+                headline=f"$ {command} · {status}",
+            )
+        )
+        budget = self.runtime.config.tool.max_result_chars
+        self._shell_notes.append(
+            f"I ran `{command}` in the shell myself ({status}). Its output:\n"
+            f"```\n{cut_middle(rendered, budget)}\n```"
+        )
 
     async def action_cancel(self) -> None:
         released = self._release_pending_asks()
@@ -1035,8 +1170,44 @@ class RampApp(App[None]):
         self.todos.show([(text, str(state)) for text, state in live.items] if live else [])
 
     def _tick_status(self) -> None:
-        if self._busy:
+        jobs = self._jobs_summary()
+        if self._busy or jobs != self._last_jobs:
+            self._last_jobs = jobs
             self.refresh_status()
+        if any(
+            process.poll().value == "exited" and process.id not in self._announced_exits
+            for terminal in self.runtime.terminals().values()
+            for process in terminal.manager.processes
+        ):
+            self.run_worker(self._announce_exits(), exclusive=False, group="exits")
+
+    def _jobs_summary(self) -> str:
+        """`2 running · :5173` while anything ramp started is alive, else empty.
+
+        Background processes and strays only: a foreground command already has the lane.
+        """
+        rows = [row for row in snapshot(self.runtime.terminals()) if row.kind != "running"]
+        if not rows:
+            return ""
+        ports = sorted({port for row in rows for port in row.ports})
+        shown = " ".join(f":{port}" for port in ports[:4])
+        return f"{len(rows)} running" + (f" · {shown}" if shown else "")
+
+    async def _announce_exits(self) -> None:
+        """Say once, in the transcript, when a background process exits by itself."""
+        for terminal in self.runtime.terminals().values():
+            for process in terminal.manager.processes:
+                state = process.poll()
+                if state.value != "exited" or process.id in self._announced_exits:
+                    continue
+                self._announced_exits.add(process.id)
+                code = process.exit_code
+                await self.write(
+                    f"{safe(process.command[:60])} exited"
+                    + (f" {code}" if code not in (None, 0) else "")
+                    + " — ctrl+o for its log",
+                    "warning" if code not in (None, 0) else "info",
+                )
 
     def refresh_status(self) -> None:
         spec = modes.spec_for(self.mode)
@@ -1060,6 +1231,7 @@ class RampApp(App[None]):
             modes=badges,
             elapsed=elapsed,
             tokens=self._tokens if self.runtime.config.tui.show_tokens else "",
+            jobs=self._last_jobs,
         )
 
     # --- goal loop --------------------------------------------------------------------
@@ -1199,6 +1371,8 @@ class RampApp(App[None]):
                 self.transcript.scroll_end(animate=False)
 
             case ev.ToolCallStartEvent(call_id=call_id, name=name, arguments=arguments):
+                if name == "terminal":
+                    self.shell_commands.started(call_id, str(arguments.get("command", "")), "main")
                 # Two of these arrive per call: one when the name is known, one when the
                 # arguments have finished streaming. The first starts the lane promptly;
                 # the second only fills in which file, and must not be counted again.
@@ -1213,8 +1387,10 @@ class RampApp(App[None]):
                 # stays where the user left it.
                 self.lane.start(kind_of(name), _running_detail(arguments))
 
-            case ev.ToolResultEvent(name=name, result=result, duration_ms=duration):
+            case ev.ToolResultEvent(call_id=call_id, name=name, result=result, duration_ms=duration):
                 self.lane.finish()
+                if name == "terminal":
+                    self.shell_commands.finished(call_id, result, duration)
                 if result.metadata.get("hook_blocked"):
                     await self.write(f"a pre_tool hook blocked {name}", "warning")
                 elif result.metadata.get("hook_fired"):

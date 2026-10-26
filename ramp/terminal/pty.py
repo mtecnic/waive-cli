@@ -22,6 +22,7 @@ import termios
 from dataclasses import dataclass
 from pathlib import Path
 
+from ramp.terminal.foreground import CommandTracker
 from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
@@ -39,6 +40,7 @@ class PtyResult:
     exit_code: int
     timed_out: bool = False
     truncated: bool = False
+    pid: int = 0
 
     @property
     def ok(self) -> bool:
@@ -55,6 +57,7 @@ async def run_in_pty(
     cols: int = DEFAULT_COLS,
     env: dict[str, str] | None = None,
     shell: str = "/bin/bash",
+    tracker: CommandTracker | None = None,
 ) -> PtyResult:
     """Run ``command`` attached to a pseudo-terminal.
 
@@ -92,6 +95,8 @@ async def run_in_pty(
 
     # The child owns its end now; holding it open would stop us seeing EOF.
     os.close(secondary)
+    if tracker is not None:
+        tracker.started(process.pid, command)
 
     collected = bytearray()
     timed_out = False
@@ -119,11 +124,14 @@ async def run_in_pty(
             await asyncio.wait_for(process.wait(), timeout=5.0)
     finally:
         release(process)
+        if tracker is not None:
+            tracker.finished(process.pid)
 
     return PtyResult(
         output=collected.decode("utf-8", "replace"),
         exit_code=process.returncode if process.returncode is not None else -1,
         timed_out=timed_out,
+        pid=process.pid,
         truncated=len(collected) >= max_output,
     )
 

@@ -964,9 +964,15 @@ async def _processes(app: RampApp, rest: str) -> None:
         return
 
     await app.write_block(
-        [f"  {process.describe()}" for process in processes]
-        + ["  [$ramp-faint]/processes log <id> · /processes kill <id>[/]"]
+        [f"  {safe(process.describe())}" for process in processes]
+        + ["  [$ramp-faint]/processes log <id> · /processes kill <id> · ctrl+o for the live view[/]"]
     )
+
+
+async def _shell(app: RampApp, rest: str) -> None:
+    """The shell screen: every command this session ran, and everything still running."""
+    tab = "processes" if rest.strip().startswith("p") else "commands"
+    app.action_open_shell(tab)
 
 
 async def _density(app: RampApp, rest: str) -> None:
@@ -1207,6 +1213,12 @@ for _command in (
         "How much room the transcript gets",
         _density,
         usage="/density [compact|normal|airy|auto]",
+    ),
+    Command(
+        "shell",
+        "Every command this session ran, and what is still running",
+        _shell,
+        usage="/shell [commands|processes]",
     ),
     Command(
         "processes",

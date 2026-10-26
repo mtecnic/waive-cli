@@ -145,6 +145,14 @@ class TestSummaries:
         )
         assert describe("terminal", result, tmp_path) == "Ran pytest -q · exit 1"
 
+    def test_terminal_stopped_by_the_user(self, tmp_path: Path) -> None:
+        """Not `exit -15`: that reads as a crash."""
+        result = ToolResult(
+            content="…", is_error=True,
+            metadata={"exit_code": -15, "command": "npm test", "killed_by_user": True},
+        )
+        assert describe("terminal", result, tmp_path) == "Ran npm test · stopped by you"
+
     def test_terminal_background(self, tmp_path: Path) -> None:
         result = ToolResult(content="…", metadata={"process_id": "p1", "command": "npm run dev"})
         assert "background" in describe("terminal", result, tmp_path)

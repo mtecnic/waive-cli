@@ -2243,3 +2243,28 @@ The remaining refusals are the read-only shell allowlist, which the deferred san
 have lifted. `js_navigate` passed without calling `code_intel`: the model renamed by
 search and patch, so the eval shows the tool works when asked, not that the model reaches
 for it.
+
+## The shell work of a session, where the user can reach it (2026-10-26)
+
+"When ramp runs shell commands, we can never access them." Measured in the code: a
+command was a 48-character headline folded into "Ran N commands"; a spilled output was
+a path printed as plain text; background processes had `/processes`, a snapshot; a
+foreground command could not be stopped short of stopping the turn; strays a command
+left behind were reported only after ramp exited; and `!cmd` went to the model as text.
+
+- **`ctrl+o` / `/shell`** (`tui/shell.py`): a Commands tab (every `terminal` call, the
+  agent's, subagents' and the user's, whole command and whole output, filter and copy)
+  and a Processes tab (running, background with live log and ports, strays), with
+  `k`/`K` to kill and `r` to restart a background process.
+- **The status bar** says what is running and on which ports; a background process that
+  exits by itself is announced once.
+- **`ctrl+k`** stops the command the turn is waiting on (`TerminalSession.running`,
+  `util/proc.kill_group`); the result tells the model the user stopped it, so it does not
+  re-run it. The lane offers the key once a command has run two seconds.
+- **`!cmd`** runs in the session's shell -- `cd` sticks for the agent -- and its output is
+  prepended to the next prompt. Refused while a turn runs.
+
+Known limit: strays are found by session id, so a process that calls `setsid` itself is
+not listed. Rendering was checked by screenshot at 80, 140 and 200 columns: the first
+render showed long commands wrapping onto a second row and the title scrolled off the
+top, neither visible in the code.

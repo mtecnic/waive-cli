@@ -589,6 +589,7 @@ current profile.
 | `/reasoning` | `/reasoning` | The thinking behind the last answer |
 | `/last` | `/last` | Reprint the last run of tool output in full |
 | `/density` | `/density [compact\|normal\|airy\|auto]` | How much room the transcript gets |
+| `/shell` | `/shell [commands\|processes]` | Every command this session ran, and what is still running |
 | `/processes` | `/processes [log\|kill <id>]` | Background processes the agent started |
 
 `/help` also answers to `?`, `/clear` to `/new`, and `/model` to `/models`.
@@ -596,6 +597,14 @@ current profile.
 **Esc stops** a running turn or goal loop at once — even before the model's first token —
 and leaves whatever you had started typing in the prompt. With nothing running it clears
 the prompt, as before; ctrl+c also stops a turn, and quits when nothing is running.
+
+**The shell is yours too.** `ctrl+o` (or `/shell`) opens every command this session ran
+— the agent's, its subagents' and yours, whole command and whole output — and a second
+tab of everything still running: background servers with their ports and live logs, and
+strays a command left behind, each one keypress from being killed. `ctrl+k` stops the
+command the agent is waiting on without stopping the turn, and the model is told you did.
+`!cmd` runs a command yourself in the session's shell; the model reads its output with
+your next prompt. While anything is running, the status bar says so (`1 running · :5173`).
 
 </details>
 

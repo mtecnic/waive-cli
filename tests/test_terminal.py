@@ -411,3 +411,47 @@ class TestWaitingForAReadyLine:
         process = await session.manager.spawn("sleep 30", workspace)
         result = await self.wait(session, workspace, process.id, "([")
         assert result.is_error and "not a valid regex" in result.content
+
+
+class TestTheUserCanStopOneCommand:
+    """`esc` stops the whole turn. Stopping only the command it is waiting on lets the
+    turn carry on -- and the model must be told who stopped it, or `Exit code: -15`
+    reads as a crash and it runs the same command again."""
+
+    @staticmethod
+    def context(workspace: Path, session: TerminalSession) -> ToolContext:
+        return ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            terminal=session,
+        )
+
+    async def test_a_killed_command_says_who_killed_it(self, workspace: Path, session: TerminalSession) -> None:
+        from tests.scripted import until
+
+        tools = ToolRegistry()
+        tools.discover()
+        call = asyncio.create_task(
+            tools.execute("terminal", {"command": "echo started; sleep 30"}, self.context(workspace, session))
+        )
+        await until(lambda: bool(session.running))
+        [running] = session.running.values()
+        assert running.command.endswith("sleep 30")
+
+        killed = await session.kill_running()
+        result = await asyncio.wait_for(call, timeout=10)
+
+        assert [c.pid for c in killed] == [running.pid]
+        assert result.metadata["killed_by_user"] is True
+        assert result.content.startswith("The user stopped this command")
+        assert "started" in result.content
+        assert not session.running
+        assert not session.killed_by_user  # consumed, so a reused pid is not mistaken
+
+    async def test_an_ordinary_failure_is_not_called_a_kill(self, workspace: Path, session: TerminalSession) -> None:
+        tools = ToolRegistry()
+        tools.discover()
+        result = await tools.execute("terminal", {"command": "exit 3"}, self.context(workspace, session))
+        assert result.metadata["killed_by_user"] is False
+        assert not result.content.startswith("The user stopped")
