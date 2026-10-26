@@ -105,6 +105,37 @@ class TestThePrefixIsNotResummarisedEveryIteration:
         assert calls == 1
 
 
+class TestCompactionUsesAPrefixStillBeingWritten:
+    async def test_pass_two_folds_only_the_tail_onto_an_in_flight_pass_one(self) -> None:
+        """Ignored, the running summary lands after compaction and is thrown away, and
+        compaction re-summarises the whole prefix itself."""
+        import asyncio
+
+        release = asyncio.Event()
+        payloads: list[str] = []
+
+        async def summarise(_instructions: str, payload: str) -> str:
+            payloads.append(payload)
+            if len(payloads) == 1:
+                await release.wait()  # pass 1 is still being written
+            return "**Goal:** " + "test summary content. " * 40
+
+        engine = CompactionEngine(summarizer=summarise, threshold=0.85)
+        messages = history(40)
+        engine.schedule_prefix_summary(messages, under_pressure())
+        await asyncio.sleep(0)
+        asyncio.get_running_loop().call_soon(release.set)
+
+        messages = messages + history(4, start=len(messages))
+        outcome = await engine.compact(messages)
+
+        assert outcome.performed
+        assert len(payloads) == 2
+        # The second call is the fold onto pass 1's summary, not the prefix again.
+        assert payloads[1].startswith("Summary of the session so far")
+        assert "user: m0\n" not in payloads[1]
+
+
 async def _settle(engine: CompactionEngine) -> None:
     import asyncio
 

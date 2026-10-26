@@ -360,3 +360,54 @@ class TestBackgroundChildHoldsThePipe:
         result = await run_command("true & wait; echo clean", tmp_path, timeout=30)
         assert "clean" in result.stdout
         assert result.background_child is False
+
+
+class TestWaitingForAReadyLine:
+    """21 terminal calls in the store slept a guessed number of seconds and then curled
+    the server they had just started. `process wait until=` returns as the line lands."""
+
+    @staticmethod
+    async def wait(session: TerminalSession, workspace: Path, process_id: str, until: str, timeout: int = 10) -> ToolResult:
+        tools = ToolRegistry()
+        tools.discover()
+        context = ToolContext(
+            session_id="s1",
+            workdir=workspace,
+            permission=PermissionManager(PermissionConfig(mode="auto")),
+            terminal=session,
+        )
+        return await tools.execute(
+            "process",
+            {"action": "wait", "process_id": process_id, "until": until, "timeout": timeout},
+            context,
+        )
+
+    async def test_it_returns_when_the_line_lands(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn(
+            "echo booting; sleep 0.5; echo 'listening on :8080'; sleep 30", workspace
+        )
+        result = await self.wait(session, workspace, process.id, r"listening on :\d+")
+        assert not result.is_error, result.content
+        assert "matched" in result.content and "listening on :8080" in result.content
+        assert process.poll() is ProcessState.RUNNING
+
+    async def test_output_already_in_the_log_does_not_count(self, workspace: Path, session: TerminalSession) -> None:
+        """A ready line from before the wait is the false positive to avoid."""
+        process = await session.manager.spawn("echo ready; sleep 30", workspace)
+        from tests.scripted import until
+
+        await until(lambda: "ready" in process.read_log())
+        result = await self.wait(session, workspace, process.id, "ready", timeout=1)
+        assert result.is_error
+        assert "still running" in result.content
+
+    async def test_an_exit_before_the_line_says_so(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("echo 'port in use'; exit 1", workspace)
+        result = await self.wait(session, workspace, process.id, "listening")
+        assert result.is_error
+        assert "exited before any output matched" in result.content
+
+    async def test_a_bad_pattern_is_refused(self, workspace: Path, session: TerminalSession) -> None:
+        process = await session.manager.spawn("sleep 30", workspace)
+        result = await self.wait(session, workspace, process.id, "([")
+        assert result.is_error and "not a valid regex" in result.content

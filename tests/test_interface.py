@@ -663,3 +663,48 @@ class TestTheRegistryRefusesDuplicates:
         registry.add(Command("thing", "does a thing", handler, aliases=("t",)))
         with pytest.raises(ValueError, match="already a command"):
             registry.add(Command("other", "different", handler, aliases=("t",)))
+
+
+def _alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A zombie still answers kill(0); it is dead for every purpose here.
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().split()[2] != "Z"
+    except OSError:
+        return False
+
+
+class TestTheCheckIsACommandLikeAnyOther:
+    """`--until` and goal verification ran a synchronous `subprocess.run` in ramp's own
+    process group: the event loop stood still for the whole test run, ctrl-c could not
+    cancel it, and a timeout killed the shell while what it started kept going."""
+
+    async def test_a_timeout_kills_what_the_command_started(self, workspace: Path) -> None:
+        pidfile = workspace / "child.pid"
+        check = CommandCheck(
+            command=f"sleep 60 & echo $! > {pidfile}; wait", workdir=workspace, timeout=1.0
+        )
+        out = await check.capture()
+        assert "timed out" in out.error
+        child = int(pidfile.read_text())
+        from tests.scripted import until
+
+        await until(lambda: not _alive(child))
+
+    async def test_cancelling_it_stops_the_command(self, workspace: Path) -> None:
+        pidfile = workspace / "child.pid"
+        check = CommandCheck(command=f"echo $$ > {pidfile}; sleep 60", workdir=workspace)
+        task = asyncio.create_task(check.capture())
+        from tests.scripted import until
+
+        await until(lambda: pidfile.is_file() and pidfile.read_text().strip() != "")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await until(lambda: not _alive(int(pidfile.read_text())))

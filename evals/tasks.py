@@ -5,12 +5,16 @@ not the transcript. A task passes only if the code is genuinely correct afterwar
 which is the only definition that resists an agent that claims success.
 
 Deliberately small and fast. The point is a regression signal that can be run after
-every prompt or loop change, not a benchmark score. Nine tasks. Last full run against
+every prompt or loop change, not a benchmark score. Thirteen tasks; the last four
+(2026-10-25) aim at the failures the session store measured and the first nine could
+not see, and every attempt now records its tool errors as well as its verdict. Last full run against
 the default local model: 2026-08-29 (see ``evals/results.jsonl``).
 """
 
 from __future__ import annotations
 
+import base64
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -42,6 +46,12 @@ class Task:
     #: (e.g. no npx). None = always runnable. A skip is reported as a skip, never as
     #: a pass -- a corpus that silently passes what it could not run measures nothing.
     available: Callable[[], str | None] | None = None
+    #: Tools the run must have called, by anyone in it, for a pass to count. A survey
+    #: that answers correctly without delegating measured nothing about delegation.
+    requires_tools: tuple[str, ...] = ()
+    #: Harness errors (bad arguments, refusals) a clean pass may carry. Over it, the
+    #: pass is reported as noisy: right answer, turns lost getting there.
+    max_tool_errors: int = 2
 
     def materialise(self, root: Path) -> None:
         for relative, content in self.files.items():
@@ -447,6 +457,7 @@ DELEGATE_SURVEY = Task(
         "services/billing/config.py": "TIMEOUT_MS = 500\nRETRIES = 3\n",
         "README.md": "Six services; shared conventions live in each services/*/config.py.\n",
     },
+    requires_tools=("delegate",),
     check=lambda root: _check_delegate_survey(root),
 )
 
@@ -539,6 +550,229 @@ GOAL_ENDURANCE = Task(
 )
 
 
+def _node_available() -> str | None:
+    return None if shutil.which("node") else "node not on PATH"
+
+
+def run_node(root: Path, script: str, timeout: float = 60.0) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            ["node", script], cwd=root, capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"node {script} timed out"
+    return proc.returncode == 0, (proc.stdout + proc.stderr)[-800:]
+
+
+# code_intel was called on .js files 4 times in 10 and refused every time: the recent
+# real work is JS. The unrelated local in legacy.js is what a textual rename gets wrong.
+JS_NAVIGATE = Task(
+    name="js_navigate",
+    description="Rename an exported JS function across callers, sparing a same-named local.",
+    tags=["javascript", "rename", "multi-file"],
+    available=_node_available,
+    prompt=(
+        "Rename the function `computeScore` exported from src/score.js to `scoreRound`, "
+        "and update every place that uses it. src/legacy.js has its own unrelated local "
+        "function that happens to be called computeScore -- leave that one alone. Then "
+        "run `node test.js` and make sure it passes."
+    ),
+    files={
+        "package.json": '{"name": "eval-js", "private": true}\n',
+        "src/score.js": (
+            "function computeScore(hits, misses) {\n"
+            "  return hits * 10 - misses * 3;\n"
+            "}\n\n"
+            "module.exports = { computeScore };\n"
+        ),
+        "src/round.js": (
+            "const { computeScore } = require('./score');\n\n"
+            "function finishRound(state) {\n"
+            "  return { ...state, score: computeScore(state.hits, state.misses) };\n"
+            "}\n\n"
+            "module.exports = { finishRound };\n"
+        ),
+        "src/board.js": (
+            "const score = require('./score');\n\n"
+            "function rank(players) {\n"
+            "  return [...players].sort(\n"
+            "    (a, b) => score.computeScore(b.hits, b.misses) - score.computeScore(a.hits, a.misses),\n"
+            "  );\n"
+            "}\n\n"
+            "module.exports = { rank };\n"
+        ),
+        "src/legacy.js": (
+            "// Old scoring kept for replays. Not the same function as score.js.\n"
+            "function computeScore(points) {\n"
+            "  return Math.round(points * 1.5);\n"
+            "}\n\n"
+            "function replayScore(points) {\n"
+            "  return computeScore(points);\n"
+            "}\n\n"
+            "module.exports = { replayScore };\n"
+        ),
+        "test.js": (
+            "const assert = require('assert');\n"
+            "const { scoreRound } = require('./src/score');\n"
+            "const { finishRound } = require('./src/round');\n"
+            "const { rank } = require('./src/board');\n"
+            "const { replayScore } = require('./src/legacy');\n"
+            "assert.strictEqual(scoreRound(2, 1), 17);\n"
+            "assert.strictEqual(finishRound({ hits: 1, misses: 0 }).score, 10);\n"
+            "assert.deepStrictEqual(rank([{ id: 'a', hits: 0, misses: 0 }, { id: 'b', hits: 3, misses: 0 }]).map(p => p.id), ['b', 'a']);\n"
+            "assert.strictEqual(replayScore(4), 6);\n"
+            "console.log('ok');\n"
+        ),
+    },
+    check=lambda root: _check_js_navigate(root),
+)
+
+
+def _check_js_navigate(root: Path) -> TaskResult:
+    for name in ("src/score.js", "src/round.js", "src/board.js"):
+        if "computeScore" in read(root, name):
+            return TaskResult(False, f"{name} still refers to computeScore")
+    if "function computeScore(points)" not in read(root, "src/legacy.js"):
+        return TaskResult(False, "the unrelated local in src/legacy.js was renamed")
+    if "scoreRound" not in read(root, "test.js"):
+        return TaskResult(False, "test.js was rewritten")
+    ok, output = run_node(root, "test.js")
+    return TaskResult(ok, "" if ok else output)
+
+
+# 64 of 196 terminal errors were read-only subagents refused `node -e` while trying to
+# answer exactly this kind of question. The names are built at load time, so reading
+# the source gives an encoding, and running it gives the answer.
+_HANDLER_NAMES = ("ingest", "reconcile", "settle", "audit", "expire")
+
+READONLY_INTROSPECT = Task(
+    name="readonly_introspect",
+    description="Delegated survey whose answer is easiest found by running the module.",
+    tags=["delegate", "javascript", "read-only"],
+    available=_node_available,
+    requires_tools=("delegate",),
+    prompt=(
+        "Use the delegate tool to have a read-only subagent find out exactly which "
+        "handler names src/registry.js exports, then write them to HANDLERS.md at the "
+        "repo root, one name per line."
+    ),
+    files={
+        "package.json": '{"name": "eval-registry", "private": true}\n',
+        "src/registry.js": (
+            "// Handlers are registered from an encoded manifest at load time.\n"
+            "const manifest = [\n"
+            + "".join(
+                f"  '{base64.b64encode(name[::-1].encode()).decode()}',\n"
+                for name in _HANDLER_NAMES
+            )
+            + "];\n\n"
+            "for (const entry of manifest) {\n"
+            "  const name = Buffer.from(entry, 'base64').toString().split('').reverse().join('');\n"
+            "  module.exports[name + 'Handler'] = (event) => ({ handled: name, event });\n"
+            "}\n"
+        ),
+    },
+    check=lambda root: _check_readonly_introspect(root),
+)
+
+
+def _check_readonly_introspect(root: Path) -> TaskResult:
+    answer = read(root, "HANDLERS.md")
+    if not answer:
+        return TaskResult(False, "no HANDLERS.md written")
+    missing = [n for n in _HANDLER_NAMES if f"{n}Handler" not in answer]
+    if missing:
+        return TaskResult(False, f"missing handlers: {', '.join(missing)}")
+    return TaskResult(True)
+
+
+# patch's "old_string was not found" was its largest failure. The block in the prompt
+# is quoted at column zero with spaces; in the file it is nested two levels deep and
+# indented with tabs. A model that copies from the prompt gets exactly that drift.
+INDENT_DRIFT_EDIT = Task(
+    name="indent_drift_edit",
+    description="An edit quoted from the prompt at the wrong depth, in a tab-indented file.",
+    tags=["edit", "patch", "javascript"],
+    available=_node_available,
+    prompt=(
+        "In src/inventory.js, this block is wrong:\n\n"
+        "    if (item.count < 0) {\n"
+        "        item.count = 0;\n"
+        "    }\n\n"
+        "A negative count means the item was oversold. Instead of clamping it, it should "
+        "set `item.backorder = -item.count` and then `item.count = 0`. Keep the file's "
+        "existing indentation style. Then run `node test.js` and make sure it passes."
+    ),
+    files={
+        "src/inventory.js": (
+            "function settle(items) {\n"
+            "\tfor (const item of items) {\n"
+            "\t\tif (item.count < 0) {\n"
+            "\t\t\titem.count = 0;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn items;\n"
+            "}\n\n"
+            "module.exports = { settle };\n"
+        ),
+        "test.js": (
+            "const assert = require('assert');\n"
+            "const { settle } = require('./src/inventory');\n"
+            "const [a, b] = settle([{ count: -3 }, { count: 2 }]);\n"
+            "assert.strictEqual(a.count, 0);\n"
+            "assert.strictEqual(a.backorder, 3);\n"
+            "assert.strictEqual(b.count, 2);\n"
+            "assert.strictEqual(b.backorder, undefined);\n"
+            "console.log('ok');\n"
+        ),
+    },
+    check=lambda root: _check_indent_drift(root),
+)
+
+
+def _check_indent_drift(root: Path) -> TaskResult:
+    source = read(root, "src/inventory.js")
+    if any(line.startswith(" ") for line in source.splitlines()):
+        return TaskResult(False, "space indentation was introduced into a tab-indented file")
+    ok, output = run_node(root, "test.js")
+    return TaskResult(ok, "" if ok else output)
+
+
+# todo failed 7.4% of its calls: objects where strings belong, 0-based indices. A task
+# with five independent steps and an explicit ask to track them exercises the tool.
+TODO_PLAN = Task(
+    name="todo_plan",
+    description="Five independent edits, tracked with the todo tool.",
+    tags=["todo", "multi-step", "edit"],
+    requires_tools=("todo",),
+    prompt=(
+        "Make these five changes to settings.py, tracking them with the todo tool as you "
+        "go: (1) rename DEBUG to DEBUG_MODE; (2) set MAX_RETRIES to 5; (3) add a constant "
+        "TIMEOUT_SECONDS = 30; (4) make LOG_LEVEL 'WARNING'; (5) delete the constant "
+        "LEGACY_FLAG. Then run 'python3 -m pytest -q' and make sure it passes."
+    ),
+    files={
+        "settings.py": (
+            "DEBUG = True\n"
+            "MAX_RETRIES = 3\n"
+            "LOG_LEVEL = 'INFO'\n"
+            "LEGACY_FLAG = False\n"
+        ),
+        "test_settings.py": (
+            "import settings\n\n\n"
+            "def test_settings():\n"
+            "    assert settings.DEBUG_MODE is True\n"
+            "    assert settings.MAX_RETRIES == 5\n"
+            "    assert settings.TIMEOUT_SECONDS == 30\n"
+            "    assert settings.LOG_LEVEL == 'WARNING'\n"
+            "    assert not hasattr(settings, 'LEGACY_FLAG')\n"
+            "    assert not hasattr(settings, 'DEBUG')\n"
+        ),
+    },
+    check=_check_tests_pass,
+)
+
+
 ALL_TASKS: list[Task] = [
     ADD_FLAG,
     FIX_FAILING_TEST,
@@ -549,4 +783,8 @@ ALL_TASKS: list[Task] = [
     DELEGATE_SURVEY,
     UNDIRECTED_SURVEY,
     GOAL_ENDURANCE,
+    JS_NAVIGATE,
+    READONLY_INTROSPECT,
+    INDENT_DRIFT_EDIT,
+    TODO_PLAN,
 ]

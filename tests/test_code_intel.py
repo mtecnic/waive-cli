@@ -94,9 +94,10 @@ class TestQuestions:
         assert "rerun_greeter()" not in result.content
         assert result.metadata["count"] >= 4
 
-    async def test_a_non_python_file_is_refused_with_the_alternative(
+    async def test_typescript_without_the_service_wired_says_so(
         self, registry: ToolRegistry, project: Path
     ) -> None:
+        """A context nobody gave a TsService still answers, with the alternative."""
         (project / "main.ts").write_text("export const x = 1\n")
         result = await registry.execute(
             "code_intel",
@@ -105,7 +106,6 @@ class TestQuestions:
         )
         assert result.is_error
         assert "search_files" in result.content
-        assert "ast-grep" in result.content
 
     async def test_a_go_file_names_search_files_only(
         self, registry: ToolRegistry, project: Path
@@ -118,7 +118,6 @@ class TestQuestions:
         )
         assert result.is_error
         assert "search_files" in result.content
-        assert "ast-grep" not in result.content
 
 
 class TestRename:

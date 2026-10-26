@@ -17,15 +17,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ramp.file.ignore import IgnoreRules
+from ramp.terminal.foreground import _terminate
 from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
+from ramp.util.proc import release
 
 log = get_logger(__name__)
 
@@ -60,31 +61,50 @@ class CommandCheck:
     workdir: Path
     timeout: float = COMMAND_TIMEOUT
 
-    def capture(self) -> CommandOutput:
+    async def capture(self) -> CommandOutput:
         """Run the command once. It gets the full environment on purpose: the argv is
         the user's, typed at their own shell, and a benchmark or coverage script
         routinely needs exactly the variables the allowlist strips. The allowlist
-        exists for argv the *model* chose (invariant 19), which this is not."""
+        exists for argv the *model* chose (invariant 19), which this is not.
+
+        Spawned like every other command (invariants 5, 10, 13). It was a synchronous
+        `subprocess.run` in the child's own process group: it blocked the event loop
+        for the whole test run -- a ctrl-c could not cancel it -- and a timeout killed
+        the shell while the test runner it started kept going.
+        """
         try:
-            proc = subprocess.run(
+            process = await asyncio.create_subprocess_shell(
                 self.command,
-                shell=True,
                 cwd=str(self.workdir),
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.DEVNULL,
                 env=child_env("all", extra=TERMINAL_EXTRA),
-            )
-        except subprocess.TimeoutExpired:
-            return CommandOutput(
-                None, error=f"`{self.command}` timed out after {self.timeout:.0f}s"
+                start_new_session=True,
             )
         except OSError as exc:
             return CommandOutput(None, error=f"could not run `{self.command}`: {exc}")
-        return CommandOutput(proc.returncode, proc.stdout, proc.stderr)
+        try:
+            try:
+                stdout, stderr = await asyncio.wait_for(process.communicate(), self.timeout)
+            except TimeoutError:
+                await _terminate(process)
+                return CommandOutput(
+                    None, error=f"`{self.command}` timed out after {self.timeout:.0f}s"
+                )
+            except asyncio.CancelledError:
+                await _terminate(process)
+                raise
+        finally:
+            release(process)
+        return CommandOutput(
+            process.returncode,
+            stdout.decode("utf-8", "replace"),
+            stderr.decode("utf-8", "replace"),
+        )
 
-    def run(self) -> tuple[bool, str]:
-        out = self.capture()
+    async def run(self) -> tuple[bool, str]:
+        out = await self.capture()
         return out.ok, out.combined
 
 
@@ -122,7 +142,7 @@ async def run_until(
     """
     outcome = LoopOutcome(succeeded=False)
 
-    passed, output = check.run()
+    passed, output = await check.run()
     if passed:
         return LoopOutcome(
             succeeded=True,
@@ -134,7 +154,7 @@ async def run_until(
         task = prompt if number == 1 else _retry_prompt(prompt, check.command, output)
         await runner(task)
 
-        passed, output = check.run()
+        passed, output = await check.run()
         attempt = Attempt(number=number, passed=passed, output=output)
         outcome.attempts.append(attempt)
         if on_attempt is not None:

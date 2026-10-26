@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
+from ramp.tool.lenient import fold_object
 from ramp.tool.registry import register
 
 
@@ -37,7 +39,7 @@ class TodoList:
 
 
 class TodoInput(BaseModel):
-    action: str = Field(
+    action: Literal["set", "complete", "clear", "show"] = Field(
         description=(
             "'complete' to tick items off the existing list, 'set' to replace the list, "
             "'clear' to remove it, or 'show' to display it"
@@ -60,6 +62,53 @@ class TodoInput(BaseModel):
             "only items that change; the task text is left alone."
         ),
     )
+    #: Set when the indices arrived 0-based and were shifted; the result says so.
+    shifted: SkipJsonSchema[bool] = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _as_meant(cls, raw: Any) -> Any:
+        """Read the shapes a model actually sends as what they plainly mean.
+
+        All four were failed calls in the session store: `tasks` with no `action`;
+        tasks as `{"content": ..., "status": "in_progress"}` objects, the shape other
+        harnesses' todo tools take; and `completed: [0, 3, 4]`. A list holding a 0 is
+        unambiguously 0-based, since 1-based numbering has no 0.
+        """
+        if not isinstance(raw, dict):
+            return raw
+        args = dict(raw)
+        if "action" not in args:
+            if args.get("tasks") is not None:
+                args["action"] = "set"
+            elif args.get("completed") or args.get("in_progress") is not None:
+                args["action"] = "complete"
+        tasks = args.get("tasks")
+        if isinstance(tasks, list) and any(isinstance(t, dict) for t in tasks):
+            texts: list[Any] = []
+            done: list[int] = []
+            for index, task in enumerate(tasks, start=1):
+                if not isinstance(task, dict):
+                    texts.append(task)
+                    continue
+                texts.append(fold_object(task, skip=("status",)) or task)
+                status = str(task.get("status", "")).lower()
+                if status in ("completed", "done", "complete"):
+                    done.append(index)
+                elif status == "in_progress" and args.get("in_progress") is None:
+                    args["in_progress"] = index
+            args["tasks"] = texts
+            if done and not args.get("completed"):
+                args["completed"] = done
+        completed = args.get("completed")
+        zero_based = (isinstance(completed, list) and 0 in completed) or args.get("in_progress") == 0
+        if zero_based:
+            if isinstance(completed, list):
+                args["completed"] = [n + 1 if isinstance(n, int) else n for n in completed]
+            if isinstance(args.get("in_progress"), int):
+                args["in_progress"] += 1
+            args["shifted"] = True
+        return args
 
 
 class TodoTool(ToolBase[TodoInput]):
@@ -84,6 +133,11 @@ class TodoTool(ToolBase[TodoInput]):
                 "your reply instead and carry on with the work.")
 
         result = await self._run(args, todos)
+        if args.shifted:
+            result.content += (
+                "\n\n(Your numbers were read as 0-based and shifted by one: this list "
+                "is numbered from 1.)"
+            )
         # Write-through on every mutation, so a resumed session gets its list back.
         # `show` mutates nothing and skips the write; a missing store (subagents get
         # none) degrades to today's in-memory behaviour rather than failing the tool.
@@ -124,11 +178,6 @@ class TodoTool(ToolBase[TodoInput]):
                 )
             return _finish(todos, args.completed or [], args.in_progress)
 
-        if args.action != "set":
-            raise ToolError(
-                ToolErrorKind.INVALID_ARGS,
-                f"action must be 'complete', 'set', 'clear' or 'show', got {args.action!r}",
-            )
         if args.tasks is None:
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,

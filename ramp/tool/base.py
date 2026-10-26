@@ -24,6 +24,7 @@ from pydantic import BaseModel, ValidationError
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.permission.manager import PermissionRequest
+from ramp.tool.lenient import loosen
 from ramp.tool.schema import model_to_json_schema
 
 if TYPE_CHECKING:
@@ -120,6 +121,9 @@ class ToolContext:
     # The BrowserSession. One per process, shared by every session, because chromium is
     # a second of startup and a hundred megabytes of resident memory.
     browser: Any = None
+    # The TypeScript language service (file/code_intel_ts.TsService): one node child per
+    # process, like the browser. None means code_intel answers for Python only.
+    ts_service: Any = None
     ignore: Any = None
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.
@@ -249,9 +253,13 @@ class ToolBase(ABC, Generic[InputT]):
         """Execute the tool. ``args`` is already validated against ``input_model``."""
 
     def parse_args(self, raw: dict[str, Any]) -> InputT:
-        """Validate raw arguments, raising a model-facing error on failure."""
+        """Validate raw arguments, raising a model-facing error on failure.
+
+        A string given for a list field is read as the list it meant first
+        (`tool/lenient.py`): that shape alone cost delegate 8 of its 17 calls.
+        """
         try:
-            return self.input_model.model_validate(raw)  # type: ignore[return-value]
+            return self.input_model.model_validate(loosen(self.input_model, raw))  # type: ignore[return-value]
         except ValidationError as exc:
             raise ToolError(
                 ToolErrorKind.INVALID_ARGS,

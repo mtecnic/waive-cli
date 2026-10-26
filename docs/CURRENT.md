@@ -14,7 +14,7 @@ still stands for the deviations, not the counts.*
 | Tests | 4,448 hermetic + 18 opt-in live, 137 `test_*.py` modules; random order; both 3.11 and 3.12 in CI |
 | Built-in tools | 21 · slash commands 25 · CLI commands 21 top-level + 34 in eight groups · config keys 83 · packaged skills 41 · examples 18 indexed |
 | Demonstrated capability | a 23k-line TypeScript/Three.js game, 317 passing vitest specs, built over 8 days at a 4.2% tool-error rate |
-| Evals | 9-task canary in `evals/`; last full run 2026-08-29 (`evals/results.jsonl`). Not a benchmark. |
+| Evals | 13-task canary in `evals/`, graded on tool errors and requests as well as the result; last full run 2026-10-26 (`evals/results.jsonl`). Not a benchmark. |
 
 ## Deliberate deviations from ARCH.md
 
@@ -74,7 +74,7 @@ one line here; the full arguments live as comments at the named sites.
 - **#8 MCP — stdio and streamable HTTP** (since 2026-09-07); the legacy SSE transport
   is not implemented.
 - **#18 — no epoch tracking.** `session/budget.py` owns "does it fit" instead.
-- **#25 fuzzy patch — 7 of 9 strategies.** Line-ending normalisation is handled by
+- **#25 fuzzy patch — 7 of 9 strategies, plus `shifted-indent`, which ARCH did not name.** Line-ending normalisation is handled by
   `TextForm` upstream; comment-only matching was judged unworkable and deleted.
 - **#39 — 16 of 17 error kinds.** `BEHAVIOR_UNSUPPORTED` was never added. Eight of
   the sixteen have no raise site in `ramp/` and live in `UNUSED_TOOL_ERROR_KINDS`.
@@ -2158,3 +2158,88 @@ their own: a spilled `read_file` window starting at line 5,001 showed line `5096
 `search_files` or `read_file` already clipped keeps its marker; clipped again, it named the
 clipped length, 2,038 characters for a line of 50,007. The `saved to <path>` and `Read any
 part of it` wording is unchanged, byte for byte, because callers parse it.
+
+## Speed, accuracy and reach, measured first (2026-10-26)
+
+Asked how to make ramp faster, more accurate and more capable, the answer came out of the
+session store (571 sessions, 2026-09-25 to 2026-10-25) rather than a feature list, and
+half of the plan it produced was dropped once measured. Branch `speed-accuracy-reach`.
+
+**What the store said.** Per tool, calls and harness-error rate: `terminal` 1,762 at 11.1%
+(64 of its 196 errors were read-only subagents refused `node -e`, `for`, `awk`, `$(...)`);
+`delegate` 17 at 47% (`goals` sent as a JSON-encoded string, or as objects); `code_intel`
+10 at 40% (every one on a `.js` file); `todo` 94 at 7.4% (object tasks, no `action`,
+0-based indices); `patch` 256 at 7%. And the evals: 103 of 105 attempts passed. The corpus
+could see none of it.
+
+**The evals grade conduct** (`evals/run.py`). Every attempt records requests, model
+seconds, tool calls and harness errors by kind across the parent and its subagents, read
+back from the store by the eval's unique workdir -- also for a timed-out attempt. A pass
+over the task's error budget is `pass (noisy)`; `requires_tools` makes a delegation task
+actually delegate. Four tasks aim at the measured failures: `js_navigate`,
+`readonly_introspect`, `indent_drift_edit`, `todo_plan`. Thirteen tasks.
+
+**Shape is repaired before validation** (`tool/lenient.py`). A string given for a list
+field is decoded or wrapped; `fold_object` is the one place an object becomes the string
+it meant, shared by `delegate` and `todo`. `todo` infers a missing action, honours object
+tasks' `status`, shifts a list holding 0 (it cannot be 1-based) and says so. Anything still
+invalid fails as before (invariant 1).
+
+**patch matches a block quoted at the wrong depth** -- `shifted-indent`,
+added to the seven ARCH ones that exist -- and every non-exact match rewrites `new_string` in the matched block's base indent
+and indent character, so drift is no longer spliced in. A trailing newline on both sides is
+dropped before the fuzzy strategies run. Unseen text (an unread file or range) may be
+edited by an exact, unique quote; anything looser is refused as before.
+
+**A read-only subagent stops when it can answer.** The prompt said "the cost of your
+reading stops with you"; the context cost does, the time does not. One subagent sent to
+read a two-line file ran `xxd`, `git log`, browsed the skill list three times and wrote a
+62-line ground-truth file. `delegate_survey`: 202s / 43 requests / 482 model-seconds /
+4 errors before; 77s and 63s / 19 and 17 requests / 138 and 111 model-seconds / no errors
+after.
+
+**code_intel answers for JavaScript and TypeScript** (`file/code_intel_ts.py`,
+`file/ts_service.mjs`): the TypeScript language service in one node child per process,
+started on first use and closed in `Runtime.aclose`. It loads the project's `typescript`
+when that still has the classic API, else a pinned 5.9.3 installed once into
+`~/.ramp/cache/tools` -- TypeScript 7 is the Go port and ships no LanguageService.
+References and rename take whole-word candidates and keep those whose definition chains
+back to the target, because `findReferences` asked from a declaration never crosses a
+CommonJS `module.exports = { name }`.
+
+**Goal and `--until` checks spawn like every other command**: async, own process group,
+the group terminated on timeout and on cancellation, `release()` in a `finally`. It was a
+synchronous `subprocess.run` that blocked the loop and survived ctrl-c.
+
+**`process wait until=<regex>`** returns when a new output line matches -- 21 terminal
+calls had slept a guess and then curled. Compaction pass 2 waits (bounded) for an
+in-flight pass 1 and folds only the tail, rather than discarding it.
+
+**Measured and dropped.** ramp's own work in a turn is ~1.3s of 18s (traced event by
+event); `/tokenize` is ~15ms against 8.8s of model time per iteration. So skipping
+`/tokenize`, moving bookkeeping off the critical path, starting read-only calls mid-stream,
+and sharing a writer's worktree seed were all left unbuilt: the model is the bottleneck, and
+speed is fewer requests. Keeping a per-turn note in history for cache stability would cost
+more context than the ~0.35s re-prefill it saves.
+
+**Deferred: a sandbox for read-only shells.** bubblewrap would let a subagent run `node -e`
+with the workspace read-only, but on this box it cannot create a user namespace at all:
+Ubuntu 24.04 sets `apparmor_restrict_unprivileged_userns=1` and the linuxbrew `bwrap` has
+no profile. Landlock (ABI 4 on kernel 6.8) cannot scope signals or unix sockets. The gate
+stays the allowlist.
+
+**Before and after, full corpus against the primary** (2026-10-25 baseline, 2026-10-26
+after; one run each, so read the large moves, not the small ones):
+
+| | baseline | after |
+|---|---|---|
+| passed | 12/13 (`wide_refactor` timed out at 300s) | 13/13 |
+| harness tool errors | 26 of 158 calls | 6 of 97 |
+| `delegate_survey` | 202s, 43 requests, 482 model-s, 4 errors | 89s, 25 requests, 189 model-s, 1 error |
+| `readonly_introspect` | 143s, 37 requests, 21 refusals | 76s, 14 requests, 5 refusals |
+| the other eleven | within a few seconds and a request either way | |
+
+The remaining refusals are the read-only shell allowlist, which the deferred sandbox would
+have lifted. `js_navigate` passed without calling `code_intel`: the model renamed by
+search and patch, so the eval shows the tool works when asked, not that the model reaches
+for it.

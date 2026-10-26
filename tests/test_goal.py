@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +21,16 @@ from ramp.agent.goal import (
     TurnResult,
     parse_judgement,
 )
+
+
+def fixed(passed: bool, output: str) -> Any:
+    """A verifier that always gives the same verdict."""
+
+    async def verify() -> tuple[bool, str]:
+        return passed, output
+
+    return verify
+
 
 
 def runner_returning(*replies: tuple[str, list[str]]):  # type: ignore[no-untyped-def]
@@ -40,7 +51,7 @@ class TestVerifiedCompletion:
     async def test_stops_the_moment_the_command_passes(self) -> None:
         attempts = 0
 
-        def verify() -> tuple[bool, str]:
+        async def verify() -> tuple[bool, str]:
             nonlocal attempts
             attempts += 1
             return attempts >= 2, "output"
@@ -55,7 +66,7 @@ class TestVerifiedCompletion:
     async def test_gives_up_when_the_command_never_passes(self) -> None:
         runner = runner_returning(("trying", ["a.py"]))
         outcome = await GoalRunner(
-            runner=runner, verify=lambda: (False, "still broken"), max_turns=3
+            runner=runner, verify=fixed(False, "still broken"), max_turns=3
         ).run("fix it")
 
         assert not outcome.succeeded
@@ -67,7 +78,7 @@ class TestVerifiedCompletion:
         runner = runner_returning(("trying", ["a.py"]))
         await GoalRunner(
             runner=runner,
-            verify=lambda: (False, "AssertionError: expected 2 got 1"),
+            verify=fixed(False, "AssertionError: expected 2 got 1"),
             max_turns=2,
         ).run("fix the test")
 
@@ -77,7 +88,7 @@ class TestVerifiedCompletion:
         """An objective check beats an opinion, and a judging turn is not free."""
         runner = runner_returning(("done", ["a.py"]))
         await GoalRunner(
-            runner=runner, verify=lambda: (True, ""), max_turns=5
+            runner=runner, verify=fixed(True, ""), max_turns=5
         ).run("goal")
 
         assert len(runner.calls) == 1, "no extra judging turn"  # type: ignore[attr-defined]
@@ -170,7 +181,7 @@ class TestNoProgressGuard:
         """Stuck is stuck, whatever the model says about it."""
         runner = runner_returning(("thinking about it", []))
         outcome = await GoalRunner(
-            runner=runner, verify=lambda: (False, ""), max_turns=20, no_progress_limit=3
+            runner=runner, verify=fixed(False, ""), max_turns=20, no_progress_limit=3
         ).run("goal")
 
         assert outcome.reason is StopReason.NO_PROGRESS
@@ -193,7 +204,7 @@ class TestNoProgressGuard:
             return TurnResult(text=text, files_changed=changed)
 
         outcome = await GoalRunner(
-            runner=run, verify=lambda: (False, ""), max_turns=20, no_progress_limit=3
+            runner=run, verify=fixed(False, ""), max_turns=20, no_progress_limit=3
         ).run("goal")
 
         assert len(outcome.turns) > 3, "the change in turn 3 should reset the guard"
@@ -222,7 +233,7 @@ class TestStopping:
             return TurnResult(text="work", files_changed=["a.py"])
 
         outcome = await GoalRunner(
-            runner=run, verify=lambda: (False, ""), max_turns=10,
+            runner=run, verify=fixed(False, ""), max_turns=10,
             should_stop=lambda: stop,
         ).run("goal")
 
@@ -251,7 +262,7 @@ class TestOutcome:
             return TurnResult(text=text, files_changed=changed)
 
         outcome = await GoalRunner(
-            runner=run, verify=lambda: (False, ""), max_turns=3
+            runner=run, verify=fixed(False, ""), max_turns=3
         ).run("goal")
 
         assert outcome.files_changed == ["x.py", "y.py"]
@@ -360,7 +371,7 @@ class TestIterationLimitFeedback:
             return TurnResult(text="ran out", files_changed=["a.py"], hit_limit=True)
 
         await GoalRunner(
-            runner=run, verify=lambda: (False, "nope"), max_turns=2
+            runner=run, verify=fixed(False, "nope"), max_turns=2
         ).run("do the thing")
 
         assert "ran out of steps" in prompts[1]
@@ -373,7 +384,7 @@ class TestIterationLimitFeedback:
             return TurnResult(text="finished", files_changed=["a.py"])
 
         await GoalRunner(
-            runner=run, verify=lambda: (False, "nope"), max_turns=2
+            runner=run, verify=fixed(False, "nope"), max_turns=2
         ).run("do the thing")
 
         assert "ran out of steps" not in prompts[1]
@@ -383,6 +394,6 @@ class TestIterationLimitFeedback:
             return TurnResult(text="x", files_changed=["a.py"], hit_limit=True)
 
         outcome = await GoalRunner(
-            runner=run, verify=lambda: (False, ""), max_turns=1
+            runner=run, verify=fixed(False, ""), max_turns=1
         ).run("goal")
         assert outcome.turns[0].hit_limit
