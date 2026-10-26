@@ -115,6 +115,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /reasoning             The thinking behind the last answer
 /search [--here] <words> Find things said in earlier sessions
 /sessions              Recent sessions
+/shell [commands|processes] Every command this session ran, and what is still running
 /skills [task]         Skills, and what a task matches
 /steps [<n> [save]]    How many steps one turn may take
 /think [off|low|hybrid|high | effort <level>] Show or change how the model thinks

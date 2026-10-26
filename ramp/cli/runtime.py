@@ -900,6 +900,10 @@ class Runtime:
             )
         return self._terminals[session_id]
 
+    def terminals(self) -> dict[str, TerminalSession]:
+        """Every session's terminal, subagents' included -- what the shell screen lists."""
+        return dict(self._terminals)
+
     def subagent_context_builder(
         self, *, write: bool = False, scratch_dir: Path | None = None
     ) -> ContextBuilder:

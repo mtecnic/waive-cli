@@ -211,6 +211,8 @@ def _run(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     command = str(meta.get("command", "")).strip().replace("\n", " ")
     if len(command) > 48:
         command = command[:48] + "…"
+    if meta.get("killed_by_user"):
+        return f"{command} · stopped by you"
     if meta.get("timed_out"):
         return f"{command} · timed out"
     if meta.get("process_id"):
