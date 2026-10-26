@@ -155,9 +155,14 @@ class TestTheSubagentPromptIsHonest:
         assert "those are refused" not in SUBAGENT_PROMPT
         assert "run commands, or delegate" not in SUBAGENT_PROMPT
 
-    def test_it_encourages_reading_widely(self) -> None:
-        """The whole economic point: its reading is free to the parent."""
-        assert "stops with you" in SUBAGENT_PROMPT
+    def test_its_reading_is_free_in_context_but_not_in_time(self) -> None:
+        """The economic point is still that its reading never enters the parent's
+        context. But "the cost of your reading stops with you" licensed a nine-request
+        hexdump of a two-line file while the parent waited: delegate_survey went from 43
+        requests to 18 when the prompt said stop once the question is answered."""
+        assert "costs it no context" in SUBAGENT_PROMPT
+        assert "Stop as soon as you can answer" in SUBAGENT_PROMPT
+        assert "stops with you" not in SUBAGENT_PROMPT
 
 
 class TestTheContractNamesEveryKindOfWork:
