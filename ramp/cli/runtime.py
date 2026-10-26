@@ -65,6 +65,7 @@ from ramp.context.proposals import ProposalStore
 from ramp.context.skills import SkillManager
 from ramp.error.types import ConfigError
 from ramp.file import ignore as ignore_rules
+from ramp.file.code_intel_ts import TsService
 from ramp.file.concurrency import FileStateCache
 from ramp.file.ignore import IgnoreRules
 from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
@@ -331,6 +332,9 @@ class Runtime:
     # and a hundred megabytes to hold. It launches on first use, so a run that never
     # touches the web never pays for it.
     _browser: BrowserSession | None = field(default=None, init=False)
+    # Same shape as the browser: one node child holding the TypeScript language service,
+    # started by the first code_intel question on a .js/.ts file.
+    _ts_service: TsService | None = field(default=None, init=False)
     _archiver: Archiver | None = field(default=None, init=False)
     _archive_task: asyncio.Task[None] | None = field(default=None, init=False)
     # Where a subagent's events go. Set by whichever surface is watching; None means
@@ -605,6 +609,13 @@ class Runtime:
             )
         return self._browser
 
+    def ts_service(self) -> TsService:
+        if self._ts_service is None:
+            # The shared cache, not the profile's: a pinned typescript is the same
+            # package for every profile and is installed once per machine.
+            self._ts_service = TsService(tools_dir=self.home / "cache" / "tools")
+        return self._ts_service
+
     async def aclose(self) -> None:
         if self._closed:
             return
@@ -645,6 +656,8 @@ class Runtime:
         self._started_sessions.clear()
         if self._browser is not None:
             await _shutting_down("browser", self._browser.shutdown(), 15.0)
+        if self._ts_service is not None:
+            await _shutting_down("typescript service", self._ts_service.aclose(), 5.0)
         if self._mcp_task is not None and not self._mcp_task.done():
             # A connect still in flight at shutdown is a connect nobody needs.
             self._mcp_task.cancel()
@@ -1306,6 +1319,7 @@ class Runtime:
             skills_dir=self.paths.skills_dir,
             web=self.config.web,
             browser=self.browser(),
+            ts_service=self.ts_service(),
             ignore=self.ignore,
             protected=self.protected,
             hooks=self.hooks,

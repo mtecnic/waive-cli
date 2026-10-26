@@ -121,6 +121,9 @@ class ToolContext:
     # The BrowserSession. One per process, shared by every session, because chromium is
     # a second of startup and a hundred megabytes of resident memory.
     browser: Any = None
+    # The TypeScript language service (file/code_intel_ts.TsService): one node child per
+    # process, like the browser. None means code_intel answers for Python only.
+    ts_service: Any = None
     ignore: Any = None
     # Plan mode: mutating tools are withheld entirely, so the model cannot change
     # anything even if it decides to ignore the instruction not to.
