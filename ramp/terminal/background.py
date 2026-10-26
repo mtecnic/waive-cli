@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import signal
 import time
 import uuid
@@ -26,6 +27,11 @@ from ramp.util.log import get_logger
 from ramp.util.proc import release
 
 log = get_logger(__name__)
+
+
+#: How often `wait_for_output` re-reads the log. Short enough that a server's ready
+#: line is noticed as it lands; the cost is one stat and a read of what is new.
+WAIT_POLL = 0.1
 
 
 class ProcessState(StrEnum):
@@ -101,6 +107,37 @@ class BackgroundProcess:
         except TimeoutError:
             return ProcessState.RUNNING
         return self.poll()
+
+    async def wait_for_output(
+        self, pattern: re.Pattern[str], timeout: float = 30.0
+    ) -> tuple[str | None, ProcessState]:
+        """Wait until a log line written from now on matches ``pattern``, the process
+        exits, or ``timeout`` passes. Returns the matching line, or None.
+
+        Exists because "start the server, then use it" was being done by guessing: 21
+        terminal calls in the store slept a fixed number of seconds and then curled,
+        which is too long on an idle box and too short on a busy one. Output already in
+        the log does not count -- a "ready" from an earlier run of the same command is
+        exactly the false positive to avoid.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        offset = self.log_path.stat().st_size if self.log_path.is_file() else 0
+        pending = ""
+        while True:
+            if self.log_path.is_file():
+                with self.log_path.open("rb") as handle:
+                    handle.seek(offset)
+                    chunk = handle.read()
+                offset += len(chunk)
+                pending += chunk.decode("utf-8", "replace")
+                *complete, pending = pending.split("\n")
+                for line in [*complete, pending]:
+                    if pattern.search(line):
+                        return line.strip(), self.poll()
+            if self.poll() is not ProcessState.RUNNING or loop.time() >= deadline:
+                return None, self.state
+            await asyncio.sleep(WAIT_POLL)
 
     async def kill(self) -> None:
         if self.poll() is not ProcessState.RUNNING:

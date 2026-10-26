@@ -32,8 +32,9 @@ class TerminalInput(BaseModel):
     background: bool = Field(
         default=False,
         description=(
-            "Run detached and return immediately. Use for servers and watchers; poll "
-            "with the `process` tool."
+            "Run detached and return immediately. Use for servers and watchers; then "
+            "`process` action='wait' with `until` set to its ready line, rather than "
+            "sleeping a guess."
         ),
     )
     pty: bool = Field(

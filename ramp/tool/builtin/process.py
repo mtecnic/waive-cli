@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
+from ramp.terminal.background import ProcessState
 from ramp.tool.base import ToolBase, ToolContext, ToolResult
 from ramp.tool.registry import register
 
@@ -17,13 +20,22 @@ class ProcessInput(BaseModel):
     data: str | None = Field(default=None, description="Text to send, for action='write'")
     lines: int = Field(default=200, ge=1, le=2000, description="Log lines to return")
     timeout: int = Field(default=30, ge=1, le=600, description="Seconds, for action='wait'")
+    until: str | None = Field(
+        default=None,
+        description=(
+            "For action='wait': a regex. Return as soon as a NEW line of the process's "
+            "output matches it (e.g. 'listening on|ready in'), instead of waiting for "
+            "exit. Use this rather than sleeping before you hit a server you started."
+        ),
+    )
 
 
 class ProcessTool(ToolBase[ProcessInput]):
     name = "process"
     description = (
         "Inspect and control background processes: list them, poll status, read output, "
-        "send stdin, wait for exit, or kill."
+        "send stdin, wait for exit -- or, with `until`, for a line of output such as a "
+        "server's ready message -- or kill."
     )
     toolset = "terminal"
     permission_action = "bash"
@@ -75,6 +87,24 @@ class ProcessTool(ToolBase[ProcessInput]):
                 raise ToolError(ToolErrorKind.INVALID_ARGS, "data is required for action='write'")
             await process.write(args.data)
             return ToolResult(content=f"sent {len(args.data)} characters to {process.id}")
+
+        if args.action == "wait" and args.until:
+            try:
+                pattern = re.compile(args.until)
+            except re.error as exc:
+                raise ToolError(ToolErrorKind.INVALID_ARGS, f"until is not a valid regex: {exc}") from exc
+            line, state = await process.wait_for_output(pattern, timeout=float(args.timeout))
+            if line is not None:
+                head = f"{process.id}: matched {args.until!r}: {line}"
+            elif state is ProcessState.RUNNING:
+                head = f"{process.id}: still running, no new output matched {args.until!r} in {args.timeout}s"
+            else:
+                head = f"{process.id}: {state.value} before any output matched {args.until!r}"
+            return ToolResult(
+                content=f"{head}\n\n{process.read_log(30)}",
+                is_error=line is None,
+                metadata={"matched": line is not None, "state": state.value},
+            )
 
         if args.action == "wait":
             state = await process.wait(timeout=float(args.timeout))
