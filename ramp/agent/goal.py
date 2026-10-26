@@ -140,7 +140,7 @@ class TurnResult:
 # Runs one turn.
 TurnRunner = Callable[[str], Awaitable[TurnResult]]
 # Returns (passed, output), or None when there is no verification command.
-Verifier = Callable[[], tuple[bool, str]] | None
+Verifier = Callable[[], Awaitable[tuple[bool, str]]] | None
 
 
 @dataclass
@@ -207,7 +207,7 @@ class GoalRunner:
             )
 
             if self.verify is not None:
-                passed, output = self.verify()
+                passed, output = await self.verify()
                 turn.verified = passed
                 status = limit_note + (
                     "The verification command now passes."

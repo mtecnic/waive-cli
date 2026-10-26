@@ -22,10 +22,9 @@ baseline row is the way back to where the loop started.
 
 from __future__ import annotations
 
-import asyncio
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -122,8 +121,8 @@ class MetricCommand:
     def __init__(self, check: CommandCheck) -> None:
         self.check = check
 
-    def measure(self) -> Measurement:
-        out: CommandOutput = self.check.capture()
+    async def measure(self) -> Measurement:
+        out: CommandOutput = await self.check.capture()
         if out.error:
             return Measurement(None, out.error, out.combined)
         if out.returncode != 0:
@@ -260,7 +259,7 @@ Try a different approach."""
 
 @dataclass
 class MetricLoop:
-    measure: Callable[[], Measurement]
+    measure: Callable[[], Awaitable[Measurement]]
     keeper: Keeper
     direction: Direction
     command: str
@@ -279,7 +278,7 @@ class MetricLoop:
         """Snapshot and measure the starting state. Fatal when unmeasurable: a loop
         that starts from a state with no number is a "make it run" job for --until."""
         self._best = await self.keeper.snapshot("metric · baseline", persist=True)
-        measured = await asyncio.to_thread(self.measure)
+        measured = await self.measure()
         if not measured.ok:
             raise MetricError(
                 f"the metric cannot be measured at the start ({measured.error}); "
@@ -349,7 +348,7 @@ class MetricLoop:
                 point.rejected_by = f"it changed {', '.join(sorted(touched))}"
 
         if not point.rejected_by:
-            measured = await asyncio.to_thread(self.measure)
+            measured = await self.measure()
             point.value, point.error = measured.value, measured.error
 
         if point.value is not None and not point.rejected_by and self.better(point.value):

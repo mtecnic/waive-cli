@@ -34,6 +34,15 @@ from ramp.util.git import run_git
 
 # --- parsing ---------------------------------------------------------------------------
 
+def fixed(passed: bool, output: str) -> Any:
+    """A verifier that always gives the same verdict."""
+
+    async def verify() -> tuple[bool, str]:
+        return passed, output
+
+    return verify
+
+
 
 class TestParseMetric:
     @pytest.mark.parametrize(
@@ -62,29 +71,29 @@ class TestParseMetric:
 
 
 class TestMetricCommand:
-    def test_reads_stdout_only(self, tmp_path: Path) -> None:
+    async def test_reads_stdout_only(self, tmp_path: Path) -> None:
         cmd = MetricCommand(CommandCheck("echo 7; echo 99 >&2", tmp_path))
-        assert cmd.measure().value == 7.0
+        assert (await cmd.measure()).value == 7.0
 
-    def test_non_zero_exit_is_an_error(self, tmp_path: Path) -> None:
-        got = MetricCommand(CommandCheck("echo 5; exit 3", tmp_path)).measure()
+    async def test_non_zero_exit_is_an_error(self, tmp_path: Path) -> None:
+        got = await MetricCommand(CommandCheck("echo 5; exit 3", tmp_path)).measure()
         assert got.value is None
         assert got.error == "exit 3"
 
-    def test_missing_program_is_an_error(self, tmp_path: Path) -> None:
-        got = MetricCommand(CommandCheck("definitely-not-a-program-xyz", tmp_path)).measure()
+    async def test_missing_program_is_an_error(self, tmp_path: Path) -> None:
+        got = await MetricCommand(CommandCheck("definitely-not-a-program-xyz", tmp_path)).measure()
         assert got.value is None
         assert got.error.startswith("exit ")
 
-    def test_timeout_is_an_error(self, tmp_path: Path) -> None:
-        got = MetricCommand(CommandCheck("sleep 5", tmp_path, timeout=0.2)).measure()
+    async def test_timeout_is_an_error(self, tmp_path: Path) -> None:
+        got = await MetricCommand(CommandCheck("sleep 5", tmp_path, timeout=0.2)).measure()
         assert got.value is None
         assert "timed out" in got.error
 
-    def test_the_command_sees_the_environment(self, tmp_path: Path, monkeypatch: Any) -> None:
+    async def test_the_command_sees_the_environment(self, tmp_path: Path, monkeypatch: Any) -> None:
         """The argv is the user's, so their variables reach it (unlike model spawns)."""
         monkeypatch.setenv("BENCH_SCALE", "3")
-        got = MetricCommand(CommandCheck("echo $BENCH_SCALE", tmp_path)).measure()
+        got = await MetricCommand(CommandCheck("echo $BENCH_SCALE", tmp_path)).measure()
         assert got.value == 3.0
 
 
@@ -130,7 +139,7 @@ def scripted_measure(values: list[float | None]) -> Any:
     """A measure that plays the values in order; None is an unmeasurable turn."""
     calls: list[int] = []
 
-    def measure() -> Measurement:
+    async def measure() -> Measurement:
         index = min(len(calls), len(values) - 1)
         calls.append(index)
         value = values[index]
@@ -263,7 +272,7 @@ class TestStops:
         loop, keeper = make_loop([10, 5], plateau=1)
         runner = turns("cheated")
         outcome = await GoalRunner(
-            runner=runner, verify=lambda: (False, "1 failed"), max_turns=3, metric=loop
+            runner=runner, verify=fixed(False, "1 failed"), max_turns=3, metric=loop
         ).run("go")
         assert outcome.reason is StopReason.PLATEAU
         assert loop.measure.calls == [0], "only the baseline was measured"  # type: ignore[attr-defined]
@@ -274,7 +283,7 @@ class TestStops:
     async def test_a_passing_until_check_does_not_stop_the_loop(self) -> None:
         loop, _ = make_loop([10, 9, 8], plateau=5)
         outcome = await GoalRunner(
-            runner=turns("a"), verify=lambda: (True, ""), max_turns=2, metric=loop
+            runner=turns("a"), verify=fixed(True, ""), max_turns=2, metric=loop
         ).run("go")
         assert outcome.reason is StopReason.BUDGET_EXHAUSTED
         assert len(outcome.turns) == 2
