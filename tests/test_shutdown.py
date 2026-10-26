@@ -117,7 +117,10 @@ class TestEverySpawnSiteReleases:
         missing = [
             path.relative_to(RAMP.parent)
             for path in self.spawn_sites()
-            if "from ramp.util.proc import release" not in path.read_text(encoding="utf-8")
+            # `release` among the names imported from ramp.util.proc, wherever it sits:
+            # a module that also wants KILL_GRACE imports both on one line.
+            if not re.search(r"^\s*from ramp\.util\.proc import [^\n]*\brelease\b",
+                             path.read_text(encoding="utf-8"), re.MULTILINE)
         ]
         assert not missing, f"these spawn a subprocess but never release it: {missing}"
 
