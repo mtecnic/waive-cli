@@ -533,6 +533,9 @@ class CodeIntelConfig(BaseModel):
     #: `{name: pyright, command: [pyright-langserver, --stdio], suffixes: [.py]}` --
     #: though Python and JS/TS are answered without one.
     servers: list[LanguageServerConfig] = Field(default_factory=list)
+    #: A ranked map of the repository's definitions in the system prompt, about 4% of
+    #: the window (`context/repomap.py`). Built once per session.
+    repo_map: bool = True
 
 
 class CompatConfig(BaseModel):

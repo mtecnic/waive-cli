@@ -62,6 +62,7 @@ from ramp.context import project
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.proposals import ProposalStore
+from ramp.context.repomap import budget_for as repomap_budget
 from ramp.context.skills import SkillManager
 from ramp.error.types import ConfigError
 from ramp.file import ignore as ignore_rules
@@ -1485,6 +1486,11 @@ class Runtime:
                 skill_index_budget=self.config.skills.index_budget,
                 project_budget=project.budget_for(
                     _project_window(self.config, self.providers), CHARS_PER_TOKEN
+                ),
+                repo_map_budget=(
+                    repomap_budget(_project_window(self.config, self.providers), CHARS_PER_TOKEN)
+                    if self.config.code_intel.repo_map
+                    else 0
                 ),
                 plan_mode=self.plan_mode,
                 plan_notes=note_patterns(self.config),

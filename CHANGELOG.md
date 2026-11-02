@@ -15,6 +15,11 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- A ranked repository map in the system prompt (`context/repomap.py`): files by recent
+  git activity and by how often other files name them, each with its top-level
+  definitions and signatures, in about 4% of the window (1.5k–12k characters).
+  Deterministic, built once per session, never for a read-only subagent;
+  `code_intel.repo_map: false` turns it off.
 - `code_intel` for every language with a language server: an LSP client
   (`file/lsp.py`) starts gopls, rust-analyzer, clangd, jdtls, ruby-lsp,
   lua-language-server, zls or a server under `code_intel.servers` on first use, and

@@ -168,6 +168,12 @@ POSIX terminal.
   rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
   under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
   is asked about.
+- **Knows the shape of the repository before it searches.** The system prompt carries a
+  ranked map of the code: the files with the most recent git activity and the most
+  references first, each with its top-level classes (and their methods), functions and
+  signatures -- Python read with `ast`, JS/TS, Go, Rust, Java, Ruby and C by pattern --
+  in about 4% of the window. Built once per session so the prompt stays cacheable;
+  `code_intel.repo_map: false` leaves it out.
 - **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
   model sees, and extracts the text of PDF, docx, xlsx, pptx and rtf. `@shot.png` in a
   prompt attaches an image. Vision turns disable thinking, because a reasoning model
@@ -713,7 +719,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 93 keys — they fall into 21 groups — and
+`ramp config --explain` describes all 94 keys — they fall into 21 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
