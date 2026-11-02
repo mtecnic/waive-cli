@@ -133,8 +133,6 @@ def classify(message: Any) -> Kind:
     return "invalid"
 
 
-METHOD_NOT_FOUND = -32601
-INTERNAL_ERROR = -32603
 
 
 def flatten_contents(contents: Any) -> str:

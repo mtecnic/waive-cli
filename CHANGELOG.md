@@ -15,6 +15,11 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- `ramp acp`: the Agent Client Protocol on stdio, for Zed, JetBrains and VS Code ACP
+  clients -- sessions (new and load, with history replayed), streamed message and
+  thought chunks, tool calls with kind and location, the todo list as a plan,
+  permission questions as `session/request_permission`, and cancellation. `ramp serve
+  --socket PATH` speaks it on a Unix socket.
 - `ramp review`: a read-only (plan-mode) review of `git diff --merge-base BASE` by the
   local model, answered as JSON that is validated before it is printed (`--json`) or
   posted as one GitHub review with inline comments (`--post`, through `gh`);

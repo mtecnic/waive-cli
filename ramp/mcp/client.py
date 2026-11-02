@@ -26,9 +26,7 @@ import httpx
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.mcp.protocol import (
-    INTERNAL_ERROR,
     JSONRPC_VERSION,
-    METHOD_NOT_FOUND,
     MCPToolSpec,
     Notification,
     Request,
@@ -48,6 +46,7 @@ from ramp.mcp.transport import (
 )
 from ramp.util.env import Passthrough
 from ramp.util.log import get_logger
+from ramp.util.rpc import INTERNAL_ERROR, METHOD_NOT_FOUND, spawn_tracked
 
 log = get_logger(__name__)
 
@@ -302,9 +301,7 @@ class MCPClient:
                 log.warning("MCP %s changed its tools and re-listing failed: %s", self.config.name, exc)
 
     def _spawn(self, coroutine: Awaitable[None]) -> None:
-        task = asyncio.ensure_future(coroutine)
-        self._handlers.add(task)
-        task.add_done_callback(self._handlers.discard)
+        spawn_tracked(self._handlers, coroutine)
 
     async def disconnect(self) -> None:
         self._connected = False

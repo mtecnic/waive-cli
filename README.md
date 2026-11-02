@@ -329,6 +329,21 @@ touching your config.
 
 Worked examples: [providers](examples/providers/), [first-run](examples/first-run/).
 
+## In your editor
+
+`ramp acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) on
+stdio, so an editor that hosts ACP agents runs ramp as its agent: prompts from the
+editor's panel, streamed answers and thinking, each tool call with its kind and the
+file it touches, the todo list as a plan, permission questions as the editor's own
+dialog, and stored sessions loaded with their history. In Zed:
+
+```json
+{ "agent_servers": { "ramp": { "command": "ramp", "args": ["acp"] } } }
+```
+
+`ramp serve --socket PATH` is the same protocol on a Unix socket, for a long-lived
+agent several clients can reach.
+
 ## Embedding ramp
 
 `ramp.sdk` runs the same agent loop from Python. Events are the dicts `ramp run --json`
@@ -544,7 +559,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 23 top-level commands and 8 groups, 57 leaves in all. `ramp --version` prints
+The CLI is 25 top-level commands and 8 groups, 59 leaves in all. `ramp --version` prints
 the version.
 
 | Command | What it does | Example |
@@ -555,6 +570,8 @@ the version.
 | `ramp goal` | Work toward a goal across many turns | `ramp goal "make CI green" --turns 20` |
 | `ramp review` | Review the current branch, read-only; print or post it | `ramp review --base origin/main --post` |
 | `ramp fix-ci` | Fix a failing CI run from its log | `ramp fix-ci --log test.log --until "pytest -q"` |
+| `ramp acp` | Speak the Agent Client Protocol on stdio, for an editor | Zed: `"agent_servers": {"ramp": {"command": "ramp", "args": ["acp"]}}` |
+| `ramp serve` | A long-lived ramp on a Unix socket (same protocol) | `ramp serve --socket /tmp/ramp.sock` |
 | `ramp watch` | Run the agent whenever files change | `ramp watch "src/**/*.py" --prompt "keep the docs in step"` |
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |
@@ -1053,7 +1070,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~4,450 tests, hermetic, random order
+uv run pytest tests/                  # ~4,700 tests, hermetic, random order
 uv run pytest tests/ -m "not live and not browser"  # skip Chromium too
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/

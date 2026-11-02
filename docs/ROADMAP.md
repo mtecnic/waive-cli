@@ -15,15 +15,15 @@ the record of what is built.
 | OS sandbox for shell | ✓ (bwrap · Seatbelt · container) | ✓ | ✗ | ✓ (containers) | partial |
 | Subagents in git worktrees by default | ✓ | opt-in | ✗ | opt-in | experimental |
 | Checkpoints every turn | ✓ (whole tree) | ✓ | ✓ | opt-in | ? |
-| IDE surfaces | ✗ | ✓ | ✓ | ACP | community |
-| SDK | ✗ | ✓ | ✓ | partial | ✓ |
+| IDE surfaces | ✓ (ACP) | ✓ | ✓ | ACP | community |
+| SDK | ✓ | ✓ | ✓ | partial | ✓ |
 | Managed / enterprise policy | ✗ | ✓ | partial | ✗ | ✗ |
 | Repo config gated until trusted | ✓ | partial | ? | ? | ? |
 | Published harness benchmarks | ✗ | ? | ? | ✗ | ✗ |
 
 **Ahead on:** LAN discovery and role assignment, server-reported context windows,
 whole-tree checkpoints every turn, writer worktrees by default, `goal --metric`, trust
-gating. **Behind on:** IDE, SDK, managed policy, CI/PR bots, MCP
+gating. **Behind on:** managed policy, MCP
 completeness, general LSP, benchmarks, distribution. **Thesis:** close reach gaps through
 standard protocols (ACP, LSP, MCP, an SDK), then go past the field on what local fleets
 allow for free: a reviewer model, judge models, best-of-N attempts.

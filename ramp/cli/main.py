@@ -367,6 +367,29 @@ def fix_ci(
     )
 
 
+@app.command()
+def acp() -> None:
+    """Speak the Agent Client Protocol on stdin/stdout, for an editor (Zed, JetBrains, VS Code)."""
+    from ramp.server.acp import serve_stdio
+
+    _run(serve_stdio())
+
+
+@app.command()
+def serve(
+    socket_path: Annotated[
+        Path | None, typer.Option("--socket", help="Unix socket to listen on (default ~/.ramp/ramp.sock)")
+    ] = None,
+) -> None:
+    """A long-lived ramp on a Unix socket, speaking the Agent Client Protocol."""
+    from ramp.config.loader import default_home
+    from ramp.server.acp import serve_socket
+
+    path = socket_path or default_home() / "ramp.sock"
+    Console(stderr=True).print(f"[dim]listening on {path}[/]")
+    _run(serve_socket(path))
+
+
 def _report_listeners(runtime: Runtime) -> None:
     """After `aclose`: what a command left listening that is still up."""
     for listener in runtime.listeners_left:
