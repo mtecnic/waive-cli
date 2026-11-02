@@ -40,12 +40,12 @@ ramp tui      # start working
 | | |
 |---|---|
 | 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
-| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks; MCP servers; skills. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
+| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks (Claude Code's `settings.json` ones too); MCP servers; skills; plugins. Or drive it from Zed, JetBrains or VS Code over the Agent Client Protocol (`ramp acp`), from Python (`ramp.sdk`), or from a GitHub Action. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
 | 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. Readers can run on a different box from the main model, and each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. |
 | ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, ramp snapshots your git tree, and `ramp undo` puts the files back. |
 | 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
-| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
+| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp review` and `ramp fix-ci` for pull requests, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
 | 🛡️ **Safe by construction** | The model's shell runs in a bubblewrap, Seatbelt or container sandbox, every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
 
 ## Who this is for
@@ -975,6 +975,14 @@ lists the rules each shipped bug left behind.
 > Gemini and Bedrock wires are proven on recorded traffic; the live tests for them need
 > keys (`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`)
 > and are opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12.
+>
+> Also proven only against stand-ins so far: `ramp acp` against a scripted ACP client,
+> not a real editor; the container sandbox against a fake `docker`, and the Seatbelt
+> profile by its text, never on a Mac; the LSP client against a fake language server;
+> the GitHub Action by its command mapping, never on a GitHub runner; MCP sampling,
+> roots and `list_changed` against a scripted server; and the reviewer model and
+> best-of-N against recorded model replies. bubblewrap and its network allowlist were
+> run for real.
 > There is no PyPI package — the name is taken — so installation is from this
 > repository: `git clone` and `./scripts/install.sh`.
 
