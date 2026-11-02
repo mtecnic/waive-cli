@@ -72,7 +72,12 @@ from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
 from ramp.mcp.oauth import STORE_NAME, GrantStore
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission import protected
-from ramp.permission.manager import ConfirmHandler, PermissionEvent, PermissionManager
+from ramp.permission.manager import (
+    ConfirmHandler,
+    PermissionEvent,
+    PermissionManager,
+    PermissionRequest,
+)
 from ramp.permission.notes import note_patterns
 from ramp.permission.protected import ProtectedPaths
 from ramp.provider.endpoint import ChatRequest
@@ -89,7 +94,7 @@ from ramp.terminal import TerminalSession
 from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
-from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
+from ramp.tool.hooks import HookEvent, HookRunner, load_claude_hooks, load_hooks
 from ramp.tool.packs import for_window
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.listeners import Listener
@@ -202,6 +207,19 @@ DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
 log = get_logger(__name__)
 
 Step = TypeVar("Step")
+
+
+def _all_hooks(config: Config, workdir: Path, registry: ToolRegistry) -> list[Any]:
+    """ramp's own hooks, then any Claude Code settings hooks `compat.claude_hooks` asks for."""
+    hooks = load_hooks([h.model_dump() for h in config.hooks])
+    reach = config.compat.claude_hooks
+    if reach == "none":
+        return hooks
+    paths = [Path.home() / ".claude" / "settings.json"]
+    if reach == "user+project":
+        paths += [workdir / ".claude" / "settings.json", workdir / ".claude" / "settings.local.json"]
+    names = [tool.name for tool in registry.all_tools]
+    return hooks + load_claude_hooks([p for p in paths if p.is_file()], names)
 
 
 def _build_sandbox(config: Config, paths: ProfilePaths, workdir: Path, protected_paths: ProtectedPaths) -> tuple[Any, str]:
@@ -442,7 +460,7 @@ class Runtime:
             )
 
             hooks = HookRunner(
-                load_hooks([h.model_dump() for h in config.hooks]),
+                _all_hooks(config, workdir, registry),
                 workdir,
                 env_passthrough=config.terminal.env_passthrough,
             )
@@ -772,7 +790,7 @@ class Runtime:
             workdir=self.workdir, profile=self.config.profile, home=self.home, trusted=True
         )
         self.hooks = HookRunner(
-            load_hooks([h.model_dump() for h in self.config.hooks]),
+            _all_hooks(self.config, self.workdir, self.registry),
             self.workdir,
             env_passthrough=self.config.terminal.env_passthrough,
         )
@@ -930,8 +948,21 @@ class Runtime:
         Not optional in an interactive session: without it the default ``dev`` preset
         cannot run the terminal tool at all, because ``bash`` resolves to "ask" and an
         unanswered ask denies.
+
+        `notification` hooks run first, so a desktop notifier or a chat ping can tell
+        the user ramp is waiting on them.
         """
-        self.permission.set_handler(handler)
+
+        async def notifying(request: PermissionRequest) -> tuple[bool, bool]:
+            if self.hooks.for_event(HookEvent.NOTIFICATION, ""):
+                with contextlib.suppress(Exception):
+                    await self.hooks.run(
+                        HookEvent.NOTIFICATION,
+                        message=f"ramp needs your permission: {request.describe()}",
+                    )
+            return await handler(request)
+
+        self.permission.set_handler(notifying)
 
     def set_event_sink(self, sink: Callable[[str, object], None] | None) -> None:
         """Watch what subagents are doing.
@@ -1177,15 +1208,27 @@ class Runtime:
         written = await self._scratch_writes(session.id, scratch)
         if timed_out:
             word = await self._final_word(session.id, loop, budget=final_word_budget(deadline))
-            return SubagentOutcome(
+            outcome = SubagentOutcome(
                 summary=word or "[it ran out of time before it could report]",
                 partial=True,
                 scratch_files=written,
             )
-        return SubagentOutcome(
-            summary=collected[0] if collected else "[the subagent returned nothing]",
-            scratch_files=written,
-        )
+        else:
+            outcome = SubagentOutcome(
+                summary=collected[0] if collected else "[the subagent returned nothing]",
+                scratch_files=written,
+            )
+        if self.hooks.for_event(HookEvent.SUBAGENT_STOP, ""):
+            with contextlib.suppress(Exception):
+                await self.hooks.run(
+                    HookEvent.SUBAGENT_STOP,
+                    session_id=self._subagent_parent.get(session.id, session.id),
+                    subagent_session_id=session.id,
+                    goal=task.goal,
+                    summary=outcome.summary[:20_000],
+                    partial=outcome.partial,
+                )
+        return outcome
 
     async def _final_word(self, session_id: str, loop: AgentLoop, *, budget: float) -> str:
         """What a subagent that ran out of time had found, asked of it once, with no tools.
@@ -1452,7 +1495,6 @@ class Runtime:
         Asked as a permission like any action that spends the user's compute on a
         third party's behalf: AUTO allows it, the other modes ask, and a refusal goes
         back to the server as an error, which the spec expects."""
-        from ramp.permission.manager import PermissionRequest
 
         server = client.config.name
         texts = [

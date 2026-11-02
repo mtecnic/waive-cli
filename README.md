@@ -224,9 +224,9 @@ flowchart LR
   L --> T["tool call"]
   T --> I["durable inbox<br/>session/store.py"]
   I --> X["registry<br/>tool/registry.py"]
-  X --> PM["permission<br/>permission/manager.py"]
-  PM --> H["pre_tool hook<br/>tool/hooks.py"]
-  H --> RUN["run"]
+  X --> H["pre_tool hook<br/>tool/hooks.py"]
+  H --> PM["permission<br/>permission/manager.py"]
+  PM --> RUN["run"]
   RUN --> L
 ```
 
@@ -240,9 +240,10 @@ headless printer — consumes the same event stream, so what you see in one you 
 in another.
 
 A tool call takes the second leg. It is written to the durable inbox as `executing`
-first, so even a refused call leaves a record; then the registry parses it, the
-permission manager decides or asks, a `pre_tool` hook may block it, and only then does
-it run. Interrupted calls are reported on restart, not replayed.
+first, so even a refused call leaves a record; then the registry parses it, a
+`pre_tool` hook may block, rewrite or decide it, the permission manager decides or asks
+about the call as it now stands, and only then does it run. Interrupted calls are
+reported on restart -- to the model as well as the user -- not replayed.
 
 Worked examples: [headless-and-json](examples/headless-and-json/),
 [tui-basics](examples/tui-basics/).
@@ -679,7 +680,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 89 keys — they fall into 19 groups — and
+`ramp config --explain` describes all 90 keys — they fall into 20 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
@@ -713,12 +714,22 @@ that exists — and each file's untracked `*.local.md` companion straight after 
 file may take a share of the window (12,000 to 60,000 characters); anything cut is
 reported on the session card and the headless session line, never dropped silently.
 
-**Hooks** are commands ramp runs at seven points: `session_start`, `user_prompt`,
-`pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and `session_end`. Each gets a
-JSON payload on stdin. Exit 2 from `pre_tool`, `user_prompt` or `turn_complete` blocks
-the thing about to happen, and what the hook printed (or a JSON `reason`) becomes the
-reason the model is shown. A `user_prompt` hook that prints `{"context": "..."}` adds
-that text to the prompt. Hooks declared in a project `.ramp.yaml` wait for `ramp trust`.
+**Hooks** are commands ramp runs at nine points: `session_start`, `user_prompt`,
+`pre_tool`, `post_tool`, `notification` (ramp is about to ask you something),
+`subagent_stop`, `pre_compact`, `turn_complete` and `session_end`. Each gets a JSON
+payload on stdin, with Claude Code's field names (`hook_event_name`, `tool_input`)
+beside ramp's and `CLAUDE_PROJECT_DIR` in the environment. Exit 2 from `pre_tool`,
+`user_prompt` or `turn_complete` blocks the thing about to happen, and what the hook
+printed (or a JSON `reason`) becomes the reason the model is shown. A `pre_tool` hook
+runs before the permission check and may print `{"decision": "allow" | "deny" | "ask"}`
+and `{"updated_input": {...}}` (or Claude Code's `hookSpecificOutput`): `allow` skips
+the question but never a protected path's refusal, `ask` asks even in `auto`, and a
+rewritten call is what gets permission-checked. A `user_prompt` hook that prints
+`{"context": "..."}` adds that text to the prompt. Hooks declared in a project
+`.ramp.yaml` wait for `ramp trust`. `compat.claude_hooks: user` also runs the hooks in
+your `~/.claude/settings.json` (matchers like `Bash|Edit` map onto ramp's tools);
+`user+project` adds a project's `.claude/settings*.json`, and only your own config can
+say so.
 
 **Telemetry** is a seam, not a service: `telemetry.sinks` takes `jsonl`, `log` and
 `otlp`, and empty means measured and discarded. Records carry numbers and names —
@@ -859,8 +870,9 @@ closed enum, the child environment is an allowlist rather than `os.environ`, and
 secrets files are unreadable by any tool in any mode. *Evidence:* `tool/shell_risk.py`,
 `permission/findings.py`, `util/env.py`, `permission/protected.py`.
 
-**Hooks are a contract, not a plugin API.** Seven events, JSON on stdin, exit 2 blocks
-`pre_tool`, `user_prompt` and `turn_complete`, and a `user_prompt` hook may add context.
+**Hooks are a contract, not a plugin API.** Nine events, JSON on stdin, exit 2 blocks
+`pre_tool`, `user_prompt` and `turn_complete`, a `pre_tool` hook may decide or rewrite
+the call before the permission check sees it, and a `user_prompt` hook may add context.
 A project's hooks do not run until the directory is trusted. *Evidence:*
 `tool/hooks.py`, `config/trust.py`.
 

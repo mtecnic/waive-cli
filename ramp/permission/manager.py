@@ -426,6 +426,27 @@ class PermissionManager:
         await self._emit(decision, request, session_id, mode)
         return decision
 
+    async def decided_by_hook(
+        self, request: PermissionRequest, decision: str, *, session_id: str | None = None
+    ) -> PermissionDecision:
+        """A `pre_tool` hook's answer, recorded like any other decision.
+
+        `allow` skips the question -- never the deny tier: a hook cannot open a pinned
+        secret, as no rule or grant can. `ask` puts the question to the user whatever
+        the mode says. Anything else falls through to the normal decision."""
+        mode = self.mode
+        if decision == "allow" and not any(f.policy == "deny" for f in request.findings):
+            outcome = PermissionDecision(
+                allowed=True, policy="auto", findings=request.findings, reason_code="rule_match",
+                reason="allowed by a pre_tool hook",
+            )
+        elif decision == "ask" and not any(f.policy == "deny" for f in request.findings):
+            outcome = await self._ask(request, force=True)
+        else:
+            outcome = await self._decide(request)
+        await self._emit(outcome, request, session_id, mode)
+        return outcome
+
     async def _decide(self, request: PermissionRequest) -> PermissionDecision:
         outcome = self._resolve(request)
         if isinstance(outcome, PermissionDecision):
@@ -523,7 +544,9 @@ class PermissionManager:
             request, detail=f"{request.detail}\n{note}" if request.detail else note
         )
 
-    async def _ask(self, request: PermissionRequest, *, widen: bool = False) -> PermissionDecision:
+    async def _ask(
+        self, request: PermissionRequest, *, widen: bool = False, force: bool = False
+    ) -> PermissionDecision:
         if self._handler is None:
             if self.non_interactive:
                 named = f" ({', '.join(request.kinds)})" if request.findings else ""
@@ -586,7 +609,9 @@ class PermissionManager:
             # Or the mode changed while we queued: one "Auto mode" answer, or a
             # shift+tab, used to leave every question behind it still to be asked,
             # each under the mode it was raised in.
-            if request.action == "web_consent":
+            if force:
+                pass  # asked on purpose (a hook said `ask`): the mode does not answer it
+            elif request.action == "web_consent":
                 if self.mode == "auto" and self._handler is not None:
                     return PermissionDecision(allowed=True, policy="auto", reason_code="preset_allow")
             else:

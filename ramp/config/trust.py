@@ -77,6 +77,8 @@ WEAKENING_KEYS: tuple[str, ...] = (
     "sandbox.backend",
     "sandbox.writable",
     "sandbox.container",
+    # A project's own `.claude/settings.json` hooks are code the repository brings.
+    "compat.claude_hooks",
 )
 
 #: The one value of a weakening key a project may still set, because it strengthens.

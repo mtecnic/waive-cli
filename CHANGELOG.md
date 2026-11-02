@@ -15,6 +15,14 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- Hooks on par with Claude Code's: a `pre_tool` hook now runs before the permission
+  check and may answer it (`{"decision": "allow"|"deny"|"ask"}`; `allow` never lifts a
+  protected path's refusal, `ask` asks even in AUTO) or rewrite the call
+  (`{"updated_input": {...}}`), and the rewritten call is what gets checked. New events
+  `notification` (before ramp asks you anything) and `subagent_stop`. Payloads carry
+  Claude Code's field names and `CLAUDE_PROJECT_DIR`, and `compat.claude_hooks` runs the
+  hooks in `~/.claude/settings.json` (`user`) or also a project's (`user+project`, your
+  own config only).
 - MCP beyond tools: ramp answers a server's `roots/list` (the workspace), `ping` and
   `sampling/createMessage` (the mechanical model, behind an `mcp_sampling` permission),
   re-registers tools on `notifications/tools/list_changed`, follows `nextCursor` on every

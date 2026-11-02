@@ -507,6 +507,16 @@ class TerminalConfig(BaseModel):
     env_passthrough: list[str] | Literal["all"] = []
 
 
+class CompatConfig(BaseModel):
+    """Reading other agents' configuration as ramp's own."""
+
+    #: Claude Code `settings.json` hooks. `none` (default): ignored. `user`: the user's
+    #: own `~/.claude/settings.json`. `user+project`: also a project's
+    #: `.claude/settings.json` and `settings.local.json` -- code a cloned repository
+    #: brings, which is why only the user's own config may turn it on.
+    claude_hooks: Literal["none", "user", "user+project"] = "none"
+
+
 class ContainerConfig(BaseModel):
     #: The image the sandbox container runs. Required for `sandbox.backend: container`:
     #: it decides which toolchain the model's commands get.
@@ -664,6 +674,7 @@ class Config(BaseModel):
     hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+    compat: CompatConfig = Field(default_factory=CompatConfig)
     skills: SkillConfig = Field(default_factory=SkillConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)

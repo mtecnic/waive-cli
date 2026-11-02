@@ -250,6 +250,10 @@ class TestContract:
             "arguments": {"path": "x.py"},
             "result": "",
             "session_id": "s9",
+            # Claude Code's names beside ramp's, so its hook scripts run unchanged.
+            "hook_event_name": "PreToolUse",
+            "tool_input": {"path": "x.py"},
+            "claude_tool_name": "Edit",
         }
         assert "patch x.py" in outcome.output
 
