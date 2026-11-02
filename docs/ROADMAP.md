@@ -12,7 +12,7 @@ the record of what is built.
 | Local models first-class | ✓ | ✗ | ✓ | ✓ | partial |
 | LAN discovery + role assignment | ✓ (unique) | ✗ | ✗ | ✗ | ✗ |
 | Fallback chains | ✓ | via gateway | ? | ✓ | ? |
-| OS sandbox for shell | ✗ | ✓ | ✗ | ✓ (containers) | partial |
+| OS sandbox for shell | ✓ (bwrap · Seatbelt · container) | ✓ | ✗ | ✓ (containers) | partial |
 | Subagents in git worktrees by default | ✓ | opt-in | ✗ | opt-in | experimental |
 | Checkpoints every turn | ✓ (whole tree) | ✓ | ✓ | opt-in | ? |
 | IDE surfaces | ✗ | ✓ | ✓ | ACP | community |
@@ -23,7 +23,7 @@ the record of what is built.
 
 **Ahead on:** LAN discovery and role assignment, server-reported context windows,
 whole-tree checkpoints every turn, writer worktrees by default, `goal --metric`, trust
-gating. **Behind on:** OS sandbox, IDE, SDK, managed policy, CI/PR bots, MCP
+gating. **Behind on:** network egress control, IDE, SDK, managed policy, CI/PR bots, MCP
 completeness, general LSP, benchmarks, distribution. **Thesis:** close reach gaps through
 standard protocols (ACP, LSP, MCP, an SDK), then go past the field on what local fleets
 allow for free: a reviewer model, judge models, best-of-N attempts.
@@ -37,6 +37,12 @@ allow for free: a reviewer model, judge models, best-of-N attempts.
   settle; crash recovery tells the model; writer waves and patch landing serialised;
   dependency dirs linked into worktrees; stale worktree sweep; tool-call JSON repair and
   text-call recovery; unique call ids.
+- **Phase 3a — sandbox.** bubblewrap (Linux) and Seatbelt (macOS) by default where they
+  run, a docker/podman container backend opt-in; writes confined, secrets hidden, git
+  config and hooks read-only, host pids and network shared. **Next in Phase 3:** the
+  egress proxy with a domain allowlist (then AUTO + sandbox can also close the network),
+  an SSH runner with remote files, Landlock as a fallback where bwrap cannot run, and
+  sandbox-aware checkpoints.
 - **Still open from Phase 2:** explicit store transactions and a write lock (compaction's
   summary insert and hide are two commits on one shared connection), real schema
   migrations (`SCHEMA_VERSION` is written, never read), doom-loop state that persists

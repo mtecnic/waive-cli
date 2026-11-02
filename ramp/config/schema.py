@@ -507,6 +507,28 @@ class TerminalConfig(BaseModel):
     env_passthrough: list[str] | Literal["all"] = []
 
 
+class ContainerConfig(BaseModel):
+    #: The image the sandbox container runs. Required for `sandbox.backend: container`:
+    #: it decides which toolchain the model's commands get.
+    image: str | None = None
+    runtime: Literal["auto", "docker", "podman"] = "auto"
+    #: Extra `run` arguments, e.g. `["--network", "none"]` or `["--memory", "8g"]`.
+    args: list[str] = Field(default_factory=list)
+
+
+class SandboxConfig(BaseModel):
+    """OS confinement for the model's shell commands (`ramp/sandbox/`). `auto` uses
+    bubblewrap on Linux and sandbox-exec on macOS when they can run, and none
+    otherwise; naming a backend makes an unusable one an error. Only the user's own
+    config may set any of this (`config/trust.py`)."""
+
+    backend: Literal["auto", "bwrap", "seatbelt", "container", "none"] = "auto"
+    #: Extra paths the sandboxed shell may write, beyond the workspace, scratch, temp
+    #: and the tool caches that exist (`sandbox/policy.CACHE_DIRS`).
+    writable: list[str] = Field(default_factory=list)
+    container: ContainerConfig = Field(default_factory=ContainerConfig)
+
+
 #: The Sorted instance ramp ships pointed at, run by ramp's author. Not local: a query
 #: sent here leaves the machine, which is why the first one asks (`WebConfig.consent`).
 DEFAULT_WEB_URL = "https://waive.online/sorted"
@@ -641,6 +663,7 @@ class Config(BaseModel):
     tool: ToolConfig = Field(default_factory=ToolConfig)
     hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     skills: SkillConfig = Field(default_factory=SkillConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)

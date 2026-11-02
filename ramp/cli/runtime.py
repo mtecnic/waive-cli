@@ -204,6 +204,24 @@ log = get_logger(__name__)
 Step = TypeVar("Step")
 
 
+def _build_sandbox(config: Config, paths: ProfilePaths, workdir: Path, protected_paths: ProtectedPaths) -> tuple[Any, str]:
+    """The runtime's sandbox, chosen once. An explicitly configured backend that cannot
+    run raises `SandboxUnavailable` -- the user asked for confinement, and starting
+    unconfined instead is what a sandbox exists to prevent."""
+    from ramp.sandbox import SandboxPolicy, choose
+
+    policy = SandboxPolicy(
+        protected=protected_paths,
+        roots=(paths.cache_dir / "scratch", paths.root / "processes"),
+        extra=tuple(config.sandbox.writable),
+    )
+    sandbox, reason = choose(
+        config.sandbox, policy, workspace=workdir, state_root=paths.root / "processes"
+    )
+    (log.info if sandbox is not None else log.warning)("sandbox: %s", reason)
+    return sandbox, reason
+
+
 async def _shutting_down(what: str, step: Awaitable[Step], timeout: float) -> Step | None:
     """Run one shutdown step, and say so plainly if it does not finish.
 
@@ -317,6 +335,10 @@ class Runtime:
     #: Servers commands left listening that were still up at shutdown; the CLI
     #: prints them after `aclose`, since a log line is not where a person looks.
     listeners_left: list[Listener] = field(default_factory=list)
+    #: What confines the model's shell commands (`ramp/sandbox/`), or None, and one line
+    #: saying which and why -- shown by `ramp doctor` and the session's first status.
+    sandbox: Any = field(default=None, init=False)
+    sandbox_reason: str = field(default="", init=False)
     # Scratch directory a running subagent inherits from its parent, by subagent session
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
@@ -483,6 +505,9 @@ class Runtime:
             runtime._mcp_task = mcp_task
             runtime.project_trust = report
             runtime.home = home
+            runtime.sandbox, runtime.sandbox_reason = _build_sandbox(
+                config, paths, workdir, protected_paths
+            )
             # Every permission decision is recorded under the session that caused it.
             runtime.permission.set_sink(runtime._record_permission)
         except BaseException:
@@ -671,6 +696,8 @@ class Runtime:
                     "still listening after this session: %s -- stop it with `kill %d`",
                     listener.describe(), listener.pid,
                 )
+        if self.sandbox is not None:
+            await _shutting_down("sandbox", self.sandbox.close(), 30.0)
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
         telemetry.current().close()
@@ -788,10 +815,24 @@ class Runtime:
             return None
         self._reported_readiness = True
         try:
-            return await self._readiness_line()
+            line = await self._readiness_line()
         except Exception as exc:  # never let bookkeeping stop a turn
             log.debug("readiness check failed: %s", exc)
-            return None
+            line = None
+        return self._with_sandbox(line)
+
+    def _with_sandbox(self, line: tuple[str, str] | None) -> tuple[str, str] | None:
+        """The readiness line, saying what confines the shell. Unconfined is a warning
+        in AUTO, where nothing the model runs is looked at first."""
+        if self.sandbox is not None:
+            part, level = f"sandbox: {self.sandbox.name}", "info"
+        else:
+            part = "no sandbox: shell commands run with your full permissions (ramp doctor)"
+            level = "warning" if self.permission.mode == "auto" else "info"
+        if line is None:
+            return part, level
+        text, line_level = line
+        return f"{text} · {part}", "warning" if "warning" in (line_level, level) else line_level
 
     async def _readiness_line(self) -> tuple[str, str] | None:
         from ramp.provider import readiness as ready
@@ -897,6 +938,7 @@ class Runtime:
                 self.paths.root / "processes" / session_id,
                 persist_env=self.config.terminal.persist_env,
                 env_passthrough=self.config.terminal.env_passthrough,
+                sandbox=self.sandbox,
             )
         return self._terminals[session_id]
 

@@ -131,6 +131,11 @@ DESCRIPTIONS: dict[str, str] = {
         "shown to the model. From a project .ramp.yaml this needs `ramp trust`."
     ),
     # terminal
+    "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
+    "sandbox.writable": "Extra paths the sandboxed shell may write, beyond the workspace, scratch, /tmp and existing tool caches (~/.cache, ~/.npm, ~/.cargo …).",
+    "sandbox.container.image": "Image for sandbox.backend: container -- the toolchain the model's commands run with. Required for that backend.",
+    "sandbox.container.runtime": "auto (docker, else podman) · docker · podman. DOCKER_HOST/CONTAINER_HOST work when the daemon sees the same paths.",
+    "sandbox.container.args": "Extra `run` arguments for the sandbox container, e.g. [--network, none] or [--memory, 8g].",
     "terminal.default_timeout": "Seconds before a shell command is killed.",
     "terminal.max_timeout": "Ceiling the agent may request for one command.",
     "terminal.max_output_bytes": "Bytes captured from a command before truncation.",

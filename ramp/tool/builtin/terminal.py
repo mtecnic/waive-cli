@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.permission.manager import PermissionRequest
+from ramp.sandbox.base import DENIED_MARKERS
 from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
 from ramp.terminal.pty import run_in_pty
 from ramp.tool import readonly_shell, shell_risk
@@ -139,14 +140,14 @@ class TerminalTool(ToolBase[TerminalInput]):
 
         if args.background:
             process = await session.manager.spawn(
-                args.command, context.workdir, env=session.child_env()
+                args.command, context.workdir, env=session.child_env(), sandbox=session.sandbox
             )
             return ToolResult(
                 content=(
                     f"started background process {process.id} (pid {process.pid}).\n"
                     f"Use the `process` tool to poll, read its log, or kill it."
                 ),
-                metadata={"process_id": process.id},
+                metadata={"process_id": process.id, **_sandbox_meta(session)},
             )
 
         if args.pty:
@@ -157,16 +158,19 @@ class TerminalTool(ToolBase[TerminalInput]):
                 env=session.child_env(),
                 max_output=context.max_output_bytes,
                 tracker=session,
+                sandbox=session.sandbox,
             )
             killed = _killed_note(session, pty_result.pid)
+            output = pty_result.output.strip() or "[no output]"
             return ToolResult(
-                content=killed + (pty_result.output.strip() or "[no output]"),
+                content=killed + output + _walls_note(session, pty_result.ok, output),
                 is_error=not pty_result.ok,
                 metadata={
                     "exit_code": pty_result.exit_code,
                     "pty": True,
                     "command": args.command,
                     "killed_by_user": bool(killed),
+                    **_sandbox_meta(session),
                 },
             )
 
@@ -180,6 +184,8 @@ class TerminalTool(ToolBase[TerminalInput]):
             max_output=context.max_output_bytes,
             derived_timeout=timeout > args.timeout,
             tracker=session,
+            sandbox=session.sandbox,
+            state_dir=session.state_dir,
         )
         killed = _killed_note(session, result.session_id)
         session.timings.observe(
@@ -191,7 +197,9 @@ class TerminalTool(ToolBase[TerminalInput]):
             # file held the 32K cut, not the output, so "the full output is at <path>"
             # pointed at a file with the middle already gone. The capture is bounded
             # by `max_output_bytes`, so the spill is too.
-            content=killed + result.render(0 if context.output_store is not None else context.max_result_chars),
+            content=killed
+            + result.render(0 if context.output_store is not None else context.max_result_chars)
+            + _walls_note(session, result.ok, result.stdout + result.stderr),
             is_error=not result.ok,
             metadata={
                 "exit_code": result.exit_code,
@@ -204,11 +212,32 @@ class TerminalTool(ToolBase[TerminalInput]):
                 "duration_ms": round(result.duration_ms),
                 "timeout": timeout,
                 "listeners": [item.describe() for item in result.listeners],
+                **_sandbox_meta(session),
             },
         )
 
 
 register(TerminalTool())
+
+
+def _sandbox_meta(session: Any) -> dict[str, str]:
+    sandbox = getattr(session, "sandbox", None)
+    return {"sandbox": sandbox.name} if sandbox is not None else {}
+
+
+def _walls_note(session: Any, ok: bool, output: str) -> str:
+    """One sentence when a sandboxed command failed against the sandbox's walls, so
+    the model stops retrying a write that can never succeed and says what to change."""
+    if ok or getattr(session, "sandbox", None) is None:
+        return ""
+    if not any(marker in output for marker in DENIED_MARKERS):
+        return ""
+    return (
+        "\n[sandbox] This command runs sandboxed: it may write only the workspace, the "
+        "session scratch directory, /tmp and existing tool caches, and secrets files are "
+        "hidden. If it needs another path, tell the user; they can add it to "
+        "sandbox.writable in ~/.ramp/config.yaml."
+    )
 
 
 async def _effective_timeout(

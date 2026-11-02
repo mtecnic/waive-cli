@@ -7,6 +7,25 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- **A sandbox under the model's shell commands** (`ramp/sandbox/`, `sandbox.*`). On by
+  default where it can run: bubblewrap on Linux, `sandbox-exec` on macOS. Writes are
+  confined to the workspace (plus a writer worktree's shared `.git`), the session
+  scratch, `/tmp` and existing tool caches; `~/.ssh`, `~/.aws/credentials`, the other
+  secret-tier paths and workspace `.env` files are hidden; `.git/config` and
+  `.git/hooks` are read-only. Host pids and the network are shared, so background
+  servers, `kill`, listener detection and installs work as before. With no backend
+  available ramp runs as before and says so in `ramp doctor` and the session status
+  (a warning in AUTO); a backend named explicitly that cannot run is an error at
+  startup. A command that fails against the walls is told where it may write.
+- `sandbox.backend: container` runs every command in one long-lived docker/podman
+  container per runtime (`--cap-drop ALL`, `no-new-privileges`, the host uid, the
+  workspace mounted at its own path, host PATH/HOME never passed in); a timeout or a
+  kill signals the process group inside the container, which killing a `docker exec`
+  client does not.
+- The user's `!` commands, hooks and `--until`/`--metric` checks are not sandboxed, and
+  a project's config may not set any `sandbox.*` key.
+
 ### Changed
 - **AUTO means never ask.** It used to turn back into ASK for any shell-risk finding,
   so `FOO=1 make`, `ls > out.txt`, `git push` and `rm -rf build` all prompted after the

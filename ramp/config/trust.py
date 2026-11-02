@@ -72,6 +72,11 @@ WEAKENING_KEYS: tuple[str, ...] = (
     "terminal.env_passthrough",
     "security.redact_tool_results",
     "web.consent",
+    # The sandbox is the boundary under everything a cloned repository's agent runs;
+    # a project file may not switch it off, swap it, or widen what it lets through.
+    "sandbox.backend",
+    "sandbox.writable",
+    "sandbox.container",
 )
 
 #: The one value of a weakening key a project may still set, because it strengthens.

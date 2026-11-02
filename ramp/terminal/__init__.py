@@ -6,6 +6,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ramp.terminal.background import BackgroundProcess, ProcessManager, ProcessState
 from ramp.terminal.env import ShellState, build_script, is_secret
@@ -14,6 +15,9 @@ from ramp.terminal.timing import TimingCache, command_kind, derive_timeout
 from ramp.util.env import TERMINAL_EXTRA, Passthrough, child_env
 from ramp.util.listeners import Listener, left_listening
 from ramp.util.proc import kill_group
+
+if TYPE_CHECKING:
+    from ramp.sandbox.base import Sandbox
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,15 +49,28 @@ class TerminalSession:
     #: What the agent's shell may see of ramp's environment beyond the base allowlist
     #: (`terminal.env_passthrough`). `"all"` is the old inherit-everything behaviour.
     env_passthrough: Passthrough = ()
+    #: What confines the model's commands (`ramp/sandbox/`), or None to run them as
+    #: the user. Never applied to the user's own `!` commands, which call
+    #: `run_command` without it.
+    sandbox: Sandbox | None = None
+    #: Where the shell-state dump goes; a sandboxed shell must be able to write it.
+    state_dir: Path | None = None
 
     @classmethod
     def create(
-        cls, log_dir: Path, *, persist_env: bool = True, env_passthrough: Passthrough = ()
+        cls,
+        log_dir: Path,
+        *,
+        persist_env: bool = True,
+        env_passthrough: Passthrough = (),
+        sandbox: Sandbox | None = None,
     ) -> TerminalSession:
         return cls(
             manager=ProcessManager(log_dir),
             persist_env=persist_env,
             env_passthrough=env_passthrough,
+            sandbox=sandbox,
+            state_dir=log_dir / "state",
         )
 
     def child_env(self) -> dict[str, str]:
@@ -91,6 +108,8 @@ class TerminalSession:
         targets = [c for c in list(self.running.values()) if pid is None or c.pid == pid]
         for command in targets:
             self.killed_by_user.add(command.pid)
+        if self.sandbox is not None:
+            await asyncio.gather(*(self.sandbox.kill(c.pid, force=force) for c in targets))
         await asyncio.gather(*(kill_group(c.pid, force=force) for c in targets))
         return targets
 

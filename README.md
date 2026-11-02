@@ -46,7 +46,7 @@ ramp tui      # start working
 | 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
 | 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
-| 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
+| 🛡️ **Safe by construction** | The model's shell runs in a bubblewrap, Seatbelt or container sandbox, every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
 
 ## Who this is for
 
@@ -433,6 +433,23 @@ in `permission.accept_findings` in your own config — a project's config cannot
 - **Rules are `action` + `path_pattern` + `policy`,** and the most specific rule wins,
   not the first or last written. A rule can allow or deny a class of calls without
   changing the mode.
+- **The model's shell runs in a sandbox** when one is available: bubblewrap on Linux,
+  `sandbox-exec` on macOS. The filesystem is read-only except the workspace (and, for a
+  writer subagent, the repository's `.git` it commits into), the session scratch
+  directory, `/tmp` and the tool caches that already exist (`~/.cache`, `~/.npm`,
+  `~/.cargo`, `~/go`, `~/.local/share/uv` …). Secrets — `~/.ssh`, `~/.aws/credentials`,
+  `.env` files in the workspace — are hidden, and `.git/config` and `.git/hooks` stay
+  read-only, so a command cannot plant code that runs later as you. Processes and the
+  network are shared with the host, so background servers, `kill <pid>` and installs
+  keep working; a network allowlist is next on the roadmap. `ramp doctor` and the
+  session's first status line say which sandbox is active, or that there is none —
+  then the line is a warning in `auto`. Install bubblewrap
+  (`apt install bubblewrap`) to get one on Linux. `sandbox.backend: none` turns it off;
+  `sandbox.writable` adds paths. `sandbox.backend: container` with
+  `sandbox.container.image` runs every command in one docker or podman container per
+  session instead, with `--cap-drop ALL`, the workspace mounted at its own path and
+  nothing else of the host. Your own `!` commands, hooks and `--until` checks are
+  yours, and are not sandboxed. A project's config cannot set any `sandbox.*` key.
 - **Protected paths come in two tiers.** Secrets files — `.env`, keys, credentials — are
   never read or written by any tool in any mode, and the shell classifier honours the
   same registry, so `read_file .env` and `cat .env` give one answer. Guarded files —
@@ -632,7 +649,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 84 keys — they fall into 18 groups — and
+`ramp config --explain` describes all 89 keys — they fall into 19 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
