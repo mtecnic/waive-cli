@@ -15,6 +15,11 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- Plugins: `ramp plugins add | list | update | enable | disable | remove`. A plugin is a
+  repository with `ramp-plugin.yaml` bringing skills, hooks and MCP servers; the skill
+  guard scans every skill and every command it would run before install, high findings
+  stop it without `--force`, and installs are pinned to their commit. Loaded as user
+  configuration and listed in `ramp doctor`.
 - `permission.reviewer: veto | advise`: a reviewer model (`permission.reviewer_model`,
   else the mechanical role) reads each flagged command AUTO would run unasked, with
   the task's prompt, and may refuse it (`reviewer_veto` in the audit) or only record

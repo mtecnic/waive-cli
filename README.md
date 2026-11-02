@@ -168,6 +168,11 @@ POSIX terminal.
   rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
   under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
   is asked about.
+- **Takes plugins.** `ramp plugins add owner/repo` installs a repository that brings
+  skills, hooks and MCP servers together (`ramp-plugin.yaml`). Every skill, hook command
+  and server command goes through the skill guard first, a high finding stops the
+  install, and what it would add is shown before you say yes. Plugins are pinned to the
+  commit they came from, listed in `ramp doctor`, and can be disabled without removing.
 - **Tries several times and keeps the best.** `delegate` with `write: true`, one goal,
   `attempts: N` and a `check` command runs N writer subagents on it in their own
   worktrees -- across the subagent model pool -- runs the check in each, and applies
@@ -584,7 +589,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 25 top-level commands and 8 groups, 59 leaves in all. `ramp --version` prints
+The CLI is 25 top-level commands and 9 groups, 65 leaves in all. `ramp --version` prints
 the version.
 
 | Command | What it does | Example |
@@ -641,6 +646,12 @@ the version.
 | **`ramp skills`** | |
 | `ramp skills list` | List available skills, optionally filtered by task |
 | `ramp skills add` | Fetch a skill, scan it, show it, install it when you say so |
+| `ramp plugins add` | Fetch a plugin (skills, hooks, MCP servers), scan all of it, install when you say so |
+| `ramp plugins list` | Installed plugins and what each adds |
+| `ramp plugins update` | Fetch a plugin again; show the new findings before replacing it |
+| `ramp plugins disable` | Keep a plugin installed but load none of it |
+| `ramp plugins enable` | Load a disabled plugin again |
+| `ramp plugins remove` | Uninstall a plugin |
 | `ramp skills update` | Re-fetch installed skills and replace the changed ones |
 | `ramp skills remove` | Remove a skill from the profile |
 | `ramp skills proposals` | Skill edits a session proposed, waiting for review |

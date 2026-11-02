@@ -210,9 +210,26 @@ log = get_logger(__name__)
 Step = TypeVar("Step")
 
 
-def _all_hooks(config: Config, workdir: Path, registry: ToolRegistry) -> list[Any]:
-    """ramp's own hooks, then any Claude Code settings hooks `compat.claude_hooks` asks for."""
-    hooks = load_hooks([h.model_dump() for h in config.hooks])
+def _plugins(paths: Any) -> list[Any]:
+    """The enabled plugins (`ramp/plugins.py`). Kept beside the profiles, so every
+    profile sees the plugins the user installed."""
+    from ramp.plugins import PluginStore
+
+    try:
+        return PluginStore(Path(paths.root).parent.parent / "plugins").installed(enabled_only=True)
+    except Exception as exc:  # a broken plugin index must not stop ramp starting
+        log.warning("plugins skipped: %s", exc)
+        return []
+
+
+def _all_hooks(
+    config: Config, workdir: Path, registry: ToolRegistry, plugins: list[Any] | None = None
+) -> list[Any]:
+    """ramp's own hooks, the enabled plugins' hooks, then any Claude Code settings
+    hooks `compat.claude_hooks` asks for."""
+    from ramp.plugins import plugin_hooks
+
+    hooks = load_hooks([h.model_dump() for h in config.hooks] + plugin_hooks(plugins or []))
     reach = config.compat.claude_hooks
     if reach == "none":
         return hooks
@@ -513,7 +530,7 @@ class Runtime:
             )
 
             hooks = HookRunner(
-                _all_hooks(config, workdir, registry),
+                _all_hooks(config, workdir, registry, _plugins(paths)),
                 workdir,
                 env_passthrough=config.terminal.env_passthrough,
             )
@@ -550,7 +567,9 @@ class Runtime:
             # schemas are re-read every iteration, so late-connecting servers simply
             # appear when ready.
             async def connect_mcp() -> None:
-                server_configs = load_server_configs(paths.mcp_file)
+                from ramp.plugins import plugin_servers
+
+                server_configs = load_server_configs(paths.mcp_file) + plugin_servers(_plugins(paths))
                 add_known(
                     value
                     for server in server_configs
@@ -855,7 +874,7 @@ class Runtime:
             workdir=self.workdir, profile=self.config.profile, home=self.home, trusted=True
         )
         self.hooks = HookRunner(
-            _all_hooks(self.config, self.workdir, self.registry),
+            _all_hooks(self.config, self.workdir, self.registry, _plugins(self.paths)),
             self.workdir,
             env_passthrough=self.config.terminal.env_passthrough,
         )
@@ -2007,6 +2026,7 @@ def _skill_paths(config: Config, workdir: Path, paths: Any, *, project: bool) ->
     return [
         *([workdir / ".ramp" / "skills"] if project else []),
         paths.skills_dir,
+        *(p.skills_dir for p in _plugins(paths) if p.skills_dir is not None),
         *(Path(p).expanduser() for p in config.skills.paths),
         *DEFAULT_SKILL_PATHS,
         PACKAGED_SKILLS,

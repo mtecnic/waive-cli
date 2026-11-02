@@ -3061,6 +3061,150 @@ async def _memory_write(action: str, scope: str, text: str) -> None:
         await runtime.aclose()
 
 
+plugins_app = typer.Typer(
+    help="Plugins: skills, hooks and MCP servers installed together from one repository.",
+    no_args_is_help=True,
+)
+app.add_typer(plugins_app, name="plugins")
+
+
+def _plugin_store() -> Any:
+    from ramp.config.loader import default_home
+    from ramp.plugins import PluginStore
+
+    return PluginStore(default_home() / "plugins")
+
+
+async def _plugin_fetch(source_spec: str, yes: bool, force: bool, *, replacing: str | None = None) -> int:
+    """Fetch, read, scan, show, confirm, install -- `add` and `update` alike."""
+    from rich.markup import escape
+
+    from ramp.context.skill_guard import highest, render
+    from ramp.context.skill_install import SkillInstallError
+    from ramp.plugins import PluginError, read_manifest, scan
+
+    installer, _paths = _installer()
+    try:
+        source = installer.resolve(source_spec)
+        fetched = await installer.fetch(source)
+    except SkillInstallError as exc:
+        console.print(f"[red]✗ {escape(str(exc))}[/]")
+        return 2
+    try:
+        root = fetched.root / source.subpath if source.subpath else fetched.root
+        try:
+            plugin = read_manifest(root)
+        except PluginError as exc:
+            console.print(f"[red]✗ {escape(str(exc))}[/]")
+            return 2
+        if replacing is not None and plugin.name != replacing:
+            console.print(f"[red]✗ the source now names itself {plugin.name!r}, not {replacing!r}[/]")
+            return 2
+        console.print(f"source  {escape(source.describe())}  {fetched.commit[:7] or ''}")
+        for line in plugin.describe():
+            console.print(escape(line))
+        findings = scan(plugin)
+        for line in render(findings):
+            console.print(f"  [yellow]{escape(line)}[/]")
+        if highest(findings) == "high" and not force:
+            console.print("[red]✗ high findings; read them, then --force to install anyway[/]")
+            return 1
+        if not yes and not typer.confirm(f"install {plugin.name}?", default=False):
+            return 1
+        commit = fetched.commit
+        if not commit and (root / ".git").exists():
+            # A local checkout: pin what was installed all the same.
+            from ramp.util.git import GitError, run_git
+
+            try:
+                commit = (await run_git(root, "rev-parse", "HEAD")).strip()
+            except GitError:
+                commit = ""
+        installed = _plugin_store().install(root, source=source_spec, commit=commit)
+        console.print(f"[green]✓[/] {installed.name} {installed.version} installed — restart ramp to load it")
+        return 0
+    finally:
+        installer.discard(fetched)
+
+
+@plugins_app.command("add")
+def plugins_add(
+    source: Annotated[str, typer.Argument(help="owner/repo[/sub/path][#ref], a git URL, or a path")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Install past high findings")] = False,
+) -> None:
+    """Fetch a plugin, scan everything it would run, show it, and install it when you say so."""
+    code = _run(_plugin_fetch(source, yes, force))
+    if code:
+        raise typer.Exit(code)
+
+
+@plugins_app.command("list")
+def plugins_list() -> None:
+    """Installed plugins and what each one adds."""
+    plugins = _plugin_store().installed()
+    if not plugins:
+        console.print("[dim]no plugins installed — ramp plugins add <source>[/]")
+        return
+    for plugin in plugins:
+        state = "" if plugin.enabled else " [yellow](disabled)[/]"
+        console.print(f"[bold]{plugin.name}[/] {plugin.version}{state}  [dim]{plugin.source} @ {plugin.commit[:7]}[/]")
+        for line in plugin.describe()[1:]:
+            console.print(f"[dim]{line}[/]", markup=True, highlight=False)
+
+
+@plugins_app.command("update")
+def plugins_update(
+    name: Annotated[str, typer.Argument(help="The plugin to update")],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    force: Annotated[bool, typer.Option("--force")] = False,
+) -> None:
+    """Fetch the plugin's source again; show the new findings before replacing it."""
+    plugin = _plugin_store().find(name)
+    if plugin is None:
+        console.print(f"[red]no plugin named {name!r}[/]")
+        raise typer.Exit(2)
+    code = _run(_plugin_fetch(plugin.source, yes, force, replacing=name))
+    if code:
+        raise typer.Exit(code)
+
+
+@plugins_app.command("disable")
+def plugins_disable(name: Annotated[str, typer.Argument()]) -> None:
+    """Keep it installed but load none of it."""
+    _plugin_toggle(name, False)
+
+
+@plugins_app.command("enable")
+def plugins_enable(name: Annotated[str, typer.Argument()]) -> None:
+    """Load a disabled plugin again."""
+    _plugin_toggle(name, True)
+
+
+def _plugin_toggle(name: str, enabled: bool) -> None:
+    from ramp.plugins import PluginError
+
+    try:
+        _plugin_store().set_enabled(name, enabled)
+    except PluginError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    console.print(f"{name} {'enabled' if enabled else 'disabled'} — restart ramp to apply")
+
+
+@plugins_app.command("remove")
+def plugins_remove(name: Annotated[str, typer.Argument()]) -> None:
+    """Uninstall a plugin."""
+    from ramp.plugins import PluginError
+
+    try:
+        _plugin_store().remove(name)
+    except PluginError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    console.print(f"removed {name}")
+
+
 skills_app = typer.Typer(
     help="Skills: the procedures the model can read, and where they come from.",
     invoke_without_command=True,
