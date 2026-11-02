@@ -134,7 +134,7 @@ DESCRIPTIONS: dict[str, str] = {
     "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
     "sandbox.writable": "Extra paths the sandboxed shell may write, beyond the workspace, scratch, /tmp and existing tool caches (~/.cache, ~/.npm, ~/.cargo …).",
     "sandbox.container.image": "Image for sandbox.backend: container -- the toolchain the model's commands run with. Required for that backend.",
-    "sandbox.container.runtime": "auto (docker, else podman) · docker · podman. DOCKER_HOST/CONTAINER_HOST work when the daemon sees the same paths.",
+    "sandbox.container.runtime": "Which container CLI runs it: auto (docker, else podman) · docker · podman. DOCKER_HOST/CONTAINER_HOST work when the daemon sees the same paths.",
     "sandbox.container.args": "Extra `run` arguments for the sandbox container, e.g. [--network, none] or [--memory, 8g].",
     "terminal.default_timeout": "Seconds before a shell command is killed.",
     "terminal.max_timeout": "Ceiling the agent may request for one command.",

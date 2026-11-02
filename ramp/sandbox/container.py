@@ -35,7 +35,7 @@ from pathlib import Path
 from ramp.sandbox.base import Launch
 from ramp.sandbox.policy import SandboxPolicy
 from ramp.util.log import get_logger
-from ramp.util.proc import KILL_GRACE
+from ramp.util.proc import KILL_GRACE, release
 
 log = get_logger(__name__)
 
@@ -198,6 +198,8 @@ async def _run(argv: list[str], *, timeout: float) -> tuple[int, str]:
             process.kill()
         await process.wait()
         return 124, f"timed out after {timeout:.0f}s"
+    finally:
+        release(process)
     return process.returncode or 0, out.decode("utf-8", "replace")
 
 
