@@ -15,6 +15,14 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- `permission.reviewer: veto | advise`: a reviewer model (`permission.reviewer_model`,
+  else the mechanical role) reads each flagged command AUTO would run unasked, with
+  the task's prompt, and may refuse it (`reviewer_veto` in the audit) or only record
+  its view; catastrophic questions carry its opinion. A project config may turn it on,
+  never off.
+- Best-of-N delegation: `delegate {write: true, attempts: N, check: CMD}` runs N writer
+  attempts on one goal, checks each in its own worktree, and lands only the smallest
+  passing patch; every attempt is reported.
 - Evals that say what produced them and run without a model: each result records
   ramp's version and commit, the endpoint behind each provider, who actually served
   each request (`served_by`) and a `--quant` label. `--tasks-dir` loads tasks from

@@ -386,6 +386,12 @@ class PermissionConfig(BaseModel):
     # Restore the TUI's last mode per workspace on the next launch (never plan mode,
     # and never over an explicit --auto/--safe/--plan). Off: a mode is per session.
     remember_mode: bool = False
+    # A second model reads every flagged shell command AUTO would run unasked, with the
+    # task it serves. `veto`: it can refuse the command (the model is told why).
+    # `advise`: its opinion is only recorded. Catastrophic questions show its opinion
+    # either way. Runs on `reviewer_model`, else the mechanical role.
+    reviewer: Literal["off", "veto", "advise"] = "off"
+    reviewer_model: str | None = None
 
     @field_validator("accept_findings")
     @classmethod

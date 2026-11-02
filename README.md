@@ -168,6 +168,11 @@ POSIX terminal.
   rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
   under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
   is asked about.
+- **Tries several times and keeps the best.** `delegate` with `write: true`, one goal,
+  `attempts: N` and a `check` command runs N writer subagents on it in their own
+  worktrees -- across the subagent model pool -- runs the check in each, and applies
+  only the winner: the smallest change that passed. Nothing a failing attempt did
+  reaches your tree. Free on local hardware, where a token costs nothing.
 - **Knows the shape of the repository before it searches.** The system prompt carries a
   ranked map of the code: the files with the most recent git activity and the most
   references first, each with its top-level classes (and their methods), functions and
@@ -471,6 +476,13 @@ refuses it unless `web.consent: allow` is set.
 Switching to `auto` — with shift+tab, `/mode`, or the dialog's **Auto mode** — answers
 every question already waiting that `auto` would not ask, including the one on screen.
 
+`permission.reviewer: veto` adds a second look on your own hardware: every flagged
+command `auto` would run unasked goes to a reviewer model (`permission.reviewer_model`,
+else the mechanical role) with the task it serves, and a `DENY` refuses it with the
+reason, which the model reads. `advise` only records its opinion in `ramp audit`, and a
+catastrophic question shows the reviewer's view either way. A reviewer that cannot
+answer within 30 s gives no opinion and the decision stands.
+
 The prompt offers four answers:
 
 - **Allow once** — this call only.
@@ -719,7 +731,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 94 keys — they fall into 21 groups — and
+`ramp config --explain` describes all 96 keys — they fall into 21 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml

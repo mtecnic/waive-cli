@@ -341,6 +341,28 @@ def _landing_lock(target: Path) -> asyncio.Lock:
     return lock
 
 
+async def apply_patch(target: Path, patch: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Land a patch whose worktree is gone -- the winner of a best-of-N delegation,
+    applied after every attempt has been compared. Same rules as `apply_to`."""
+    if not patch.strip():
+        return [], []
+    async with _landing_lock(target):
+        try:
+            await _git(target, "apply", "--whitespace=nowarn", "-", stdin=patch.encode())
+            return [path for path, _ in _split_patch(patch)], []
+        except WorktreeError:
+            pass
+        applied: list[str] = []
+        skipped: list[tuple[str, str]] = []
+        for path, piece in _split_patch(patch):
+            try:
+                await _git(target, "apply", "--whitespace=nowarn", "-", stdin=piece.encode())
+                applied.append(path)
+            except WorktreeError as exc:
+                skipped.append((path, str(exc).splitlines()[0][:200] if str(exc) else "did not apply"))
+        return applied, skipped
+
+
 async def _apply(
     worktree: Worktree, target: Path, patch: str
 ) -> tuple[list[str], list[tuple[str, str]]]:

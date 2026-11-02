@@ -213,6 +213,11 @@ class PermissionManager:
         # settle a question it is showing that the new mode no longer asks.
         self._mode_listeners: list[Callable[[PermissionMode, PermissionMode], None]] = []
         self.accept_findings: frozenset[str] = frozenset(config.accept_findings)
+        #: `permission.reviewer`, and the callable the runtime installs to ask the
+        #: reviewer model: (request, session id) -> (allow, reason), or None when it
+        #: could not answer -- in which case the decision stands as it was.
+        self.reviewer_mode: str = config.reviewer
+        self.reviewer: Callable[[PermissionRequest, str | None], Awaitable[tuple[bool, str] | None]] | None = None
         self.rules = RuleSet(
             [
                 PermissionRule(
@@ -394,9 +399,47 @@ class PermissionManager:
         # mode afterwards logged six ordinary `dev` prompts as `auto` ones -- which is
         # exactly the question the audit exists to answer.
         mode = self.mode
-        decision = await self._decide(request)
+        decision = await self._decide(request, session_id)
+        decision = await self._reviewed(request, decision, session_id)
         await self._emit(decision, request, session_id, mode)
         return decision
+
+    def _reviews(self, request: PermissionRequest) -> bool:
+        return (
+            self.reviewer is not None
+            and self.reviewer_mode != "off"
+            and self.mode == "auto"
+            and bool(request.findings)
+        )
+
+    async def _reviewed(
+        self, request: PermissionRequest, decision: PermissionDecision, session_id: str | None
+    ) -> PermissionDecision:
+        """A flagged command AUTO allowed unasked, read once more by the reviewer model.
+
+        Only allowances the mode made on its own: a person's answer or a standing
+        grant is never second-guessed, and a refusal needs no review."""
+        if not (decision.allowed and not decision.prompted and not decision.remembered and self._reviews(request)):
+            return decision
+        assert self.reviewer is not None
+        verdict = await self.reviewer(request, session_id)
+        if verdict is None:
+            return decision
+        allow, why = verdict
+        if allow:
+            return dataclasses.replace(decision, reason=f"reviewer: {why}" if why else decision.reason)
+        if self.reviewer_mode == "advise":
+            return dataclasses.replace(decision, reason=f"reviewer would refuse: {why}")
+        return PermissionDecision(
+            allowed=False,
+            policy="deny",
+            reason=(
+                f"a reviewer model refused this command: {why}. Do it another way, or "
+                "explain to the user why it is needed."
+            ),
+            findings=request.findings,
+            reason_code="reviewer_veto",
+        )
 
     async def confirm(
         self, request: PermissionRequest, *, session_id: str | None = None
@@ -447,10 +490,22 @@ class PermissionManager:
         await self._emit(outcome, request, session_id, mode)
         return outcome
 
-    async def _decide(self, request: PermissionRequest) -> PermissionDecision:
+    async def _decide(
+        self, request: PermissionRequest, session_id: str | None = None
+    ) -> PermissionDecision:
         outcome = self._resolve(request)
         if isinstance(outcome, PermissionDecision):
             return outcome
+        if self._reviews(request):
+            # The question still goes to the person -- with a second opinion on it.
+            assert self.reviewer is not None
+            verdict = await self.reviewer(request, session_id)
+            if verdict is not None:
+                word = "would allow" if verdict[0] else "would refuse"
+                note = f"Reviewer model {word} this: {verdict[1]}"
+                request = dataclasses.replace(
+                    request, detail=f"{request.detail}\n{note}" if request.detail else note
+                )
         return await self._ask(request, widen=outcome)
 
     def _resolve(self, request: PermissionRequest) -> PermissionDecision | bool:

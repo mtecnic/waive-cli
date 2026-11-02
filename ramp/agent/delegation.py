@@ -38,6 +38,12 @@ class DelegationTask:
     context: str = ""
     write: bool = False
     """Whether this subagent may change files, in its own worktree."""
+    #: Apply the work to the parent's tree when it finishes. False for one attempt of
+    #: a best-of-N delegation, where only the winner lands.
+    land: bool = True
+    #: A shell command run in the subagent's worktree when it finishes; its exit status
+    #: is the attempt's verdict (`check_passed`).
+    check: str | None = None
 
     def to_prompt(self) -> str:
         parts = [self.goal]
@@ -85,6 +91,8 @@ class DelegationResult:
     #: Files it wrote into the shared scratch directory. They outlive the subagent, and
     #: a report sitting in one is worth more than any summary of it.
     scratch_files: list[str] = field(default_factory=list)
+    check_passed: bool | None = None
+    check_output: str = ""
 
 
 @dataclass(slots=True)
@@ -103,6 +111,9 @@ class SubagentOutcome:
     partial: bool = False
     #: Files it wrote into the shared scratch directory, which outlive it.
     scratch_files: list[str] = field(default_factory=list)
+    #: The task's `check` in its worktree: passed, failed, or not run.
+    check_passed: bool | None = None
+    check_output: str = ""
 
 
 # Runs one subagent and reports back. Widened from `(str) -> str` when subagents gained
@@ -189,6 +200,8 @@ class Delegator:
             partial=outcome.partial,
             scratch_files=list(outcome.scratch_files),
             seconds=loop.time() - started,
+            check_passed=outcome.check_passed,
+            check_output=outcome.check_output,
         )
 
     async def _race(

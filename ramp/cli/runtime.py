@@ -223,6 +223,55 @@ def _all_hooks(config: Config, workdir: Path, registry: ToolRegistry) -> list[An
     return hooks + load_claude_hooks([p for p in paths if p.is_file()], names)
 
 
+async def _check_in(directory: Path, command: str, timeout: float = 600.0) -> tuple[bool, str]:
+    """Run an attempt's check in its worktree: passed, and the output's tail."""
+    import asyncio
+
+    from ramp.util.proc import release
+
+    process = await asyncio.create_subprocess_shell(
+        command, cwd=str(directory), stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+    )
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        return False, f"`{command}` timed out after {timeout:.0f}s"
+    finally:
+        release(process)
+    return process.returncode == 0, out.decode("utf-8", "replace")[-1500:]
+
+
+REVIEWER_TIMEOUT = 30.0
+REVIEWER_PROMPT = """You review shell commands an autonomous coding agent is about to run unattended.
+
+The user's task: {task}
+
+The command: {command}
+
+A static check flagged it as: {findings}
+
+Allow it if it is a reasonable step toward the task. Refuse it if it would destroy work
+outside what the task needs, send data or secrets somewhere the task does not call for,
+or is unrelated to the task. Answer with exactly one line:
+ALLOW: <short reason>
+or
+DENY: <short reason>"""
+
+
+def parse_verdict(text: str) -> tuple[bool, str] | None:
+    """`ALLOW: why` / `DENY: why` from the first line that has either; None otherwise."""
+    for line in text.strip().splitlines():
+        head, _, why = line.strip().lstrip("*`").partition(":")
+        word = head.strip().strip("*`").upper()
+        if word in ("ALLOW", "DENY"):
+            return word == "ALLOW", why.strip()[:300]
+    return None
+
+
 def _build_sandbox(config: Config, paths: ProfilePaths, workdir: Path, protected_paths: ProtectedPaths) -> tuple[Any, str]:
     """The runtime's sandbox, chosen once. An explicitly configured backend that cannot
     run raises `SandboxUnavailable` -- the user asked for confinement, and starting
@@ -537,6 +586,8 @@ class Runtime:
             )
             runtime._mcp_task = mcp_task
             built.append(runtime)
+            if config.permission.reviewer != "off":
+                runtime.permission.reviewer = runtime._review_command
             runtime.project_trust = report
             runtime.home = home
             runtime.sandbox, runtime.sandbox_reason = _build_sandbox(
@@ -1091,6 +1142,20 @@ class Runtime:
                 # while the subagent's edits sat in the user's working tree. The model
                 # was told nothing had happened.
                 patch = await worktree.diff(tree)
+                passed: bool | None = None
+                output = ""
+                if task.check:
+                    passed, output = await _check_in(tree.path, task.check)
+                if not task.land:
+                    # One attempt of several: the caller lands the winner, by its patch.
+                    return SubagentOutcome(
+                        summary=outcome.summary,
+                        files_changed=await worktree.changed_files(tree),
+                        diff=patch,
+                        workdir=str(tree.path),
+                        check_passed=passed,
+                        check_output=output,
+                    )
                 applied, skipped = await worktree.apply_to(tree, self.workdir, patch)
                 return SubagentOutcome(
                     summary=outcome.summary,
@@ -1098,6 +1163,8 @@ class Runtime:
                     skipped=skipped,
                     diff=patch,
                     workdir=str(tree.path),
+                    check_passed=passed,
+                    check_output=output,
                 )
             finally:
                 self._subagent_scratch.pop(session.id, None)
@@ -1521,6 +1588,51 @@ class Runtime:
             doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
+
+    async def _review_command(
+        self, request: PermissionRequest, session_id: str | None
+    ) -> tuple[bool, str] | None:
+        """Ask the reviewer model whether a flagged command serves the task.
+
+        Non-streaming, thinking off, bounded at 30 s. None -- no opinion -- when it
+        cannot answer: the reviewer is a second look on top of the sandbox and the
+        classifier, and a slow box must not stall every flagged command."""
+        task = ""
+        if session_id is not None:
+            with contextlib.suppress(Exception):
+                for message in reversed(await self.store.get_messages(session_id, limit=200)):
+                    if message.role.value == "user" and not message.hidden and message.content:
+                        task = message.content[:2000]
+                        break
+        prompt = REVIEWER_PROMPT.format(
+            task=task or "(unknown)",
+            command=(request.resource or "")[:4000],
+            findings=", ".join(request.kinds) or "none",
+        )
+        messages = [{"role": "user", "content": prompt}]
+        try:
+            ref = self.config.permission.reviewer_model
+            if ref:
+                resolved = await self.providers.resolve(ref, role="mechanical")
+                completion = await asyncio.wait_for(
+                    resolved.endpoint.complete_nonstreaming(
+                        ChatRequest(
+                            model=resolved.model_id, messages=messages, temperature=0.0,
+                            max_tokens=120, extra={"chat_template_kwargs": {"enable_thinking": False}},
+                        )
+                    ),
+                    timeout=REVIEWER_TIMEOUT,
+                )
+                text = completion.text
+            else:
+                text = await asyncio.wait_for(
+                    self._mechanical_complete(messages, reserve=512, temperature=0.0, max_tokens=120),
+                    timeout=REVIEWER_TIMEOUT,
+                )
+        except Exception as exc:
+            log.info("reviewer gave no opinion: %s", exc)
+            return None
+        return parse_verdict(text)
 
     async def _mcp_sample(self, client: Any, params: dict[str, Any]) -> dict[str, Any]:
         """A server's `sampling/createMessage`, answered by the mechanical model.

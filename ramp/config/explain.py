@@ -72,6 +72,8 @@ DESCRIPTIONS: dict[str, str] = {
         "finding except catastrophic and protected_path."
     ),
     "permission.remember_mode": "Reopen the TUI in the last mode you chose for this workspace (never plan mode, never over --auto/--safe/--plan). Off by default.",
+    "permission.reviewer": "A second look at AUTO. off (default) · veto: a second model reads each flagged command AUTO would run unasked and may refuse it · advise: its opinion is only recorded. A project may set veto, never off.",
+    "permission.reviewer_model": "provider/model for the reviewer; default the mechanical role.",
     "permission.protect": (
         "Extra protected paths as globs or ~-anchored paths. Matches are refused for "
         "reading and writing by every tool and in shell commands, in every mode."
