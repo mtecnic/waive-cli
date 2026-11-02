@@ -11,17 +11,20 @@ SIGKILL, which ``tests/test_durability.py`` does.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import functools
 import json
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import aiosqlite
 
@@ -39,7 +42,7 @@ from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: Why a hidden row was hidden without a summary: it was trimmed to fit the window.
 TRIMMED_FLAG = "trimmed"
@@ -138,7 +141,7 @@ CREATE TABLE IF NOT EXISTS permission_events (
     reason              TEXT NOT NULL CHECK (reason IN (
                             'preset_allow','preset_deny','rule_match','session_grant',
                             'user_allowed','user_denied','no_handler','non_interactive',
-                            'risk_finding','hook_blocked')),
+                            'risk_finding','hook_blocked','reviewer_veto')),
     prompted            INTEGER NOT NULL DEFAULT 0,
     findings            TEXT NOT NULL DEFAULT '',
     detail              TEXT
@@ -338,6 +341,42 @@ CREATE TABLE IF NOT EXISTS archive_state (
 """
 
 
+#: SQL that takes a database from version N-1 to N, keyed by N. Statements are
+#: separated by `;` at the end of a line. A table whose CHECK changes is rebuilt:
+#: SQLite cannot alter a constraint in place.
+SCHEMA_MIGRATIONS: dict[int, str] = {
+    # permission_events.reason gains `reviewer_veto` (a reviewer model refused a call).
+    2: """
+CREATE TABLE permission_events_v2 (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id          TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subagent_session_id TEXT,
+    ts                  TEXT NOT NULL,
+    tool                TEXT,
+    action              TEXT NOT NULL,
+    resource            TEXT,
+    mode                TEXT NOT NULL,
+    allowed             INTEGER NOT NULL,
+    reason              TEXT NOT NULL CHECK (reason IN (
+                            'preset_allow','preset_deny','rule_match','session_grant',
+                            'user_allowed','user_denied','no_handler','non_interactive',
+                            'risk_finding','hook_blocked','reviewer_veto')),
+    prompted            INTEGER NOT NULL DEFAULT 0,
+    findings            TEXT NOT NULL DEFAULT '',
+    detail              TEXT
+);
+INSERT INTO permission_events_v2 SELECT * FROM permission_events;
+DROP TABLE permission_events;
+ALTER TABLE permission_events_v2 RENAME TO permission_events;
+CREATE INDEX IF NOT EXISTS idx_permission_events_session ON permission_events(session_id, id);
+""",
+}
+
+
+def _statements(script: str) -> list[str]:
+    return [part.strip() for part in script.split(";\n") if part.strip()]
+
+
 class InboxStatus(StrEnum):
     PENDING = "pending"
     EXECUTING = "executing"
@@ -506,6 +545,32 @@ def _count(row: Any) -> int:
     return int(row["n"]) if row is not None else 0
 
 
+_W = TypeVar("_W")
+_P = ParamSpec("_P")
+
+
+def _writes(
+    method: Callable[Concatenate[SessionStore, _P], Coroutine[Any, Any, _W]],
+) -> Callable[Concatenate[SessionStore, _P], Coroutine[Any, Any, _W]]:
+    """Mark a store method as a write: it runs holding the store's write lock.
+
+    One aiosqlite connection is shared by the main loop, every subagent, the archiver
+    and the permission sink, and sqlite3's implicit transaction is per *connection*.
+    A multi-statement write yields at each `await`, so another coroutine's `commit()`
+    could land half of it -- or its failure could leave a pending DELETE for the next
+    writer to commit. Holding one lock from the first statement to the commit makes
+    each write method a transaction, and anything a method leaves uncommitted (a
+    swallowed IntegrityError) is rolled back when the outermost writer exits.
+    """
+
+    @functools.wraps(method)
+    async def wrapper(self: SessionStore, *args: _P.args, **kwargs: _P.kwargs) -> _W:
+        async with self._writing():
+            return await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class SessionStore:
     """Async SQLite persistence for sessions, messages and the durable inbox."""
 
@@ -513,6 +578,53 @@ class SessionStore:
         self.path = path
         self._db: aiosqlite.Connection | None = None
         self._was_closed = False
+        self._write_lock: asyncio.Lock | None = None
+        self._writer: asyncio.Task[Any] | None = None
+        self._depth = 0
+
+    @contextlib.asynccontextmanager
+    async def _writing(self) -> AsyncIterator[None]:
+        """The write lock, re-entrant for the task holding it."""
+        task = asyncio.current_task()
+        if self._writer is not None and self._writer is task:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        if self._write_lock is None:
+            self._write_lock = asyncio.Lock()
+        async with self._write_lock:
+            self._writer, self._depth = task, 1
+            try:
+                yield
+            finally:
+                self._depth = 0
+                self._writer = None
+                if self._db is not None and self._db.in_transaction:
+                    with contextlib.suppress(Exception):
+                        await self._db.rollback()
+
+    async def _commit(self) -> None:
+        """Commit -- unless an enclosing `transaction()` will."""
+        if self._depth <= 1:
+            await self.db.commit()
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Several writes as one: committed together, or rolled back together."""
+        async with self._writing():
+            outermost = self._depth == 1
+            try:
+                yield self.db
+            except BaseException:
+                if outermost:
+                    with contextlib.suppress(Exception):
+                        await self.db.rollback()
+                raise
+            if outermost:
+                await self.db.commit()
 
     async def open(self) -> SessionStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -527,13 +639,65 @@ class SessionStore:
         # archive loop's write races a live turn's and gets SQLITE_BUSY instantly
         # ("database is locked", observed live); with one, it waits its turn.
         await self._db.execute("PRAGMA busy_timeout=5000")
+        existing = await self._stored_version()
         await self._db.executescript(SCHEMA)
-        await self._db.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
-        await self._db.commit()
+        if existing is None:
+            # A fresh database: SCHEMA is already the latest shape.
+            await self._db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            await self._db.commit()
+        elif existing < SCHEMA_VERSION:
+            await self._migrate(existing)
         return self
+
+    async def _stored_version(self) -> int | None:
+        """The schema version recorded in this file, or None for a new database."""
+        assert self._db is not None
+        try:
+            async with self._db.execute("SELECT value FROM meta WHERE key = 'schema_version'") as cursor:
+                row = await cursor.fetchone()
+        except sqlite3.OperationalError:
+            return None  # no meta table: nothing was ever created here
+        if row is None:
+            # Tables but no version row predates the row's introduction: version 1.
+            async with self._db.execute(
+                "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='sessions'"
+            ) as cursor:
+                return 1 if _count(await cursor.fetchone()) else None
+        return int(row["value"])
+
+    async def _migrate(self, version: int) -> None:
+        """Bring an older database up to `SCHEMA_VERSION`, one step at a time.
+
+        `CREATE TABLE IF NOT EXISTS` could add tables and nothing else: a new column or
+        a widened CHECK silently did nothing on every existing database, which is why
+        `permission_events.reason` was frozen. Each step runs in its own transaction
+        after a `VACUUM INTO` copy of the file, so a failed step leaves the database
+        as it was and a backup beside it.
+        """
+        assert self._db is not None
+        backup = self.path.with_name(f"{self.path.name}.bak-v{version}")
+        if not backup.exists():
+            with contextlib.suppress(sqlite3.Error):
+                await self._db.execute("VACUUM INTO ?", (str(backup),))
+        while version < SCHEMA_VERSION:
+            step = SCHEMA_MIGRATIONS[version + 1]
+            await self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in _statements(step):
+                    await self._db.execute(statement)
+                await self._db.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
+                    (str(version + 1),),
+                )
+                await self._db.commit()
+            except BaseException:
+                await self._db.rollback()
+                raise
+            log.info("session database migrated to schema %d", version + 1)
+            version += 1
 
     async def close(self) -> None:
         if self._db is not None:
@@ -560,6 +724,7 @@ class SessionStore:
 
     # --- sessions ------------------------------------------------------------------
 
+    @_writes
     async def create_session(
         self,
         workdir: str | None = None,
@@ -588,7 +753,7 @@ class SessionStore:
                 session.profile,
             ),
         )
-        await self.db.commit()
+        await self._commit()
         return session
 
     async def get_session(self, session_id: str) -> Session | None:
@@ -615,6 +780,7 @@ class SessionStore:
             rows = await cursor.fetchall()
         return [_row_to_session(row) for row in rows]
 
+    @_writes
     async def touch_session(
         self, session_id: str, *, title: str | None = None, model: str | None = None
     ) -> None:
@@ -631,18 +797,21 @@ class SessionStore:
         await self.db.execute(
             f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", params
         )
-        await self.db.commit()
+        await self._commit()
 
+    @_writes
     async def delete_session(self, session_id: str) -> None:
         await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        await self.db.commit()
+        await self._commit()
 
+    @_writes
     async def archive_session(self, session_id: str) -> None:
         await self.db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
-        await self.db.commit()
+        await self._commit()
 
     # --- messages ------------------------------------------------------------------
 
+    @_writes
     async def add_message(self, session_id: str, message: Message) -> Message:
         message.session_id = session_id
         cursor = await self.db.execute(
@@ -679,7 +848,7 @@ class SessionStore:
             "UPDATE sessions SET updated_at = ? WHERE id = ?",
             (datetime.now(UTC).isoformat(), session_id),
         )
-        await self.db.commit()
+        await self._commit()
         return message
 
     async def get_messages(
@@ -737,6 +906,7 @@ class SessionStore:
                 by_id[row["message_id"]].stub = row["stub"]
         return messages
 
+    @_writes
     async def record_stubs(self, session_id: str, stubs: list[tuple[int, str, str, int]]) -> None:
         """Send these messages as a stub from now on. `(message_id, kind, stub, chars)`.
 
@@ -752,14 +922,15 @@ class SessionStore:
             " VALUES (?,?,?,?,?,?)",
             [(mid, session_id, kind, stub, chars, now) for mid, kind, stub, chars in stubs],
         )
-        await self.db.commit()
+        await self._commit()
 
+    @_writes
     async def clear_stubs(self, session_id: str) -> int:
         """Restore every stubbed message in a session. Returns how many."""
         cursor = await self.db.execute(
             "DELETE FROM message_stubs WHERE session_id = ?", (session_id,)
         )
-        await self.db.commit()
+        await self._commit()
         return int(cursor.rowcount or 0)
 
     async def stubbed_ids(self, session_id: str) -> set[int]:
@@ -780,6 +951,7 @@ class SessionStore:
             row = await cursor.fetchone()
         return int(row["last_message_id"]) if row else 0
 
+    @_writes
     async def set_archive_cursor(
         self, session_id: str, last_message_id: int, path: str = ""
     ) -> None:
@@ -797,7 +969,7 @@ class SessionStore:
             " path = excluded.path, exported_at = excluded.exported_at",
             (session_id, last_message_id, path, datetime.now(UTC).isoformat()),
         )
-        await self.db.commit()
+        await self._commit()
 
     async def messages_after(
         self, session_id: str, after_id: int, limit: int = 5000
@@ -875,6 +1047,7 @@ class SessionStore:
             row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
+    @_writes
     async def record_request_facts(self, message_id: int, facts: dict[str, str]) -> None:
         """Attach what produced this assistant message: thinking flag, tool digest."""
         if not message_id or not facts:
@@ -883,8 +1056,9 @@ class SessionStore:
             "INSERT OR REPLACE INTO request_facts (message_id, key, value) VALUES (?, ?, ?)",
             [(message_id, key, value) for key, value in facts.items()],
         )
-        await self.db.commit()
+        await self._commit()
 
+    @_writes
     async def save_todos(self, session_id: str, items: list[tuple[str, str]]) -> None:
         """Replace the session's task list. Called on every todo mutation.
 
@@ -900,7 +1074,7 @@ class SessionStore:
                 "INSERT INTO todos (session_id, position, text, state) VALUES (?, ?, ?, ?)",
                 [(session_id, i, text, state) for i, (text, state) in enumerate(items)],
             )
-            await self.db.commit()
+            await self._commit()
         except sqlite3.IntegrityError:
             log.debug("todos not persisted: no session row for %s", session_id)
 
@@ -913,6 +1087,7 @@ class SessionStore:
         rows = await cursor.fetchall()
         return [(row[0], row[1]) for row in rows]
 
+    @_writes
     async def add_plan(
         self,
         session_id: str,
@@ -938,12 +1113,13 @@ class SessionStore:
                     now if status != "proposed" else None,
                 ),
             )
-            await self.db.commit()
+            await self._commit()
             return int(cursor.lastrowid or 0)
         except sqlite3.IntegrityError:
             log.debug("plan not recorded: no session row for %s", session_id)
             return 0
 
+    @_writes
     async def set_plan_status(self, plan_id: int, status: str) -> None:
         if not plan_id:
             return
@@ -951,7 +1127,7 @@ class SessionStore:
             "UPDATE plans SET status = ?, decided_at = ? WHERE id = ?",
             (status, datetime.now(UTC).isoformat(), plan_id),
         )
-        await self.db.commit()
+        await self._commit()
 
     async def active_plan(self, session_id: str) -> tuple[int, str, str] | None:
         """The newest approved plan as ``(id, title, body)``, or None."""
@@ -963,6 +1139,7 @@ class SessionStore:
         row = await cursor.fetchone()
         return (row[0], row[1], row[2]) if row else None
 
+    @_writes
     async def begin_compaction(self, session_id: str, trigger: str) -> int:
         """Open a compaction record and return its id. Committed before the work starts."""
         cursor = await self.db.execute(
@@ -970,9 +1147,10 @@ class SessionStore:
             "VALUES (?, ?, ?)",
             (session_id, trigger, datetime.now(UTC).isoformat()),
         )
-        await self.db.commit()
+        await self._commit()
         return int(cursor.lastrowid or 0)
 
+    @_writes
     async def finish_compaction(
         self,
         run_id: int,
@@ -996,7 +1174,7 @@ class SessionStore:
                 messages_before, messages_after, summary_chars, error, run_id,
             ),
         )
-        await self.db.commit()
+        await self._commit()
 
     async def interrupted_compactions(self, session_id: str) -> list[int]:
         """Compaction records opened and never closed -- a crash mid-operation."""
@@ -1006,6 +1184,7 @@ class SessionStore:
         )
         return [int(row[0]) for row in await cursor.fetchall()]
 
+    @_writes
     async def flag_messages(self, message_ids: list[int], flag: str) -> None:
         """Record why rows were hidden (e.g. TRIMMED_FLAG) -- new rows in the
         existing message_flags table, zero schema change."""
@@ -1015,8 +1194,9 @@ class SessionStore:
             "INSERT OR IGNORE INTO message_flags (message_id, flag) VALUES (?, ?)",
             [(mid, flag) for mid in message_ids],
         )
-        await self.db.commit()
+        await self._commit()
 
+    @_writes
     async def hide_messages(self, message_ids: list[int]) -> None:
         """Mark messages invisible to the model, keeping them in the transcript.
 
@@ -1029,7 +1209,7 @@ class SessionStore:
         await self.db.execute(
             f"UPDATE messages SET hidden = 1 WHERE id IN ({placeholders})", message_ids
         )
-        await self.db.commit()
+        await self._commit()
 
     async def search(
         self, query: str, limit: int = 20, session_id: str | None = None
@@ -1077,6 +1257,7 @@ class SessionStore:
 
     # --- checkpoints ----------------------------------------------------------------
 
+    @_writes
     async def add_checkpoint(
         self,
         session_id: str,
@@ -1100,7 +1281,7 @@ class SessionStore:
                 datetime.now(UTC).isoformat(),
             ),
         )
-        await self.db.commit()
+        await self._commit()
         return int(cursor.lastrowid or 0)
 
     async def list_checkpoints(
@@ -1130,11 +1311,12 @@ class SessionStore:
             row = await cursor.fetchone()
         return _row_to_checkpoint(row) if row else None
 
+    @_writes
     async def mark_checkpoint_restored(self, checkpoint_id: int) -> None:
         await self.db.execute(
             "UPDATE checkpoints SET restored = 1 WHERE id = ?", (checkpoint_id,)
         )
-        await self.db.commit()
+        await self._commit()
 
     # --- durable inbox -------------------------------------------------------------
 
@@ -1157,6 +1339,7 @@ class SessionStore:
             status=InboxStatus.EXECUTING,
         )
 
+    @_writes
     async def _admit(
         self,
         session_id: str,
@@ -1175,9 +1358,10 @@ class SessionStore:
                 datetime.now(UTC).isoformat(),
             ),
         )
-        await self.db.commit()
+        await self._commit()
         return int(cursor.lastrowid or 0)
 
+    @_writes
     async def complete_entry(
         self, entry_id: int, result: str | None = None, failed: bool = False
     ) -> None:
@@ -1190,10 +1374,11 @@ class SessionStore:
                 entry_id,
             ),
         )
-        await self.db.commit()
+        await self._commit()
 
     # --- permission audit ------------------------------------------------------------
 
+    @_writes
     async def record_digest(
         self,
         session_id: str,
@@ -1212,7 +1397,7 @@ class SessionStore:
                 facts_added, proposals, error,
             ),
         )
-        await self.db.commit()
+        await self._commit()
 
     async def digest_for(self, session_id: str) -> SessionDigest | None:
         async with self.db.execute(
@@ -1227,6 +1412,7 @@ class SessionStore:
             proposals=int(row["proposals"]), error=row["error"],
         )
 
+    @_writes
     async def record_usage(self, usage: UsageRecord) -> None:
         """One provider completion. Best-effort, like the permission audit."""
         try:
@@ -1241,7 +1427,7 @@ class SessionStore:
                     usage.outcome,
                 ),
             )
-            await self.db.commit()
+            await self._commit()
         except aiosqlite.Error as exc:
             log.debug("usage not recorded for %s: %s", usage.session_id, exc)
 
@@ -1380,6 +1566,7 @@ class SessionStore:
             top_failures=rank(failures),
         )
 
+    @_writes
     async def record_permission_event(
         self, event: Any, *, parent_session_id: str | None = None
     ) -> None:
@@ -1408,7 +1595,7 @@ class SessionStore:
                     event.detail,
                 ),
             )
-            await self.db.commit()
+            await self._commit()
         except aiosqlite.IntegrityError as exc:
             log.debug("permission event not recorded for %s: %s", session_id, exc)
 
@@ -1438,6 +1625,7 @@ class SessionStore:
             rows = await cursor.fetchall()
         return [_row_to_entry(row) for row in rows]
 
+    @_writes
     async def abandon_entries(self, entry_ids: list[int]) -> None:
         """Mark interrupted entries as abandoned so recovery is not offered twice."""
         if not entry_ids:
@@ -1447,7 +1635,7 @@ class SessionStore:
             f"UPDATE durable_inbox SET status = ?, completed_at = ? WHERE id IN ({placeholders})",
             [InboxStatus.ABANDONED.value, datetime.now(UTC).isoformat(), *entry_ids],
         )
-        await self.db.commit()
+        await self._commit()
 
     async def command_timings(
         self, workdir: str, limit: int = 500
@@ -1502,6 +1690,7 @@ class SessionStore:
                     rows.append((command, elapsed, not killed))
         return rows
 
+    @_writes
     async def prune_inbox(self, session_id: str | None = None, keep_days: int = 7) -> int:
         """Delete settled entries older than ``keep_days``; every session by default.
 
@@ -1529,7 +1718,7 @@ class SessionStore:
             where = "session_id = ? AND " + where
             params.insert(0, session_id)
         cursor = await self.db.execute(f"DELETE FROM durable_inbox WHERE {where}", params)
-        await self.db.commit()
+        await self._commit()
         return cursor.rowcount or 0
 
     async def inbox_stats(self, session_id: str) -> dict[str, int]:

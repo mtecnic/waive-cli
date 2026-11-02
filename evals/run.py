@@ -174,13 +174,14 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
         tokens_out: int | None = None
         tokens_in: int | None = None
         try:
-            session, actor, _ = await runtime.start_session(model_ref=model)
+            session, actor, agent_loop = await runtime.start_session(model_ref=model)
             renderer = HeadlessRenderer(console=console, quiet=True)
             if task.goal_until is not None:
                 # Multi-turn: the same GoalRunner the CLI's `ramp goal --until` uses,
                 # verified by the shell command between turns. task.check() below is
                 # still the on-disk truth -- the goal loop's own verdict is not trusted.
                 from ramp.agent.goal import GoalRunner, TurnResult
+                from ramp.agent.loop import persistent_doom
                 from ramp.cli.loop import CommandCheck
 
                 async def one_turn(prompt: str) -> TurnResult:
@@ -192,14 +193,15 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
                     )
 
                 check_cmd = CommandCheck(command=task.goal_until, workdir=workdir)
-                await asyncio.wait_for(
-                    GoalRunner(
-                        runner=one_turn,
-                        verify=check_cmd.run,
-                        max_turns=task.goal_turns,
-                    ).run(task.prompt),
-                    timeout=task.max_seconds,
-                )
+                with persistent_doom(agent_loop):
+                    await asyncio.wait_for(
+                        GoalRunner(
+                            runner=one_turn,
+                            verify=check_cmd.run,
+                            max_turns=task.goal_turns,
+                        ).run(task.prompt),
+                        timeout=task.max_seconds,
+                    )
             else:
                 await asyncio.wait_for(
                     renderer.run(actor, task.prompt), timeout=task.max_seconds

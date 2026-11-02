@@ -206,11 +206,11 @@ step "Building the environment ($BACKEND)"
 
 if [ "$BACKEND" = "uv" ]; then
     ok "uv $(uv --version | awk '{print $2}')"
-    if [ "$WANT_DEV" = 1 ]; then
-        uv sync --extra dev
-    else
-        uv sync
-    fi
+    EXTRAS=""
+    [ "$WANT_DEV" = 1 ] && EXTRAS="$EXTRAS --extra dev"
+    [ "$WANT_BROWSER" = 1 ] && EXTRAS="$EXTRAS --extra browser"
+    # shellcheck disable=SC2086 -- word splitting is the point
+    uv sync $EXTRAS
 else
     if [ ! -d "$VENV" ]; then
         # A half-built venv is worse than none: the next run sees the directory, skips
@@ -222,7 +222,9 @@ else
     fi
     "$VENV/bin/python" -m pip install --quiet --upgrade pip
     if [ "$WANT_DEV" = 1 ]; then
-        "$VENV/bin/python" -m pip install -e '.[dev]'
+        "$VENV/bin/python" -m pip install -e '.[dev,browser]'
+    elif [ "$WANT_BROWSER" = 1 ]; then
+        "$VENV/bin/python" -m pip install -e '.[browser]'
     else
         "$VENV/bin/python" -m pip install -e .
     fi

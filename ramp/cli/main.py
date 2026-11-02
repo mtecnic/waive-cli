@@ -281,6 +281,7 @@ async def _run_agent(
     from ramp.cli.jsonl import JsonRenderer
     from ramp.cli.loop import CommandCheck, run_until
     from ramp.context.references import expand
+    from ramp.session.events import WIRE_SCHEMA
 
     overrides: dict[str, object] = {}
     if mode is not None and not plan_mode:
@@ -356,6 +357,7 @@ async def _run_agent(
             renderer.emit(
                 {
                     "type": "session",
+                    "schema_version": WIRE_SCHEMA,
                     "session_id": session.id,
                     "model": session.model or model or "",
                     "workdir": str(runtime.workdir),
@@ -405,13 +407,16 @@ async def _run_agent(
             mark = "[green]✓[/]" if passed else "[yellow]✗[/]"
             human.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
 
-        outcome = await run_until(
-            expansion.prompt,
-            check,
-            one_attempt,
-            max_attempts=attempts,
-            on_attempt=report,
-        )
+        from ramp.agent.loop import persistent_doom
+
+        with persistent_doom(agent_loop):
+            outcome = await run_until(
+                expansion.prompt,
+                check,
+                one_attempt,
+                max_attempts=attempts,
+                on_attempt=report,
+            )
         await actor.stop()
 
         if isinstance(renderer, JsonRenderer):
@@ -1867,6 +1872,9 @@ def goal(
     plateau: Annotated[
         int, typer.Option("--plateau", help="Stop after this many turns without improvement")
     ] = 3,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Newline-delimited JSON events on stdout (docs/EVENTS.md)")
+    ] = False,
 ) -> None:
     """Work toward a goal across many turns until it is done or the budget runs out.
 
@@ -1883,7 +1891,7 @@ def goal(
         console.print("[red]give it a goal[/]")
         raise typer.Exit(2)
     options = _metric_options(metric, minimize, maximize, target, plateau)
-    _run(_goal(goal_text, turns, until, model, workdir, yes, options))
+    _run(_goal(goal_text, turns, until, model, workdir, yes, options, json_output=json_output))
 
 
 @dataclass(slots=True)
@@ -1926,6 +1934,8 @@ async def _goal(
     workdir: Path | None,
     assume_yes: bool,
     metric: MetricOptions | None = None,
+    *,
+    json_output: bool = False,
 ) -> None:
     from ramp.agent.checkpoint import GitCheckpointer
     from ramp.agent.goal import GoalRunner, GoalTurn, TurnResult
@@ -1937,16 +1947,28 @@ async def _goal(
         MetricLoop,
         guarded_paths,
     )
+    from ramp.cli.jsonl import JsonRenderer
     from ramp.cli.loop import CommandCheck
+    from ramp.session.events import WIRE_SCHEMA
 
+    # With --json, stdout is the event stream and everything human goes to stderr.
+    say = Console(stderr=True) if json_output else console
     runtime = await Runtime.create(workdir=workdir)
-    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    runtime.set_confirm_handler(make_confirm_handler(say, assume_yes=assume_yes))
     if sys.stdin.isatty():
-        runtime.set_ask_handler(make_ask_handler(console))
+        runtime.set_ask_handler(make_ask_handler(say))
 
     try:
-        session, actor, _ = await runtime.start_session(model_ref=model)
-        renderer = HeadlessRenderer(console=console)
+        session, actor, agent_loop = await runtime.start_session(model_ref=model)
+        renderer: HeadlessRenderer | JsonRenderer = (
+            JsonRenderer(quiet=True) if json_output else HeadlessRenderer(console=console)
+        )
+        if isinstance(renderer, JsonRenderer):
+            renderer.emit({
+                "type": "session", "schema_version": WIRE_SCHEMA, "session_id": session.id,
+                "model": session.model or model or "", "workdir": str(runtime.workdir),
+                "version": __version__, "plan": False,
+            })
         check = CommandCheck(command=until, workdir=runtime.workdir) if until else None
 
         loop: MetricLoop | None = None
@@ -1956,7 +1978,7 @@ async def _goal(
                 GitCheckpointer(runtime.workdir), store=runtime.store, session_id=session.id
             )
             if not await keeper.available():
-                console.print(
+                say.print(
                     "[red]--metric needs a git repository: it reverts turns that made the number worse[/]"
                 )
                 raise typer.Exit(2)
@@ -1975,14 +1997,14 @@ async def _goal(
             try:
                 baseline = await loop.baseline()
             except MetricError as exc:
-                console.print(f"[red]{exc}[/]")
+                say.print(f"[red]{exc}[/]")
                 raise typer.Exit(2) from None
 
-        console.print(f"[bold]goal:[/] {goal_text}")
+        say.print(f"[bold]goal:[/] {goal_text}")
         if metric is not None:
             assert loop is not None
             sign = "≤" if metric.direction == "minimize" else "≥"
-            console.print(
+            say.print(
                 f"[dim]up to {turns} turns · {metric.direction} `{metric.command}` · "
                 f"baseline {baseline:g}"
                 + (f" · target {sign} {metric.target:g}" if metric.target is not None else "")
@@ -1991,7 +2013,7 @@ async def _goal(
                 + "[/]\n"
             )
         else:
-            console.print(
+            say.print(
                 f"[dim]up to {turns} turns · "
                 + (f"until `{until}` passes" if until else "judged each turn")
                 + "[/]\n"
@@ -2006,10 +2028,19 @@ async def _goal(
             )
 
         def report(turn: GoalTurn) -> None:
+            if isinstance(renderer, JsonRenderer):
+                renderer.emit({
+                    "type": "goal_turn", "number": turn.number, "verified": turn.verified,
+                    "text": turn.text, "files_changed": list(turn.files_changed),
+                    "metric": (
+                        {"value": turn.metric.value, "kept": turn.metric.kept}
+                        if turn.metric is not None else None
+                    ),
+                })
             if turn.metric is not None and loop is not None and loop.history is not None:
                 colour = "green" if turn.metric.kept else "yellow"
                 best = loop.history
-                console.print(
+                say.print(
                     f"[dim]— turn {turn.number} · [{colour}]{turn.metric.describe()}[/{colour}]"
                     f" (best {best.best:g} at turn {best.best_turn}) —[/]"
                 )
@@ -2019,32 +2050,37 @@ async def _goal(
                 if turn.verified is None
                 else (" [green]verified[/]" if turn.verified else " [yellow]not yet[/]")
             )
-            console.print(f"[dim]— turn {turn.number}{mark} —[/]")
+            say.print(f"[dim]— turn {turn.number}{mark} —[/]")
+
+        from ramp.agent.loop import persistent_doom
 
         try:
-            outcome = await GoalRunner(
-                runner=one_turn,
-                verify=(check.run if check else None),
-                max_turns=turns,
-                on_turn=report,
-                metric=loop,
-            ).run(goal_text)
+            with persistent_doom(agent_loop):
+                outcome = await GoalRunner(
+                    runner=one_turn,
+                    verify=(check.run if check else None),
+                    max_turns=turns,
+                    on_turn=report,
+                    metric=loop,
+                ).run(goal_text)
         except asyncio.CancelledError:
             if loop is not None:
                 # Stop the actor first: reverting under a running tool would race it.
                 await actor.request_cancel()
                 await actor.stop()
                 await loop.settle()
-                console.print("[yellow]cancelled; the tree is at the best state measured[/]")
+                say.print("[yellow]cancelled; the tree is at the best state measured[/]")
             raise
 
         await actor.stop()
 
+        if isinstance(renderer, JsonRenderer):
+            renderer.summary(turns=len(outcome.turns), until_ok=outcome.succeeded)
         colour = "green" if outcome.succeeded else "yellow"
-        console.print(f"\n[{colour}]{outcome.summary()}[/]")
-        console.print(f"[dim]{outcome.seconds:.0f}s[/]")
+        say.print(f"\n[{colour}]{outcome.summary()}[/]")
+        say.print(f"[dim]{outcome.seconds:.0f}s[/]")
         if keeper is not None and keeper.baseline_row_id is not None:
-            console.print(
+            say.print(
                 f"[dim]back to where the loop started: ramp undo {keeper.baseline_row_id}[/]"
             )
         if not outcome.succeeded:

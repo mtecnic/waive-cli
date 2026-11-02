@@ -7,7 +7,7 @@ under cron, or behind a TUI without changing the loop.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 from ramp.error.types import LLMError, ToolError
@@ -211,6 +211,54 @@ EVENT_NAMES: dict[type, str] = {
 }
 
 
+#: The version of the `ramp run --json` / `ramp serve` wire format. Bumped only for an
+#: incompatible change: a field removed or renamed, or a meaning changed. A new field or
+#: a new event type is compatible -- consumers ignore what they do not know.
+WIRE_SCHEMA = 1
+
+#: Exactly the fields each event carries on the wire, in order. Explicit rather than
+#: `asdict`: a field added to a dataclass for the UI used to become public API the
+#: moment it existed. `tests/test_wire_schema.py` fails until every new dataclass field
+#: is either listed here or named in `WIRE_OMITTED`.
+WIRE_FIELDS: dict[str, tuple[str, ...]] = {
+    "session_ready": (
+        "session_id", "model", "project_truncated", "skill_count", "memory_entries",
+        "tools", "ignore_active", "hooks", "archive_pending", "recovered", "project_trust",
+    ),
+    "hook": ("event", "tool_name", "blocked", "output"),
+    "turn_start": ("session_id", "iteration", "model"),
+    "text_delta": ("text",),
+    "reasoning_delta": ("text",),
+    "tool_call": ("call_id", "name", "arguments"),
+    "tool_result": ("call_id", "name", "is_error", "content", "paths", "metadata", "duration_ms"),
+    "permission": ("action", "resource", "tool_name", "allowed", "prompted", "reason", "findings"),
+    "compaction": ("messages_before", "messages_after", "tokens_before", "tokens_after", "method"),
+    "doom_loop": ("tool_name", "repeat_count"),
+    "checkpoint": ("ref", "files_tracked"),
+    "turn_complete": (
+        "session_id", "text", "iterations", "prompt_tokens", "completion_tokens",
+        "duration_ms", "context_used", "context_window", "context_measured",
+        "files_changed", "hit_iteration_limit",
+    ),
+    "turn_cancelled": ("session_id", "reason"),
+    "error": ("kind", "message", "provider", "status_code", "retry_after", "fatal"),
+    "status": ("text", "level"),
+}
+#: Dataclass fields deliberately kept off the wire, with the reason in a comment.
+WIRE_OMITTED: dict[str, frozenset[str]] = {
+    # The result object is flattened into its own fields above.
+    "tool_result": frozenset({"result"}),
+    # The exception is rendered as kind/message/provider/status_code/retry_after.
+    "error": frozenset({"error"}),
+}
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, tuple):
+        return list(value)
+    return value
+
+
 def to_wire(event: SessionEvent) -> dict[str, Any]:
     """One event as a JSON-ready dict with a stable ``type``.
 
@@ -222,8 +270,7 @@ def to_wire(event: SessionEvent) -> dict[str, Any]:
     name = EVENT_NAMES[type(event)]
     if isinstance(event, ToolResultEvent):
         result = event.result
-        return {
-            "type": name,
+        flat = {
             "call_id": event.call_id,
             "name": event.name,
             "is_error": result.is_error,
@@ -232,11 +279,11 @@ def to_wire(event: SessionEvent) -> dict[str, Any]:
             "metadata": result.metadata,
             "duration_ms": event.duration_ms,
         }
+        return {"type": name, **{key: flat[key] for key in WIRE_FIELDS[name]}}
     if isinstance(event, ErrorEvent):
         error = event.error
         kind = getattr(getattr(error, "kind", None), "value", None) or type(error).__name__
-        return {
-            "type": name,
+        flat = {
             "kind": kind,
             "message": str(error),
             "provider": getattr(error, "provider", None),
@@ -244,4 +291,5 @@ def to_wire(event: SessionEvent) -> dict[str, Any]:
             "retry_after": getattr(error, "retry_after", None),
             "fatal": event.fatal,
         }
-    return {"type": name, **asdict(event)}
+        return {"type": name, **{key: flat[key] for key in WIRE_FIELDS[name]}}
+    return {"type": name, **{key: _plain(getattr(event, key)) for key in WIRE_FIELDS[name]}}

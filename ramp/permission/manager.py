@@ -89,6 +89,7 @@ WIDENABLE: frozenset[FindingKind] = frozenset({FindingKind.DESTRUCTIVE, FindingK
 REASONS: tuple[str, ...] = (
     "preset_allow", "preset_deny", "rule_match", "session_grant", "user_allowed",
     "user_denied", "no_handler", "non_interactive", "risk_finding", "hook_blocked",
+    "reviewer_veto",
 )
 
 

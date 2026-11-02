@@ -1342,8 +1342,11 @@ class RampApp(App[None]):
 
         async def drive() -> None:
             nonlocal cancelled
+            from ramp.agent.loop import persistent_doom
+
             try:
-                outcome = await runner.run(goal)
+                with persistent_doom(self.loop):
+                    outcome = await runner.run(goal)
             except asyncio.CancelledError:
                 cancelled = True
                 await self.write("goal loop cancelled", "warning")

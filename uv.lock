@@ -1041,7 +1041,6 @@ dependencies = [
     { name = "croniter" },
     { name = "httpx" },
     { name = "jedi" },
-    { name = "playwright" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -1054,8 +1053,12 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+browser = [
+    { name = "playwright" },
+]
 dev = [
     { name = "mypy" },
+    { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-randomly" },
@@ -1082,7 +1085,8 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.3.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = "==1.36.0" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = "==1.36.0" },
-    { name = "playwright", specifier = "==1.62.0" },
+    { name = "playwright", marker = "extra == 'browser'", specifier = "==1.62.0" },
+    { name = "playwright", marker = "extra == 'dev'", specifier = "==1.62.0" },
     { name = "pydantic", specifier = "==2.13.4" },
     { name = "pydantic-settings", specifier = "==2.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.1.1" },
@@ -1099,7 +1103,7 @@ requires-dist = [
     { name = "types-pyyaml", marker = "extra == 'dev'" },
     { name = "typing-extensions", specifier = "==4.16.0" },
 ]
-provides-extras = ["dev", "keyring", "otel"]
+provides-extras = ["browser", "dev", "keyring", "otel"]
 
 [[package]]
 name = "requests"

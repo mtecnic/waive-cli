@@ -8,6 +8,28 @@ behind each entry and the reference it was modelled on.
 ## [Unreleased]
 
 ### Added
+- `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
+  `run()`, and a one-shot `ramp.sdk.run()`. Events are the `--json` dicts.
+- A versioned event stream: `schema_version` on the opening `session` line, `seq` and
+  `ts` on every line, an explicit field list per event type (a dataclass field no
+  longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
+  code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
+- `ramp.testing.scripted`: the scripted model server the tests use, importable.
+
+### Changed
+- Playwright is the `browser` extra, not a dependency. `./scripts/install.sh --browser`
+  installs it; the browser tool says how when it is missing.
+- The session store serialises writes: each write method runs under one lock as a
+  transaction, `store.transaction()` groups several, and anything a failed write left
+  uncommitted is rolled back instead of riding along on the next writer's commit.
+  Compaction's summary and the hiding of what it replaced are one transaction.
+- The database schema migrates. `schema_version` is read; older files are upgraded one
+  step at a time after a `VACUUM INTO` backup beside the database. Schema 2 widens the
+  permission audit's reasons (`reviewer_veto`).
+- A goal or `--until` run keeps one loop detector across its turns, so the same failure
+  in every turn is noticed; an interactive session still starts each turn fresh.
+
+### Added
 - **A sandbox under the model's shell commands** (`ramp/sandbox/`, `sandbox.*`). On by
   default where it can run: bubblewrap on Linux, `sandbox-exec` on macOS. Writes are
   confined to the workspace (plus a writer worktree's shared `.git`), the session

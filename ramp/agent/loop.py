@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -231,6 +231,10 @@ class AgentLoop:
     #: number: a model that ignored the short nudge needs the specifics.
     doom_thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS
     doom_window: int = 8
+    #: A detector shared across turns, set for the length of a goal or `--until` run
+    #: (`persistent_doom`). None: each turn gets its own, as an interactive session
+    #: wants -- the user's next message is a new subject.
+    doom: DoomLoopDetector | None = None
 
     async def recover(self, session_id: str) -> list[str]:
         """Report tool calls interrupted by a crash, and settle them.
@@ -283,9 +287,11 @@ class AgentLoop:
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
-        doom = DoomLoopDetector(
-            thresholds=self.doom_thresholds, window=self.doom_window
-        )
+        if self.doom is not None:
+            doom = self.doom
+            doom.new_turn()
+        else:
+            doom = DoomLoopDetector(thresholds=self.doom_thresholds, window=self.doom_window)
 
         async with telemetry.span("turn", session=session_id) as turn_span:
             hooks = self.tool_context.hooks
@@ -1490,10 +1496,13 @@ class AgentLoop:
             )
             return False
 
-        await self.store.add_message(
-            session_id, summary_message(outcome.summary, self.tool_context.scratch_dir)
-        )
-        await self.store.hide_messages(outcome.hidden_ids)
+        # One transaction: a crash between the two left the summary *and* everything it
+        # replaced visible, so the next request carried both.
+        async with self.store.transaction():
+            await self.store.add_message(
+                session_id, summary_message(outcome.summary, self.tool_context.scratch_dir)
+            )
+            await self.store.hide_messages(outcome.hidden_ids)
         await self.store.finish_compaction(
             run_id,
             model=call.model if call else None,
@@ -1533,6 +1542,21 @@ class AgentLoop:
         correctly, mid-thought, is not a gate.
         """
         return stats.extensions < self.max_extensions and self.auto_extend
+
+
+@contextlib.contextmanager
+def persistent_doom(loop: AgentLoop | None) -> Iterator[None]:
+    """One loop detector for every turn of a goal or `--until` run, then back to one
+    per turn. Safe with no loop (callers that only have an actor)."""
+    if loop is None:
+        yield
+        return
+    previous = loop.doom
+    loop.doom = DoomLoopDetector(thresholds=loop.doom_thresholds, window=loop.doom_window)
+    try:
+        yield
+    finally:
+        loop.doom = previous
 
 
 def _delegates_writes(call: ToolCall) -> bool:

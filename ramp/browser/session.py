@@ -158,7 +158,8 @@ class BrowserSession:
                 install.missing(
                     "playwright",
                     "the browser tool",
-                    "playwright install chromium   # ~150 MB, once",
+                    "playwright install chromium   # ~150 MB, once"
+                    " (or reinstall with ./scripts/install.sh --browser, or pip install 'ramp[browser]')",
                 )
             ) from exc
 

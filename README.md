@@ -54,7 +54,8 @@ People running OpenAI-compatible servers on a desk or a LAN — vLLM, llama.cpp,
 LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 is the
 comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
 ramp is built and tested; macOS works; Windows runs under WSL. The event stream
-(`ramp run --json`) is the integration surface for scripts and CI.
+(`ramp run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
+the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding.
 
 ## Quick start
 
@@ -323,6 +324,34 @@ TUI, `/model 192.0.2.42` borrows a model from another box for one session withou
 touching your config.
 
 Worked examples: [providers](examples/providers/), [first-run](examples/first-run/).
+
+## Embedding ramp
+
+`ramp.sdk` runs the same agent loop from Python. Events are the dicts `ramp run --json`
+prints, so one parser serves the CLI and the library:
+
+```python
+import asyncio
+from ramp.sdk import Session
+
+async def main() -> None:
+    async with Session.open("path/to/repo", mode="auto") as session:
+        async for event in session.stream("add a --verbose flag"):
+            if event["type"] == "text_delta":
+                print(event["text"], end="")
+        result = await session.run("now write its test")
+        print(result.outcome, result.files_changed)
+
+asyncio.run(main())
+```
+
+`approve=` answers permission questions: `True`, `False` (an unattended run), or a
+function of the request. `ramp.sdk.run(prompt, workdir)` is the one-shot form, and
+`ramp.testing.scripted` drives a session with no model at all. The stream's format is
+versioned (`schema_version` on the opening line) and every field is listed in
+[docs/EVENTS.md](docs/EVENTS.md); a test fails when the two disagree. The browser tool
+is an extra (`pip install 'ramp[browser]'`, or `./scripts/install.sh --browser`), so
+embedding ramp does not pull in Playwright.
 
 ## Working toward a number
 
@@ -987,7 +1016,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 - The [Model Context Protocol](https://modelcontextprotocol.io) specification, which originated at Anthropic, is what `ramp mcp` speaks to external servers.
 - [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
 - The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
-- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi, playwright.
+- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi; playwright in the `browser` extra.
 
 `COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by feature, and `ARCH.md` credits each design principle to its source.
 
