@@ -250,6 +250,123 @@ def run(
     )
 
 
+@app.command()
+def review(
+    base: Annotated[
+        str | None, typer.Option("--base", help="Review the change since this ref (default: origin's default branch)")
+    ] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the review as JSON")] = False,
+    post_review: Annotated[
+        bool, typer.Option("--post", help="Post it as a review on this branch's pull request (needs gh)")
+    ] = False,
+    pr: Annotated[int | None, typer.Option("--pr", help="The pull request to post to")] = None,
+    fail_on: Annotated[
+        str, typer.Option("--fail-on", help="Exit 1 when a finding is at least: high | medium | low | never")
+    ] = "never",
+) -> None:
+    """Review the current branch with the local model, read-only, and print or post it."""
+    if fail_on not in ("high", "medium", "low", "never"):
+        console.print("[red]--fail-on takes high, medium, low or never[/]")
+        raise typer.Exit(2)
+    _run(_review(base, model, workdir, json_output, post_review, pr, fail_on))
+
+
+async def _review(
+    base: str | None,
+    model: str | None,
+    workdir: Path | None,
+    json_output: bool,
+    post_review: bool,
+    pr: int | None,
+    fail_on: str,
+) -> None:
+    from ramp.cli import review as reviewing
+
+    err = Console(stderr=True)
+    root = (workdir or Path.cwd()).resolve()
+    try:
+        base, diff = reviewing.collect_diff(root, base)
+    except reviewing.ReviewError as exc:
+        err.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    if not diff.strip():
+        err.print(f"[dim]nothing to review against {base}[/]")
+        return
+
+    runtime = await Runtime.create(workdir=root, non_interactive=True)
+    try:
+        # Plan mode: every mutating tool is withheld, so a review cannot change the
+        # code it is reviewing, whatever the model decides to try.
+        runtime.enter_plan(None)
+        runtime.set_confirm_handler(make_confirm_handler(err, assume_yes=False))
+        _session, actor, _loop = await runtime.start_session(model_ref=model)
+        renderer = HeadlessRenderer(console=err, quiet=True)
+        text = await renderer.run(actor, reviewing.prompt_for(base, diff))
+        await actor.stop()
+    finally:
+        await runtime.aclose()
+
+    try:
+        result = reviewing.parse(text, base)
+    except reviewing.ReviewError as exc:
+        err.print(f"[red]{exc}[/]\n{text[:2000]}")
+        raise typer.Exit(1) from None
+
+    if json_output:
+        sys.stdout.write(json.dumps(result.to_json(), indent=2) + "\n")
+    else:
+        console.print(reviewing.markdown(result), markup=False, highlight=False)
+    if post_review:
+        try:
+            url = reviewing.post(result, root, pr=pr)
+        except (reviewing.ReviewError, FileNotFoundError) as exc:
+            err.print(f"[red]could not post: {exc}[/]")
+            raise typer.Exit(1) from None
+        err.print(f"[green]posted[/] {url}")
+    worst = result.worst()
+    order = {"high": 0, "medium": 1, "low": 2}
+    if fail_on != "never" and worst is not None and order[worst] <= order[fail_on]:
+        raise typer.Exit(1)
+
+
+@app.command(name="fix-ci")
+def fix_ci(
+    log: Annotated[str, typer.Option("--log", help="The failing CI log: a file, or - for stdin")] = "-",
+    until: Annotated[
+        str | None, typer.Option("--until", help="The check that must pass, e.g. 'pytest -q'")
+    ] = None,
+    attempts: Annotated[int, typer.Option("--attempts", help="Max --until attempts")] = 3,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    mode: Annotated[str, typer.Option("--mode", help="plan | manual | normal | auto")] = "auto",
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Fix a failing CI run from its log. Unattended by default: --mode auto."""
+    text = sys.stdin.read() if log == "-" else Path(log).read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        console.print("[red]the log is empty[/]")
+        raise typer.Exit(2)
+    lines = text.splitlines()
+    tail = "\n".join(lines[-400:])[-30_000:]
+    cut = f"(the last {len(tail.splitlines())} of {len(lines)} lines)" if len(lines) > 400 else ""
+    prompt = (
+        f"A CI run failed. Its log {cut}:\n\n```\n{tail}\n```\n\nFind the cause in this "
+        "repository and fix it. Reproduce the failure locally first if you can, change only "
+        "what the failure needs, and do not skip, disable or loosen a test to make it pass."
+        + (f" The fix is done when `{until}` passes." if until else "")
+    )
+    resolved, plan, landing = _resolve_mode(mode, auto=False, safe=False, plan=False)
+    _run(
+        _run_agent(
+            prompt, model, None, workdir, None, False, False, False, plan,
+            mode=resolved, until=until, attempts=attempts, plan_landing=landing,
+            json_output=json_output,
+        )
+    )
+
+
 def _report_listeners(runtime: Runtime) -> None:
     """After `aclose`: what a command left listening that is still up."""
     for listener in runtime.listeners_left:

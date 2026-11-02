@@ -55,7 +55,9 @@ LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 i
 comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
 ramp is built and tested; macOS works; Windows runs under WSL. The event stream
 (`ramp run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
-the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding.
+the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding. A GitHub
+Action (`action.yml`, [docs/github-action.md](docs/github-action.md)) runs tasks,
+reviews pull requests and fixes failing runs.
 
 ## Quick start
 
@@ -542,7 +544,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 21 top-level commands and 8 groups, 55 leaves in all. `ramp --version` prints
+The CLI is 23 top-level commands and 8 groups, 57 leaves in all. `ramp --version` prints
 the version.
 
 | Command | What it does | Example |
@@ -551,6 +553,8 @@ the version.
 | `ramp tui` | Launch the interactive terminal UI | `ramp tui --plan` |
 | `ramp continue` | Resume the most recent session | `ramp continue "now add a test"` |
 | `ramp goal` | Work toward a goal across many turns | `ramp goal "make CI green" --turns 20` |
+| `ramp review` | Review the current branch, read-only; print or post it | `ramp review --base origin/main --post` |
+| `ramp fix-ci` | Fix a failing CI run from its log | `ramp fix-ci --log test.log --until "pytest -q"` |
 | `ramp watch` | Run the agent whenever files change | `ramp watch "src/**/*.py" --prompt "keep the docs in step"` |
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |

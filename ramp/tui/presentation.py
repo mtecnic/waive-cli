@@ -401,6 +401,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "delegate": Presentation(Kind.DELEGATE, _delegate),
     "ask_user": Presentation(Kind.ASK, _ask),
     "code_intel": Presentation(Kind.CODE, _code_intel),
+    "mcp_resources": Presentation(Kind.READ, _bare),
 }
 
 

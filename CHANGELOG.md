@@ -15,6 +15,13 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- `ramp review`: a read-only (plan-mode) review of `git diff --merge-base BASE` by the
+  local model, answered as JSON that is validated before it is printed (`--json`) or
+  posted as one GitHub review with inline comments (`--post`, through `gh`);
+  `--fail-on` gates CI on severity.
+- `ramp fix-ci --log FILE [--until CMD]`: a run that starts from a failing CI log.
+- `action.yml`: a GitHub Action for `run`, `review` and `fix-ci`, with outcome, text
+  and files-changed outputs (`docs/github-action.md`).
 - `sandbox.network: allowlist` (bubblewrap): each command gets its own network
   namespace and reaches out only through an egress proxy ramp runs on a Unix socket,
   to the hosts in `sandbox.network_allow` (package registries and git hosts by

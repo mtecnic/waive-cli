@@ -46,7 +46,9 @@ class TestPresetActionsHaveATool:
         declared: set[str] = set()
         for table in PERMISSION_PRESETS.values():
             declared.update(table)
-        missing = (declared - {"external_directory"}) - emitted
+        # external_directory is consulted by `resolve_readable`, mcp_sampling by
+        # `Runtime._mcp_sample` -- both real, neither a tool's own action.
+        missing = (declared - {"external_directory", "mcp_sampling"}) - emitted
         assert not missing, f"preset action with no tool: {sorted(missing)}"
 
 
