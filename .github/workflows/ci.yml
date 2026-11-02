@@ -96,6 +96,26 @@ jobs:
         run: uv run --no-sync pytest tests/ -p no:cacheprovider
       - run: uv cache prune --ci
 
+  evals:
+    name: scripted evals
+    # The whole harness -- workspace, agent loop, tools, permissions, sandbox, the
+    # on-disk check -- with a recorded model, so a change that breaks running a task
+    # fails here without a GPU. A real model's numbers come from `evals/run.py`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv run --no-sync python evals/run.py --tasks-dir evals/scripted --only-dir --scripted
+
   lock:
     name: uv.lock is current
     runs-on: ubuntu-latest

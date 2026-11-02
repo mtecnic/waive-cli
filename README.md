@@ -1092,7 +1092,14 @@ uv run python scripts/deadcode.py     # unreferenced symbols
 uv run python scripts/duplication.py  # the same logic written twice
 uv run python scripts/uncalled.py     # wired but never invoked
 uv run python evals/run.py            # the agent task corpus, against a live model
+uv run python evals/run.py --tasks-dir evals/scripted --only-dir --scripted   # no model
 ```
+
+`evals/run.py` records ramp's version and commit, the endpoint behind each provider,
+who served each request and a `--quant` label with every result. `--tasks-dir` adds
+tasks written as `task.yaml` directories (`evals/external.py` documents the format), and
+`python -m evals.adapters.terminal_bench SRC OUT` converts Terminal-Bench tasks into
+that format. `--scripted` replays each task's recorded model, which is what CI runs.
 
 The three gate scripts must stay clean; each answers a different question, and the
 third exists because `RetryPolicy`, `Escalator` and `prune_inbox` all passed the first

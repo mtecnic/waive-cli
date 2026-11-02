@@ -52,8 +52,17 @@ class Task:
     #: Harness errors (bad arguments, refusals) a clean pass may carry. Over it, the
     #: pass is reported as noisy: right answer, turns lost getting there.
     max_tool_errors: int = 2
+    #: Builds the workspace instead of writing `files` (an external task that clones a
+    #: repository or runs a setup command). Must leave a git repository behind.
+    prepare: Callable[[Path], None] | None = None
+    #: A recorded model for `run.py --scripted`: each turn is {"text": ...} or
+    #: {"tool": name, "args": {...}}. None means the task needs a real model.
+    script: list[dict[str, object]] | None = None
 
     def materialise(self, root: Path) -> None:
+        if self.prepare is not None:
+            self.prepare(root)
+            return
         for relative, content in self.files.items():
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)

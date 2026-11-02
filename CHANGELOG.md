@@ -15,6 +15,14 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- Evals that say what produced them and run without a model: each result records
+  ramp's version and commit, the endpoint behind each provider, who actually served
+  each request (`served_by`) and a `--quant` label. `--tasks-dir` loads tasks from
+  `task.yaml` directories (files or a repo at a commit, a setup command, a check
+  command, `needs:` programs); `--scripted` replays a task's recorded model through
+  the real endpoint and parser, and CI runs the `evals/scripted` corpus on every push.
+  `python -m evals.adapters.terminal_bench SRC OUT` converts Terminal-Bench tasks
+  (Harbor and v1 layouts), keeping tests and solutions out of the agent's workspace.
 - A ranked repository map in the system prompt (`context/repomap.py`): files by recent
   git activity and by how often other files name them, each with its top-level
   definitions and signatures, in about 4% of the window (1.5k–12k characters).
