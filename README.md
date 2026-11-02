@@ -150,12 +150,13 @@ POSIX terminal.
 
 ## What's in the box
 
-- **Edits code with 21 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
+- **Edits code with 22 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 18 offered
+  `web_fetch`, `browser`, `code_intel`, `ask_user`, `mcp_resources`. `ramp tools` lists the 18 offered
   without a session attached; `delegate` is withheld from subagents, `ask_user` from
-  unattended runs, and `exit_plan` appears in plan mode. MCP servers add theirs on top,
+  unattended runs, `exit_plan` appears in plan mode, and `mcp_resources` only when a
+  connected MCP server offers resources or prompts. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
   `tool.mcp_startup_wait` (3 s). ([mcp](examples/mcp/))
 - **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
