@@ -23,29 +23,59 @@ the record of what is built.
 
 **Ahead on:** LAN discovery and role assignment, server-reported context windows,
 whole-tree checkpoints every turn, writer worktrees by default, `goal --metric`, trust
-gating. **Behind on:** managed policy, benchmarks, distribution. **Thesis:** close reach gaps through
+gating. **Behind on:** managed policy, published benchmarks, distribution. **Thesis:** close reach gaps through
 standard protocols (ACP, LSP, MCP, an SDK), then go past the field on what local fleets
 allow for free: a reviewer model, judge models, best-of-N attempts.
 
 ## Done
 
-- **Phase 1 — AUTO means AUTO.** AUTO asks only before catastrophic actions; a mode
-  switch answers waiting questions; prompts say why; MCP grants keyed per tool;
-  `permission.remember_mode`. (See CHANGELOG, Unreleased.)
-- **Phase 2 — reliability core, first pass.** Mid-stream retry; journal rows always
-  settle; crash recovery tells the model; writer waves and patch landing serialised;
-  dependency dirs linked into worktrees; stale worktree sweep; tool-call JSON repair and
-  text-call recovery; unique call ids.
-- **Phase 3a — sandbox.** bubblewrap (Linux) and Seatbelt (macOS) by default where they
-  run, a docker/podman container backend opt-in; writes confined, secrets hidden, git
-  config and hooks read-only, host pids and network shared. The egress allowlist
-  (`sandbox.network: allowlist`) followed. **Still open in Phase 3:** the allowlist for
-  the container and macOS backends, an SSH runner with remote files, Landlock as a
-  fallback where bwrap cannot run, and sandbox-aware checkpoints.
-- **Still open from Phase 2:** explicit store transactions and a write lock (compaction's
-  summary insert and hide are two commits on one shared connection), real schema
-  migrations (`SCHEMA_VERSION` is written, never read), doom-loop state that persists
-  across the turns of a goal run.
+Everything below is on `claude/vigilant-goldberg-a2a95k`, tested hermetically (scripted
+models, fake servers and CLIs) and, where the container allowed, for real (bubblewrap).
+
+- **AUTO means AUTO.** Only catastrophic actions ask; a mode switch answers waiting
+  questions; prompts say why; MCP grants keyed per tool; `permission.remember_mode`.
+- **Reliability.** Mid-stream retry; journal rows always settle; crash recovery tells
+  the model; writer waves and patch landing serialised; dependency dirs linked into
+  worktrees; stale worktree sweep; tool-call JSON repair and text-call recovery;
+  unique call ids; store writes serialised as transactions; schema migrations with a
+  backup; one loop detector across a goal run's turns.
+- **Sandbox.** bubblewrap / Seatbelt by default, container backend opt-in; writes
+  confined, secrets hidden, git config and hooks read-only; `sandbox.network:
+  allowlist` with an egress proxy (bwrap).
+- **Integration surfaces.** A versioned event stream (`docs/EVENTS.md`), `ramp.sdk`,
+  `ramp goal --json`, Playwright as an extra; the Agent Client Protocol (`ramp acp`,
+  `ramp serve`) for Zed, JetBrains and VS Code clients; a GitHub Action, `ramp review`
+  (read-only, JSON-validated, posts inline comments) and `ramp fix-ci`.
+- **Depth.** MCP server requests (roots, sampling, ping), `list_changed`, pagination,
+  resources and prompts; hooks that decide or rewrite a call before the permission
+  check, `notification` and `subagent_stop` events, Claude Code settings hooks; an LSP
+  client so `code_intel` (now with hover and symbols) and `diagnostics` cover any
+  language with a server; a ranked repo map in the system prompt; plugins.
+- **Measurement.** Eval provenance (version, commit, endpoints, who served, quant),
+  task directories, a Terminal-Bench converter, and scripted evals that CI runs.
+- **Beyond the field.** A reviewer model behind AUTO (`permission.reviewer`), and
+  best-of-N writer delegation that lands only the patch that passes.
+
+## Still open
+
+- **Needs an owner:** a PyPI name and publishing, Homebrew, making the repository
+  public, a docs site, a semver and stability policy for the event schema and SDK.
+- **Needs a model and hardware:** published numbers -- SWE-bench Verified/Lite and
+  Terminal-Bench 2 through the converter -- for ramp with Qwen/GLM/DeepSeek local
+  models, next to the same models in OpenCode and Hermes; nightly evals on a
+  self-hosted GPU runner.
+- **Not testable here:** the network allowlist for the container and macOS backends,
+  an SSH runner with remote files, Landlock where bwrap cannot run, speculative
+  routing (draft and verify models), sandbox-aware checkpoints, a native PowerShell
+  backend for Windows.
+- **Architecture:** move the composition root out of `cli/` (the `cli` <-> `tui`
+  cycle), split `cli/main.py` (now over 4,000 lines), merge the three "is this safe"
+  lists into one tool attribute, retire the four superseded config keys, and make the
+  process-wide registries runtime-owned so `ramp serve` can host several configs.
+- **Deferred by choice:** the admin-managed policy layer and audit/cost export (below).
+
+The phase sections that follow are the plan as written on 2026-11-02, kept for the
+reasoning; the lists above are the current state.
 
 ## Phase 3 — Sandbox: make AUTO safe to leave alone (top gap vs Claude Code and Hermes)
 1. A new `ramp/sandbox/` package with backends selected by `sandbox.backend: auto|bwrap|landlock|seatbelt|container|none`:
