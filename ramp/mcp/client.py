@@ -17,18 +17,26 @@ import asyncio
 import contextlib
 import os
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.mcp.protocol import (
+    INTERNAL_ERROR,
+    JSONRPC_VERSION,
+    METHOD_NOT_FOUND,
     MCPToolSpec,
     Notification,
     Request,
     Response,
+    classify,
     extract_text,
+    flatten_contents,
+    flatten_prompt,
     initialize_params,
 )
 from ramp.mcp.transport import (
@@ -104,6 +112,17 @@ class MCPClient:
         self._pending: dict[int, asyncio.Future[Response]] = {}
         self._next_id = 0
         self._connected = False
+        #: What the server said it can do, from `initialize`.
+        self.server_capabilities: dict[str, Any] = {}
+        #: Directories the server may consider in scope (`roots/list`). Set by the
+        #: manager to the workspace.
+        self.roots: list[Path] = []
+        #: Called after the tool list changed on the server and was re-read.
+        self.on_tools_changed: Callable[[MCPClient, list[MCPToolSpec]], Awaitable[None]] | None = None
+        #: Answers `sampling/createMessage`: the server asking ramp's model a question.
+        #: None means sampling is not offered.
+        self.sampler: Callable[[MCPClient, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+        self._handlers: set[asyncio.Task[None]] = set()
 
     @property
     def connected(self) -> bool:
@@ -144,14 +163,21 @@ class MCPClient:
 
         try:
             version = HTTP_PROTOCOL_VERSION if self.config.url else None
+            capabilities: dict[str, Any] = {"roots": {"listChanged": True}}
+            if self.sampler is not None:
+                capabilities["sampling"] = {}
             result = await self._request(
-                "initialize", initialize_params(protocol_version=version), timeout=CONNECT_TIMEOUT
+                "initialize",
+                initialize_params(protocol_version=version, capabilities=capabilities),
+                timeout=CONNECT_TIMEOUT,
             )
             agreed = result.get("protocolVersion")
             if isinstance(transport, HttpTransport) and isinstance(agreed, str):
                 transport.protocol_version = agreed
+            caps = result.get("capabilities")
+            self.server_capabilities = caps if isinstance(caps, dict) else {}
             await self._notify("notifications/initialized")
-            result = await self._request("tools/list", {}, timeout=CONNECT_TIMEOUT)
+            self.tools = await self._list_tools()
         except BaseException:
             # BaseException, not Exception: a cancellation lands here too -- `aclose`
             # cancels a connect still in flight -- and the server it spawned is not in
@@ -161,12 +187,6 @@ class MCPClient:
             await self.disconnect()
             raise
 
-        raw = result.get("tools") if isinstance(result, dict) else None
-        self.tools = [
-            spec
-            for entry in (raw or [])
-            if isinstance(entry, dict) and (spec := MCPToolSpec.from_payload(entry)) is not None
-        ]
         self._connected = True
         log.info(
             "MCP %s (%s, %s): %d tool(s); %d env name(s) from its config, passthrough %s",
@@ -193,8 +213,103 @@ class MCPClient:
             raise ToolError(ToolErrorKind.EXECUTION_ERROR, extract_text(result))
         return extract_text(result)
 
+    async def _paged(self, method: str, key: str, timeout: float = CONNECT_TIMEOUT) -> list[Any]:
+        """Every page of a list method. `nextCursor` was ignored, so a server with more
+        than one page of tools showed only the first."""
+        items: list[Any] = []
+        cursor: str | None = None
+        for _ in range(100):
+            params: dict[str, Any] = {"cursor": cursor} if cursor else {}
+            result = await self._request(method, params, timeout=timeout)
+            page = result.get(key)
+            if isinstance(page, list):
+                items.extend(page)
+            nxt = result.get("nextCursor")
+            if not isinstance(nxt, str) or not nxt:
+                break
+            cursor = nxt
+        return items
+
+    async def _list_tools(self) -> list[MCPToolSpec]:
+        return [
+            spec
+            for entry in await self._paged("tools/list", "tools")
+            if isinstance(entry, dict) and (spec := MCPToolSpec.from_payload(entry)) is not None
+        ]
+
+    async def refresh_tools(self) -> list[MCPToolSpec]:
+        """Re-read the tool list and tell the manager, which re-registers them."""
+        self.tools = await self._list_tools()
+        if self.on_tools_changed is not None:
+            await self.on_tools_changed(self, self.tools)
+        return self.tools
+
+    # --- resources and prompts ---------------------------------------------------------
+
+    def _supports(self, capability: str) -> bool:
+        return capability in self.server_capabilities
+
+    async def list_resources(self) -> list[dict[str, Any]]:
+        if not self._supports("resources"):
+            return []
+        return [r for r in await self._paged("resources/list", "resources") if isinstance(r, dict)]
+
+    async def read_resource(self, uri: str) -> str:
+        result = await self._request("resources/read", {"uri": uri}, timeout=CALL_TIMEOUT)
+        return flatten_contents(result.get("contents"))
+
+    async def list_prompts(self) -> list[dict[str, Any]]:
+        if not self._supports("prompts"):
+            return []
+        return [p for p in await self._paged("prompts/list", "prompts") if isinstance(p, dict)]
+
+    async def get_prompt(self, name: str, arguments: dict[str, str] | None = None) -> str:
+        result = await self._request(
+            "prompts/get", {"name": name, "arguments": arguments or {}}, timeout=CALL_TIMEOUT
+        )
+        return flatten_prompt(result)
+
+    # --- the server's own requests ---------------------------------------------------
+
+    async def _answer(self, message: dict[str, Any]) -> None:
+        """Reply to a request the server sent us. Never raises: a failing handler is an
+        error reply, not a dead reader."""
+        method, rid, params = message["method"], message["id"], message.get("params") or {}
+        reply: dict[str, Any] = {"jsonrpc": JSONRPC_VERSION, "id": rid}
+        try:
+            if method == "ping":
+                reply["result"] = {}
+            elif method == "roots/list":
+                reply["result"] = {
+                    "roots": [{"uri": root.resolve().as_uri(), "name": root.name} for root in self.roots]
+                }
+            elif method == "sampling/createMessage" and self.sampler is not None:
+                reply["result"] = await self.sampler(self, params if isinstance(params, dict) else {})
+            else:
+                reply["error"] = {"code": METHOD_NOT_FOUND, "message": f"ramp does not handle {method}"}
+        except Exception as exc:
+            reply["error"] = {"code": INTERNAL_ERROR, "message": str(exc)[:500]}
+        transport = self._transport
+        if transport is not None and transport.alive:
+            with contextlib.suppress(ToolError):
+                await transport.send(reply)
+
+    async def _notified(self, message: dict[str, Any]) -> None:
+        if message.get("method") == "notifications/tools/list_changed":
+            try:
+                await self.refresh_tools()
+            except Exception as exc:  # the old list stays; say why
+                log.warning("MCP %s changed its tools and re-listing failed: %s", self.config.name, exc)
+
+    def _spawn(self, coroutine: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(coroutine)
+        self._handlers.add(task)
+        task.add_done_callback(self._handlers.discard)
+
     async def disconnect(self) -> None:
         self._connected = False
+        for handler in list(self._handlers):
+            handler.cancel()
 
         if self._reader is not None:
             self._reader.cancel()
@@ -266,10 +381,23 @@ class MCPClient:
             return
 
         async for message in transport.messages():
+            kind = classify(message)
+            if kind == "request":
+                # Answered on its own task: a sampling request waits on a model, and
+                # the reader must keep delivering responses meanwhile.
+                self._spawn(self._answer(message))
+                continue
+            if kind == "notification":
+                self._spawn(self._notified(message))
+                continue
             response = Response.from_payload(message)
             if response is None or response.id is None:
-                continue  # a notification from the server; nothing to correlate
-            future = self._pending.pop(int(response.id), None)
+                continue
+            try:
+                key = int(response.id)
+            except (TypeError, ValueError):
+                continue
+            future = self._pending.pop(key, None)
             if future is not None and not future.done():
                 future.set_result(response)
 

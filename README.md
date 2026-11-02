@@ -865,8 +865,13 @@ A project's hooks do not run until the directory is trusted. *Evidence:*
 
 **MCP servers are stdio or streamable HTTP,** with OAuth (RFC 9728 discovery, RFC 8414
 metadata, RFC 7591 dynamic registration, RFC 8707 resource indicators, PKCE) and a
-per-server trust setting that decides whether its tools may run unasked. *Evidence:*
-`mcp/client.py`, `mcp/oauth.py`, `mcp/transport.py`.
+per-server trust setting that decides whether its tools may run unasked. Beyond tools,
+ramp answers a server's own requests -- `roots/list` (the workspace), `ping`, and
+`sampling/createMessage` (the mechanical model, as an `mcp_sampling` permission: AUTO
+allows it, the other modes ask) -- follows `tools/list_changed` and `nextCursor`, and
+exposes resources and prompts through the `mcp_resources` tool, which appears only when
+a connected server offers either. *Evidence:* `mcp/client.py`, `mcp/oauth.py`,
+`mcp/transport.py`, `tool/builtin/mcp_resources.py`.
 
 **Telemetry records numbers and names, never text.** A span carries the model ref, the
 tool name, token counts and durations, and a failed span records the *kind* of failure

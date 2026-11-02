@@ -1,9 +1,9 @@
 """MCP wire protocol types (ARCH.md §13).
 
 JSON-RPC 2.0 over stdio or HTTP. Implemented directly rather than via the ``mcp``
-package: the surface ramp needs is small (initialize, tools/list, tools/call), and a
-direct implementation avoids a dependency that would pull in a large tree for three
-methods.
+package: the surface ramp needs is small -- initialize, tools, resources, prompts, and
+the server's own requests for roots and sampling -- and a direct implementation avoids
+a dependency that would pull in a large tree.
 """
 
 from __future__ import annotations
@@ -103,13 +103,68 @@ class MCPToolSpec:
 
 
 def initialize_params(
-    client_name: str = "ramp", version: str = "0.1.0", protocol_version: str | None = None
+    client_name: str = "ramp",
+    version: str = "0.1.0",
+    protocol_version: str | None = None,
+    capabilities: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "protocolVersion": protocol_version or PROTOCOL_VERSION,
-        "capabilities": {},
+        "capabilities": capabilities or {},
         "clientInfo": {"name": client_name, "version": version},
     }
+
+
+Kind = str  # "request" · "notification" · "response" · "invalid"
+
+
+def classify(message: Any) -> Kind:
+    """What an inbound JSON-RPC message is. A server sends requests of its own
+    (`roots/list`, `sampling/createMessage`, `ping`) and notifications
+    (`notifications/tools/list_changed`); treating everything as a response threw
+    them away -- or, when a server's request id matched one of ours, resolved our
+    pending call with the server's question."""
+    if not isinstance(message, dict):
+        return "invalid"
+    if isinstance(message.get("method"), str):
+        return "request" if "id" in message and message["id"] is not None else "notification"
+    if "id" in message:
+        return "response"
+    return "invalid"
+
+
+METHOD_NOT_FOUND = -32601
+INTERNAL_ERROR = -32603
+
+
+def flatten_contents(contents: Any) -> str:
+    """`resources/read` contents -- text parts as text, binary ones described."""
+    if not isinstance(contents, list):
+        return "[empty resource]"
+    parts: list[str] = []
+    for item in contents:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("text"), str):
+            parts.append(item["text"])
+        elif "blob" in item:
+            parts.append(f"[binary {item.get('mimeType') or 'data'}: {item.get('uri', '')}]")
+    return "\n".join(parts) if parts else "[empty resource]"
+
+
+def flatten_prompt(result: dict[str, Any]) -> str:
+    """`prompts/get` messages as a transcript the model can read."""
+    lines: list[str] = []
+    if isinstance(result.get("description"), str):
+        lines.append(result["description"])
+    for message in result.get("messages") or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        text = content.get("text") if isinstance(content, dict) else None
+        if isinstance(text, str):
+            lines.append(f"[{message.get('role', 'user')}] {text}")
+    return "\n\n".join(lines) if lines else "[empty prompt]"
 
 
 def extract_text(result: dict[str, Any]) -> str:

@@ -230,6 +230,8 @@ class ToolRegistry:
                 continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
+            if context is not None and not tool.offered(context):
+                continue
             if _hidden_by_web_config(tool, context):
                 continue
             visible.append(tool)

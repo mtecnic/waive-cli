@@ -15,6 +15,12 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- MCP beyond tools: ramp answers a server's `roots/list` (the workspace), `ping` and
+  `sampling/createMessage` (the mechanical model, behind an `mcp_sampling` permission),
+  re-registers tools on `notifications/tools/list_changed`, follows `nextCursor` on every
+  list, and exposes resources and prompts through a new `mcp_resources` tool. A server's
+  request whose id matched one of ramp's could resolve ramp's pending call with the
+  server's question; inbound messages are now classified before they are correlated.
 
 ### Changed
 - Playwright is the `browser` extra, not a dependency. `./scripts/install.sh --browser`

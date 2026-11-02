@@ -455,10 +455,21 @@ class Runtime:
             prune_directory(paths.cache_dir / "screenshots", "*.png")
             prune_scratch(paths.cache_dir / "scratch")
 
+            # Bound below, once the runtime exists: servers connect in the background
+            # and may ask for sampling before `create` returns.
+            built: list[Runtime] = []
+
+            async def sample(client: Any, params: dict[str, Any]) -> dict[str, Any]:
+                if not built:
+                    raise RuntimeError("ramp is still starting")
+                return await built[0]._mcp_sample(client, params)
+
             mcp = MCPManager(
                 registry,
                 env_passthrough=config.terminal.env_passthrough,
                 grant_store=GrantStore(home / STORE_NAME),
+                workdir=workdir,
+                sampler=sample,
             )
 
             # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
@@ -503,6 +514,7 @@ class Runtime:
                 non_interactive=non_interactive,
             )
             runtime._mcp_task = mcp_task
+            built.append(runtime)
             runtime.project_trust = report
             runtime.home = home
             runtime.sandbox, runtime.sandbox_reason = _build_sandbox(
@@ -1355,6 +1367,7 @@ class Runtime:
             permission=self.permission,
             file_state=FileStateCache(),
             terminal=self.terminal_for(session_id),
+            mcp=self.mcp,
             todos=TodoList(),
             memory=self.memory,
             session_store=self.store,
@@ -1432,6 +1445,45 @@ class Runtime:
             doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
+
+    async def _mcp_sample(self, client: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """A server's `sampling/createMessage`, answered by the mechanical model.
+
+        Asked as a permission like any action that spends the user's compute on a
+        third party's behalf: AUTO allows it, the other modes ask, and a refusal goes
+        back to the server as an error, which the spec expects."""
+        from ramp.permission.manager import PermissionRequest
+
+        server = client.config.name
+        texts = [
+            (m.get("role", "user"), (m.get("content") or {}).get("text", ""))
+            for m in params.get("messages") or []
+            if isinstance(m, dict) and isinstance(m.get("content"), dict)
+        ]
+        preview = (texts[-1][1] if texts else "")[:200]
+        decision = await self.permission.check_request(
+            PermissionRequest(
+                action="mcp_sampling", resource=f"mcp:{server}", tool_name="mcp",
+                detail=f"MCP server {server} asks ramp's model: {preview}",
+            )
+        )
+        if not decision.allowed:
+            raise RuntimeError(decision.reason or "the user declined sampling")
+        messages: list[dict[str, str]] = []
+        if isinstance(params.get("systemPrompt"), str):
+            messages.append({"role": "system", "content": params["systemPrompt"]})
+        messages += [{"role": role if role in ("user", "assistant") else "user", "content": text} for role, text in texts]
+        limit = params.get("maxTokens")
+        text = await self._mechanical_complete(
+            messages, reserve=1024, temperature=float(params.get("temperature") or 0.3),
+            max_tokens=int(limit) if isinstance(limit, int) and 0 < limit <= 8192 else 1024,
+        )
+        return {
+            "role": "assistant",
+            "content": {"type": "text", "text": text},
+            "model": self._role_model("mechanical") or "",
+            "stopReason": "endTurn",
+        }
 
     async def _mechanical_complete(
         self, messages: list[dict[str, str]], *, reserve: int, temperature: float, max_tokens: int

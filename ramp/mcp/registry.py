@@ -8,6 +8,7 @@ with the server name so two servers offering ``search`` do not collide.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +118,9 @@ def _plain(text: str) -> str:
     return "".join(c for c in collapsed if c.isprintable())
 
 
+Sampler = Callable[[MCPClient, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
 class MCPManager:
     """Connects to configured servers and registers their tools."""
 
@@ -126,19 +130,40 @@ class MCPManager:
         *,
         env_passthrough: Passthrough = (),
         grant_store: GrantStore | None = None,
+        workdir: Path | None = None,
+        sampler: Sampler | None = None,
     ) -> None:
         self.registry = registry
         self.clients: dict[str, MCPClient] = {}
         self.env_passthrough = env_passthrough
         #: Where `ramp mcp login` put the grants an `auth: oauth` server needs.
         self.grant_store = grant_store
+        #: The workspace, offered to servers as their root (`roots/list`).
+        self.workdir = workdir
+        #: Answers a server's `sampling/createMessage` with ramp's own model. The
+        #: runtime supplies it, permission check included; None offers no sampling.
+        self.sampler = sampler
 
     def client_for(self, config: MCPServerConfig) -> MCPClient:
         token_source = None
         if config.auth == "oauth" and config.url:
             store = self.grant_store or GrantStore(default_home() / STORE_NAME)
             token_source = GrantSource(config.name, store)
-        return MCPClient(config, env_passthrough=self.env_passthrough, token_source=token_source)
+        client = MCPClient(config, env_passthrough=self.env_passthrough, token_source=token_source)
+        client.roots = [self.workdir] if self.workdir is not None else []
+        client.on_tools_changed = self._retool
+        client.sampler = self.sampler
+        return client
+
+    async def _retool(self, client: MCPClient, specs: list[MCPToolSpec]) -> None:
+        """The server's tool list changed: drop its old tools, register the new ones.
+        The next request's schema follows; `registry.schemas()` is read per request."""
+        prefix = f"{client.config.name}__"
+        for name in [t.name for t in self.registry.all_tools if t.name.startswith(prefix)]:
+            self.registry.unregister(name)
+        for spec in specs:
+            self.registry.register(MCPTool(client, spec))
+        log.info("MCP %s: tool list changed, now %d tool(s)", client.config.name, len(specs))
 
     async def connect_all(self, configs: list[MCPServerConfig]) -> dict[str, int]:
         """Connect to each enabled server. Returns tool counts by server name.
