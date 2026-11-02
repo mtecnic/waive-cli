@@ -371,7 +371,7 @@ Worked example: [goal-loops](examples/goal-loops/).
 | `plan` | | `plan` | ✅ | notes files only | ask | ✅ | ❌ |
 | `manual` | `safe` | `safe` | ✅ | ask | ask | ask | ❌ |
 | `normal` | `dev` | `dev` | ✅ | ✅ | ask | ✅ | ask |
-| `auto` | | `auto` | ✅ | ✅ | ✅ [unless flagged](#when-auto-still-asks) | ✅ | ask |
+| `auto` | | `auto` | ✅ | ✅ | ✅ [except catastrophic](#when-auto-still-asks) | ✅ | ✅ |
 
 shift+tab in the TUI steps one mode toward `auto` and wraps back to `plan`; `/mode`
 jumps straight to one. Plan mode withholds every mutating tool outright rather than
@@ -380,23 +380,35 @@ every mode; the session's scratch directory is the one exception.
 
 ### When `auto` still asks
 
-`auto` runs shell commands unasked — unless the risk classifier flags one. A finding is
-a fact about *this command* that no mode or rule saw, so it turns the answer back into a
-question:
+`auto` means never ask — with one exception: an action no checkpoint can undo. The
+risk classifier still flags what it sees, and in `normal` and `manual` every finding
+turns the answer into a question. In `auto` only these do:
 
 | Finding | Typical trigger |
 |---|---|
-| `destructive` | `rm -rf`, `git checkout -- <files>`, `git reset --hard`, `dd of=` |
+| `catastrophic` | `rm -rf .` / `~` / `/` / a repo or its `.git`, `rm -rf "$DIR"`, `find . -delete`, `git clean -fdx`, a force-push, delete or mirror of `main`/`master`/`release/*`, `gh repo delete`, `terraform destroy`, `kubectl delete ns`, `mkfs`, `dd of=/dev/…` |
+| `protected_path` (ask tier) | a secret-looking path ramp could not pin, such as `cat "$DIR/.env"` |
+
+Everything else runs unattended in `auto` and is recorded with its findings in
+`ramp audit`:
+
+| Finding | Typical trigger |
+|---|---|
+| `destructive` | `rm -rf build`, `git checkout -- <files>`, `git reset --hard`, `> existing.txt` |
 | `publishes` | `git push`, `npm publish`, `docker push`, `curl -X POST` to another machine |
 | `fetches_and_executes` | `curl … \| bash`, `bash <(curl …)` |
 | `env_injection` | `sudo`, `LD_PRELOAD=…`, `env -i` |
 | `opaque_shell` | a command ramp cannot read: `eval "$x"`, one that does not parse |
 
 A send to your own machine is not publishing: `curl` or `wget` whose every URL is
-loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. Deleting through a tool
-asks in `auto` too. A command that touches a protected path — `cat .env`, `ls ~/.ssh`,
-`echo … >> ~/.bashrc` — is not asked about at all: it is refused, in every mode (see
-below).
+loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. A command that touches a
+pinned protected path — `cat .env`, `ls ~/.ssh`, `echo … >> ~/.bashrc` — is not asked
+about at all: it is refused, in every mode (see below). In an interactive `auto`
+session the first web search does not ask for consent either; an unattended run still
+refuses it unless `web.consent: allow` is set.
+
+Switching to `auto` — with shift+tab, `/mode`, or the dialog's **Auto mode** — answers
+every question already waiting that `auto` would not ask, including the one on screen.
 
 The prompt offers four answers:
 
@@ -407,7 +419,11 @@ The prompt offers four answers:
   `git push` — and the prompt says exactly what it will cover. For the other findings,
   and in modes where the shell asks anyway, it covers the exact command.
 - **Deny**.
-- **Auto mode** — switch the session to `auto` and allow this call.
+- **Auto mode** — switch the session to `auto` and allow this call. Not offered when
+  the session is already in `auto` or in plan mode.
+
+Set `permission.remember_mode: true` to reopen the TUI in the last mode you chose for
+a workspace (never plan mode, and never over `--auto`, `--safe` or `--plan`).
 
 `/approve` lists what is standing and `/approve clear` drops it; `/approve bash publishes`
 pre-approves a finding for the session. To stop being asked about one for good, name it
@@ -616,7 +632,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 83 keys — they fall into 18 groups — and
+`ramp config --explain` describes all 84 keys — they fall into 18 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml

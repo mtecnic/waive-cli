@@ -7,6 +7,43 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Changed
+- **AUTO means never ask.** It used to turn back into ASK for any shell-risk finding,
+  so `FOO=1 make`, `ls > out.txt`, `git push` and `rm -rf build` all prompted after the
+  switch. AUTO now runs every finding unattended except the new `catastrophic` kind --
+  deleting the workspace, a repository or its `.git`, `$HOME`, `/` or a disk; `rm -rf
+  "$DIR"`; `git clean -fdx`; force-pushing, deleting or mirroring `main`/`master`/
+  `release/*`; `gh repo delete`; `terraform destroy`; `kubectl delete ns`; `mkfs`;
+  `dd of=/dev/…` -- and a secret-looking path the classifier could not pin. `delete_file`
+  no longer asks in AUTO, and an interactive AUTO session consents to the shared web
+  search for the session. `normal` and `manual` ask exactly as before.
+- Switching to AUTO -- shift+tab, `/mode`, or the dialog's **Auto mode** -- answers the
+  question on screen and every one queued behind it that AUTO would not ask. They were
+  each asked again, under the mode they were raised in.
+- The permission prompt shows why it is asking (one line per finding), in the TUI and
+  headless. It used to show only the caller's detail. **Auto mode** is no longer
+  offered where it would change nothing (already AUTO) or skip plan approval.
+- `permission.remember_mode` reopens the TUI in the last mode chosen for a workspace.
+
+### Fixed
+- "Always this" on an MCP tool call stored a blanket `bash` grant that let every
+  unflagged terminal command through unasked; MCP grants are keyed `mcp:<server>/<tool>`.
+- `ramp tui --plan` set plan mode without its preset; it goes through `enter_plan`.
+- A stream that dies after output began is resampled (twice at most) instead of ending
+  the turn; the provider chain credits an endpoint at a finished answer, not its first
+  token, so one that keeps failing mid-stream is cooled down.
+- An exception around a tool call (permission check, hook) or in the turn's harness
+  settles its inbox row instead of leaving it `executing`/`pending` for the next resume
+  to report as a crash.
+- On resume, the model is told which tool calls a crash interrupted, not only the user.
+- A writing `delegate` no longer shares a parallel wave with reads; subagent patches land
+  one at a time per workdir; writer worktrees get the parent's `node_modules`/`.venv`
+  linked in; worktrees left by a killed process are swept after a day.
+- Tool-call arguments with a trailing comma, a markdown fence or raw newlines in a
+  string are repaired instead of costing a round; tool calls a server left in the text
+  (`<tool_call>…</tool_call>`, `[TOOL_CALLS]`) are recovered; a call with no id gets a
+  unique one instead of `call_<n>`, which repeated every turn.
+
 ### Security
 - A pipe or `&&` at the end of a line was forgotten across the newline, so `curl … |`
   with `sh` on the next line carried no fetch-and-execute finding and ran unasked in auto

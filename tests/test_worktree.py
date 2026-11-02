@@ -83,16 +83,33 @@ class TestSeeding:
             await remove(wt)
 
     async def test_ignored_paths_do_not_come_along(self, repo: Path) -> None:
-        """Documented limitation, asserted so it stays a decision. Copying .venv per
-        subagent would be gigabytes."""
+        """Copying ignored files per subagent would be gigabytes; they stay out."""
+        (repo / ".gitignore").write_text(".venv/\nbuild/\n")
+        (repo / "build").mkdir()
+        (repo / "build" / "marker").write_text("x")
+
+        wt = await create(repo, "s1")
+        try:
+            assert not (wt.path / "build").exists()
+        finally:
+            await remove(wt)
+
+    async def test_dependency_dirs_are_linked_not_copied(self, repo: Path) -> None:
+        """A writer with no `.venv` could not run the tests it was told to run."""
         (repo / ".venv").mkdir()
         (repo / ".venv" / "marker").write_text("x")
 
         wt = await create(repo, "s1")
         try:
-            assert not (wt.path / ".venv").exists()
+            assert (wt.path / ".venv").is_symlink()
+            assert (wt.path / ".venv" / "marker").read_text() == "x"
+            assert wt.linked == (".venv",)
+            (wt.path / ".venv" / "added").write_text("y")
+            (wt.path / "new.py").write_text("z\n")
+            assert await changed_files(wt) == ["new.py"], "the link is never in the diff"
         finally:
             await remove(wt)
+        assert (repo / ".venv" / "marker").exists(), "removing the worktree keeps the parent's"
 
     async def test_the_parents_staged_changes_are_untouched(self, repo: Path) -> None:
         """Seeding uses a temporary index for exactly this reason."""

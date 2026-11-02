@@ -127,8 +127,12 @@ async def test_recovery_settles_entries_so_they_are_not_offered_twice(
         recovered = await loop.recover("s1")
         assert len(recovered) == 1
         assert "terminal" in recovered[0]
+        # The model that issued the call is told, not only the user's banner.
+        told = [m.content or "" for m in await store.get_messages("s1")]
+        assert any("stopped while these tool calls were running" in t and "terminal" in t for t in told)
 
         assert await loop.recover("s1") == [], "must not be reported a second time"
+        assert len(await store.get_messages("s1")) == len(told), "and told only once"
         assert (await store.inbox_stats("s1"))["abandoned"] == 1
     finally:
         await store.close()

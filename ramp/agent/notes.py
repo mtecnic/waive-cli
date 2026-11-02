@@ -124,6 +124,26 @@ def mode_change_message(old: str, new: str) -> Message:
     )
 
 
+def interrupted_message(calls: list[str]) -> Message:
+    """Tool calls a crash cut off, told to the model on resume.
+
+    Recovery settled them and showed the user a banner, and the model -- the one that
+    issued them -- was told nothing: its call vanished from the history, so it carried
+    on as if a half-finished write or command had either never started or finished.
+    """
+    listed = "\n".join(f"- {c}" for c in calls)
+    return Message(
+        role=Role.USER,
+        content=(
+            f"{PREFIX} ramp stopped while these tool calls were running. Each may have "
+            "finished, partly run or not run at all, and none will be repeated "
+            f"automatically:\n{listed}\nCheck their effects (read the files, `git "
+            "status`, the process list) before relying on them or running them again."
+        ),
+        hidden=True,
+    )
+
+
 def doom_message(text: str) -> Message:
     """A loop-hygiene reminder, stored so the transcript explains itself.
 
