@@ -109,6 +109,10 @@ class ToolContext:
     # imports from the file/ and terminal/ packages, which import from here.
     file_state: Any = None
     terminal: Any = None
+    #: The MCP manager, for `mcp_resources` (servers' resources and prompts).
+    mcp: Any = None
+    #: Language servers for `code_intel` beyond Python and JS/TS (`file/lsp.py`).
+    lsp: Any = None
     todos: Any = None
     memory: Any = None
     session_store: Any = None
@@ -229,6 +233,11 @@ class ToolBase(ABC, Generic[InputT]):
     # instance -- MCP tools, whose identity comes from a server at connect time. It
     # suppresses the class-definition-time declaration check below, and nothing else.
     dynamic_declaration: ClassVar[bool] = False
+
+    def offered(self, context: Any) -> bool:
+        """Whether to show this tool in this context at all. For a tool with nothing to
+        act on (`mcp_resources` with no server offering resources)."""
+        return True
 
     @classmethod
     def service_probe(cls) -> Callable[[], bool] | None:

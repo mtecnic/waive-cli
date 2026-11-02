@@ -21,11 +21,15 @@ import struct
 import termios
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ramp.terminal.foreground import CommandTracker
 from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
+
+if TYPE_CHECKING:
+    from ramp.sandbox.base import Sandbox
 
 log = get_logger(__name__)
 
@@ -58,25 +62,34 @@ async def run_in_pty(
     env: dict[str, str] | None = None,
     shell: str = "/bin/bash",
     tracker: CommandTracker | None = None,
+    sandbox: Sandbox | None = None,
 ) -> PtyResult:
     """Run ``command`` attached to a pseudo-terminal.
 
     Output is the combined stream: a PTY has one, by definition -- stdout and stderr
     are interleaved exactly as a user would see them.
     """
+    run_env = {
+        **(env if env is not None else child_env(extra=TERMINAL_EXTRA)),
+        "TERM": "xterm-256color",
+    }
+    argv = [shell, "-c", command]
+    launch = None
+    spawn_env = run_env
+    if sandbox is not None:
+        await sandbox.start()
+        launch = sandbox.prepare(argv, workdir=workdir, cwd=workdir, env=run_env)
+        argv = launch.argv
+        if launch.env is not None:
+            spawn_env = launch.env
     primary, secondary = pty.openpty()
     _set_window_size(primary, rows, cols)
 
     try:
         process = await asyncio.create_subprocess_exec(
-            shell,
-            "-c",
-            command,
+            *argv,
             cwd=str(workdir),
-            env={
-                **(env if env is not None else child_env(extra=TERMINAL_EXTRA)),
-                "TERM": "xterm-256color",
-            },
+            env=spawn_env,
             stdin=secondary,
             stdout=secondary,
             stderr=secondary,
@@ -95,6 +108,8 @@ async def run_in_pty(
 
     # The child owns its end now; holding it open would stop us seeing EOF.
     os.close(secondary)
+    if sandbox is not None and launch is not None:
+        sandbox.bind(launch, process.pid)
     if tracker is not None:
         tracker.started(process.pid, command)
 
@@ -108,13 +123,13 @@ async def run_in_pty(
             )
         except TimeoutError:
             timed_out = True
-            await _terminate(process)
+            await _terminate(process, sandbox)
         except asyncio.CancelledError:
             # Only TimeoutError was handled here, so a cancelled PTY call closed the
             # primary descriptor in the `finally` and re-raised without ever killing the
             # child -- leaving it alive with its terminal gone, and its transport
             # unreleased because `release` sat below the re-raise.
-            await _terminate(process)
+            await _terminate(process, sandbox)
             raise
         finally:
             with contextlib.suppress(OSError):
@@ -178,9 +193,12 @@ def _set_window_size(fd: int, rows: int, cols: int) -> None:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
-async def _terminate(process: asyncio.subprocess.Process) -> None:
+async def _terminate(process: asyncio.subprocess.Process, sandbox: Sandbox | None = None) -> None:
     if process.returncode is not None:
         return
+    if sandbox is not None:
+        with contextlib.suppress(Exception):
+            await sandbox.kill(process.pid)
     try:
         group = os.getpgid(process.pid)
     except (ProcessLookupError, PermissionError):

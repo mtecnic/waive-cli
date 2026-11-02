@@ -205,10 +205,12 @@ class FallbackChain:
             ) as span:
                 try:
                     async for event in endpoint.stream_chat(request):
-                        if not committed:
-                            committed = True
-                            health.record_success()
+                        committed = True
                         if isinstance(event, CompletionDone):
+                            # Success is a finished answer, not a first token: crediting
+                            # the first token reset the failure count of an endpoint that
+                            # kept dying mid-stream, so its cooldown never grew.
+                            health.record_success()
                             _note_completion(span, event.completion)
                             # `_aim` has already pointed `request.model` at what this
                             # endpoint serves, so the pair is the true provenance even

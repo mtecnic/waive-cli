@@ -27,6 +27,9 @@ class FindingKind(StrEnum):
     PROTECTED_PATH = "protected_path"
     ENV_INJECTION = "env_injection"
     OPAQUE_SHELL = "opaque_shell"
+    #: Deletes a whole project, repository, home directory or disk -- the one kind
+    #: AUTO mode still stops for (`AUTO_ASKS`).
+    CATASTROPHIC = "catastrophic"
 
 
 Policy = Literal["ask", "deny"]
@@ -53,7 +56,18 @@ FINDING_DESCRIPTIONS: dict[FindingKind, str] = {
     ),
     FindingKind.ENV_INJECTION: "changes the environment or identity the command runs under",
     FindingKind.OPAQUE_SHELL: "runs shell text the classifier cannot see",
+    FindingKind.CATASTROPHIC: (
+        "deletes or wipes a whole project, repository, home directory or disk"
+    ),
 }
+
+#: The finding kinds AUTO mode still asks about. AUTO means "never ask" -- every other
+#: finding runs unattended, recoverable from the turn's checkpoint -- except an action
+#: no checkpoint can undo: deleting the project or repository itself (local or
+#: remote), a home directory or a disk. `protected_path` stays because its ask tier is
+#: a secret-looking path the classifier could not pin, and reading secrets unasked is
+#: not what "never ask" was turned on for.
+AUTO_ASKS: frozenset[FindingKind] = frozenset({FindingKind.CATASTROPHIC, FindingKind.PROTECTED_PATH})
 
 
 def kinds_of(findings: Iterable[Finding]) -> tuple[str, ...]:
@@ -68,4 +82,4 @@ def render_glossary(findings: Iterable[Finding]) -> str:
     )
 
 
-__all__ = ["FINDING_DESCRIPTIONS", "Finding", "FindingKind", "Policy", "kinds_of", "render_glossary"]
+__all__ = ["AUTO_ASKS", "FINDING_DESCRIPTIONS", "Finding", "FindingKind", "Policy", "kinds_of", "render_glossary"]

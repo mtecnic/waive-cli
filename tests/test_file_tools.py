@@ -128,10 +128,21 @@ class TestDeleteFile:
         names = {t.name for t in registry.available(ctx)}
         assert "delete_file" not in names
 
-    async def test_auto_mode_still_asks(
+    async def test_auto_mode_deletes_without_asking(
         self, registry: ToolRegistry, context: ToolContext, workspace: Path
     ) -> None:
-        """write is auto in auto mode; delete is ask. That is why this tool exists."""
+        """AUTO is "never ask": one file inside the workspace is in the turn's
+        checkpoint. Deleting a whole tree is the shell's `catastrophic` finding."""
+        target = workspace / "x.txt"
+        target.write_text("x\n")
+        result = await registry.execute("delete_file", {"path": "x.txt"}, context)
+        assert not result.is_error, result.content
+        assert not target.exists()
+
+    async def test_dev_mode_still_asks(
+        self, registry: ToolRegistry, context: ToolContext, workspace: Path
+    ) -> None:
+        context.permission.mode = "dev"
         target = workspace / "x.txt"
         target.write_text("x\n")
         result = await registry.execute("delete_file", {"path": "x.txt"}, context)

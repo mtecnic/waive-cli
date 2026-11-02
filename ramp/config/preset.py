@@ -28,6 +28,8 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         # Unattended, "ask" still resolves to a refusal via non_interactive.
         "external_directory": "ask",
         "network": "ask",
+        # A server asking ramp's model a question (MCP sampling).
+        "mcp_sampling": "ask",
     },
     "dev": {
         "read": "auto",
@@ -37,15 +39,21 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         "delete": "ask",
         "external_directory": "ask",
         "network": "auto",
+        # A server asking ramp's model a question (MCP sampling).
+        "mcp_sampling": "ask",
     },
     "auto": {
         "read": "auto",
         "edit": "auto",
         "write": "auto",
         "bash": "auto",
-        "delete": "ask",
+        # A file deleted inside the workspace is in the turn's checkpoint; AUTO's
+        # "never ask" means it. Whole-tree deletion is the shell's `catastrophic`.
+        "delete": "auto",
         "external_directory": "auto",
         "network": "auto",
+        # A server asking ramp's model a question (MCP sampling).
+        "mcp_sampling": "auto",
     },
     # Plan mode's preset, and the reason it can run unattended. Plan mode's guarantee has
     # never come from asking -- the registry withholds every mutating tool outright -- so
@@ -64,6 +72,8 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         # the same path is a contradiction, not a wall.
         "external_directory": "ask",
         "network": "auto",
+        # A server asking ramp's model a question (MCP sampling).
+        "mcp_sampling": "deny",
     },
 }
 

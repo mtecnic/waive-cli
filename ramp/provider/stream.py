@@ -24,6 +24,8 @@ Reasoning is read from ``delta.reasoning`` *and* ``delta.reasoning_content``. vL
 from __future__ import annotations
 
 import json
+import re
+import uuid
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -398,9 +400,15 @@ class CompletionAssembler:
             _finalise_call(call, truncated=truncated)
             for _, call in sorted(self._calls.items())
         ]
+        text = "".join(self._text)
+        if not calls:
+            # The server's tool parser missed them: a template mismatch, or a vLLM
+            # started without `--enable-auto-tool-choice`, hands the model's calls
+            # back as text, and the turn ended with the call printed instead of run.
+            text, calls = _calls_in_text(text)
 
         return Completion(
-            text="".join(self._text),
+            text=text,
             reasoning="".join(self._reasoning),
             tool_calls=calls,
             finish_reason=self._finish_reason,
@@ -409,9 +417,121 @@ class CompletionAssembler:
         )
 
 
+_HERMES_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_MISTRAL_CALLS = re.compile(r"\[TOOL_CALLS\]\s*(\[.*\])", re.DOTALL)
+
+
+def _calls_in_text(text: str) -> tuple[str, list[ToolCall]]:
+    """Tool calls a model wrote into its text, in the two formats local models use:
+    Hermes/Qwen `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` and
+    Mistral `[TOOL_CALLS][{...}]`. Returns the text with them removed and the calls.
+    Only well-formed calls with a name count; anything else is left as text."""
+    found: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    for match in _HERMES_CALL.finditer(text):
+        try:
+            payload = _loads_lenient(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            found.append(payload)
+            spans.append(match.span())
+    if not found:
+        mistral = _MISTRAL_CALLS.search(text)
+        if mistral is not None:
+            try:
+                payload = _loads_lenient(mistral.group(1))
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, list) and all(isinstance(p, dict) for p in payload):
+                found = payload
+                spans = [mistral.span()]
+    calls: list[ToolCall] = []
+    for index, item in enumerate(found):
+        name = item.get("name")
+        arguments = item.get("arguments", item.get("parameters", {}))
+        if isinstance(arguments, str):
+            try:
+                arguments = _loads_lenient(arguments)
+            except json.JSONDecodeError:
+                arguments = None
+        if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+            return text, []
+        calls.append(
+            ToolCall(
+                id=f"call_{index}_{uuid.uuid4().hex[:12]}",
+                name=name,
+                arguments=arguments,
+                raw_arguments=json.dumps(arguments),
+            )
+        )
+    if not calls:
+        return text, []
+    for start, end in reversed(spans):
+        text = text[:start] + text[end:]
+    log.info("recovered %d tool call(s) the server left in the text", len(calls))
+    return text.strip(), calls
+
+
+def _loads_lenient(raw: str) -> Any:
+    """`json.loads`, then -- only if that fails -- once more after repairing the
+    mistakes local models make most in tool arguments: a markdown fence around the
+    object, a trailing comma, and raw newlines or tabs inside a string (a file body
+    written without escaping). Each failed parse cost a whole round: the model was
+    told its JSON was invalid and reissued the call. Anything the repair cannot fix
+    raises the original error, so the cut-off detection below still sees it."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as first:
+        repaired = _repair_json(raw)
+        if repaired == raw:
+            raise
+        try:
+            parsed = json.loads(repaired)
+        except json.JSONDecodeError:
+            raise first from None
+        log.info("repaired tool-call JSON (%s)", first.msg)
+        return parsed
+
+
+def _repair_json(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rstrip()
+        if text.endswith("```"):
+            text = text[:-3]
+    out: list[str] = []
+    in_string = escaped = False
+    for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            elif ch in "\n\r\t":
+                out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
+                continue
+            out.append(ch)
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == ",":
+            rest = text[i + 1 :].lstrip()
+            if rest[:1] in ("}", "]"):
+                continue
+        out.append(ch)
+    return "".join(out)
+
+
 def _finalise_call(partial: _PartialCall, *, truncated: bool) -> ToolCall:
     raw = partial.raw_arguments
-    call_id = partial.id or f"call_{partial.index}"
+    # A server that sends no id gets one unique to this call. `call_{index}` repeated
+    # every turn, and orphan repair matches ids across the whole history, so a result
+    # could be paired with a call from a different turn.
+    call_id = partial.id or f"call_{partial.index}_{uuid.uuid4().hex[:12]}"
 
     if not partial.name:
         return ToolCall(
@@ -429,7 +549,7 @@ def _finalise_call(partial: _PartialCall, *, truncated: bool) -> ToolCall:
         return ToolCall(id=call_id, name=partial.name, arguments={}, raw_arguments=raw)
 
     try:
-        parsed = json.loads(raw)
+        parsed = _loads_lenient(raw)
     except json.JSONDecodeError as exc:
         # An unterminated string is itself evidence the payload was cut off, whatever
         # the server said its finish reason was. Seen live: an 8,356-character

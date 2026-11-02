@@ -298,8 +298,8 @@ def make_confirm_handler(console: Console, assume_yes: bool = False):  # type: i
 
         console.print()
         console.print(f"[yellow]Permission needed:[/] {request.describe()}")
-        if request.detail:
-            console.print(f"[dim]{request.detail}[/]")
+        if request.prompt_detail:
+            console.print(f"[dim]{escape(request.prompt_detail)}[/]")
 
         answer = await _ask(console, "  allow? [y]es / [n]o / [a]lways this session: ")
         answer = answer.strip().lower()

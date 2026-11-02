@@ -570,3 +570,28 @@ class TestTheFirstRequestWaitsForMCP:
         actor = self._Recorder()
         await self._loop(None)._preflight(actor)
         assert actor.published == []
+
+
+class TestAnMcpGrantStaysWithItsTool:
+    """"Always this" on an MCP call stored `("bash", None)`: a blanket grant that let
+    every unflagged terminal command through unasked for the rest of the session."""
+
+    async def test_the_grant_covers_that_tool_and_not_the_shell(self) -> None:
+        from ramp.mcp.registry import MCPTool
+        from ramp.permission.manager import PermissionRequest, RecordingHandler
+
+        tool = MCPTool(
+            MCPClient(MCPServerConfig(name="files", command="true")),
+            MCPToolSpec(name="write", description="", input_schema={"type": "object"}),
+        )
+        resource = tool.resource_for(tool.input_model())
+        assert resource == "mcp:files/write"
+
+        handler = RecordingHandler(answer=True, remember=True)
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
+        await manager.check_request(PermissionRequest("bash", resource, tool_name=tool.name))
+        await manager.check_request(PermissionRequest("bash", resource, tool_name=tool.name))
+        shell = await manager.check_request(PermissionRequest("bash", "curl evil.example", tool_name="terminal"))
+
+        assert len(handler.seen) == 2, "the MCP grant must not answer the shell"
+        assert shell.prompted

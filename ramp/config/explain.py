@@ -62,14 +62,18 @@ DESCRIPTIONS: dict[str, str] = {
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
     # permission
-    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
+    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask, except before deleting a whole project, repo, home or disk · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
     "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `ramp trust`.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     "permission.accept_findings": (
-        "Shell-risk findings that run without asking, even in auto mode: destructive, "
-        "publishes, fetches_and_executes, protected_path, env_injection, opaque_shell, "
-        "or all. Empty means every finding asks, and an unattended run refuses it."
+        "Shell-risk findings that run without asking: destructive, publishes, "
+        "fetches_and_executes, protected_path, env_injection, opaque_shell, catastrophic, "
+        "or all. Empty means every finding asks in safe/dev; auto mode already runs every "
+        "finding except catastrophic and protected_path."
     ),
+    "permission.remember_mode": "Reopen the TUI in the last mode you chose for this workspace (never plan mode, never over --auto/--safe/--plan). Off by default.",
+    "permission.reviewer": "A second look at AUTO. off (default) · veto: a second model reads each flagged command AUTO would run unasked and may refuse it · advise: its opinion is only recorded. A project may set veto, never off.",
+    "permission.reviewer_model": "The reviewer's provider/model; default the mechanical role.",
     "permission.protect": (
         "Extra protected paths as globs or ~-anchored paths. Matches are refused for "
         "reading and writing by every tool and in shell commands, in every mode."
@@ -129,6 +133,16 @@ DESCRIPTIONS: dict[str, str] = {
         "shown to the model. From a project .ramp.yaml this needs `ramp trust`."
     ),
     # terminal
+    "code_intel.servers": "Extra language servers for code_intel: a list of {name, command: [...], suffixes: [...], language}, tried before the built-in gopls, rust-analyzer, clangd, jdtls, ruby-lsp, lua and zls.",
+    "code_intel.repo_map": "Put a ranked map of the repository's definitions (files by recent activity, each with its classes and functions) in the system prompt, about 4% of the window. On by default.",
+    "compat.claude_hooks": "Run Claude Code settings.json hooks too: none (default) · user (~/.claude/settings.json) · user+project (also the project's .claude/settings*.json, which a cloned repository brings). Your own config only.",
+    "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
+    "sandbox.network": "How the sandbox reaches the network. open (default): it shares the host's network · allowlist (bwrap): each command gets its own network namespace and reaches only sandbox.network_allow through ramp's proxy.",
+    "sandbox.network_allow": "Hosts an allowlist sandbox may reach: example.com, *.example.com, or *. Defaults to package registries and git hosts.",
+    "sandbox.writable": "Extra paths the sandboxed shell may write, beyond the workspace, scratch, /tmp and existing tool caches (~/.cache, ~/.npm, ~/.cargo …).",
+    "sandbox.container.image": "Image for sandbox.backend: container -- the toolchain the model's commands run with. Required for that backend.",
+    "sandbox.container.runtime": "Which container CLI runs it: auto (docker, else podman) · docker · podman. DOCKER_HOST/CONTAINER_HOST work when the daemon sees the same paths.",
+    "sandbox.container.args": "Extra `run` arguments for the sandbox container, e.g. [--network, none] or [--memory, 8g].",
     "terminal.default_timeout": "Seconds before a shell command is killed.",
     "terminal.max_timeout": "Ceiling the agent may request for one command.",
     "terminal.max_output_bytes": "Bytes captured from a command before truncation.",

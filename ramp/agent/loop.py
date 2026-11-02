@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,7 +53,7 @@ from ramp.agent.reasoning import (
     wants_thinking,
 )
 from ramp.context.builder import ContextBuilder
-from ramp.error.types import LLMError, LLMErrorKind, ToolError
+from ramp.error.types import LLMError, LLMErrorKind, ToolError, ToolErrorKind
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry, ResolvedModel
 from ramp.provider.stream import (
@@ -115,6 +115,13 @@ def _clock() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+#: How many times a turn resamples after a stream dies mid-answer. The provider layer
+#: will not fail over once output has reached the caller (that would splice two
+#: answers); this is the "let the loop retry cleanly" its comment promised, which
+#: until now nothing did -- one dropped connection ended the whole turn.
+MIDSTREAM_RETRIES = 2
+
+
 @dataclass(slots=True)
 class TurnStats:
     iterations: int = 0
@@ -130,6 +137,10 @@ class TurnStats:
     # output started: splicing a second attempt onto delivered text is the bug the
     # retry policy's factory signature exists to prevent.
     output_started: bool = False
+    # Samples restarted this turn because the stream died after output began
+    # (`MIDSTREAM_RETRIES`). Nothing from a dead sample is kept -- the completion never
+    # arrived, so no message was stored and no tool ran -- so the retry starts clean.
+    midstream_retries: int = 0
     # Consecutive rounds that issued exactly one batchable call. Across every archived
     # session 67% of tool-issuing rounds carried a single call; in the one that hit the
     # iteration ceiling six times it was 83%, with `max_parallel_tools` sitting at 4.
@@ -220,6 +231,10 @@ class AgentLoop:
     #: number: a model that ignored the short nudge needs the specifics.
     doom_thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS
     doom_window: int = 8
+    #: A detector shared across turns, set for the length of a goal or `--until` run
+    #: (`persistent_doom`). None: each turn gets its own, as an interactive session
+    #: wants -- the user's next message is a new subject.
+    doom: DoomLoopDetector | None = None
 
     async def recover(self, session_id: str) -> list[str]:
         """Report tool calls interrupted by a crash, and settle them.
@@ -243,6 +258,11 @@ class AgentLoop:
 
         await self.store.abandon_entries([e.id for e in pending])
         log.warning("recovered %d interrupted inbox entries", len(descriptions))
+        calls = [
+            d for e, d in zip(pending, descriptions, strict=True) if e.kind.value == "tool_call"
+        ]
+        if calls:
+            await self.store.add_message(session_id, notes.interrupted_message(calls))
         return descriptions
 
     async def _preflight(self, actor: SessionActor) -> None:
@@ -267,9 +287,11 @@ class AgentLoop:
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
         cancel = actor.cancel_token
-        doom = DoomLoopDetector(
-            thresholds=self.doom_thresholds, window=self.doom_window
-        )
+        if self.doom is not None:
+            doom = self.doom
+            doom.new_turn()
+        else:
+            doom = DoomLoopDetector(thresholds=self.doom_thresholds, window=self.doom_window)
 
         async with telemetry.span("turn", session=session_id) as turn_span:
             hooks = self.tool_context.hooks
@@ -310,6 +332,17 @@ class AgentLoop:
                 await self.store.complete_entry(entry_id, result=str(exc), failed=True)
                 await actor.publish(ev.ErrorEvent(exc, fatal=not exc.is_retryable))
                 return
+            except Exception as exc:
+                # A bug in the harness -- the store, compaction, the context builder.
+                # The actor reports it, but nobody settled the prompt row, so every
+                # later resume found it `pending` and replayed a turn that had died.
+                turn_span.set(outcome="error", iterations=stats.iterations)
+                turn_span.fail(type(exc).__name__)
+                with contextlib.suppress(Exception):
+                    await self.store.complete_entry(
+                        entry_id, result=f"{type(exc).__name__}: {exc}", failed=True
+                    )
+                raise
             finally:
                 if self.compaction is not None:
                     await self.compaction.cancel_background()
@@ -623,7 +656,7 @@ class AgentLoop:
         never twice in a turn. Modelled on pi's one-shot overflow recovery.
         """
         try:
-            return await self._sample(actor, resolved, system, history, cancel, stats, note=note, step=step), history, usage
+            return await self._sample_resuming(actor, resolved, system, history, cancel, stats, note, step), history, usage
         except LLMError as exc:
             if (
                 exc.kind is not LLMErrorKind.CONTEXT_OVERFLOW
@@ -647,6 +680,45 @@ class AgentLoop:
             actor, resolved, system, history, cancel, stats, note=note, step=step
         )
         return completion, history, usage
+
+    async def _sample_resuming(
+        self,
+        actor: SessionActor,
+        resolved: ResolvedModel,
+        system: str,
+        history: list[Message],
+        cancel: asyncio.Event,
+        stats: TurnStats,
+        note: str,
+        step: Step,
+    ) -> Completion:
+        """`_sample`, resampled when a retryable error kills the stream after output
+        started. Before output, the fallback chain already retries and fails over."""
+        while True:
+            try:
+                return await self._sample(actor, resolved, system, history, cancel, stats, note=note, step=step)
+            except LLMError as exc:
+                if not (
+                    stats.output_started
+                    and exc.is_retryable
+                    and exc.kind is not LLMErrorKind.CONTEXT_OVERFLOW
+                    and stats.midstream_retries < MIDSTREAM_RETRIES
+                ):
+                    raise
+                stats.midstream_retries += 1
+                await actor.publish(
+                    ev.StatusEvent(
+                        f"the model's stream failed mid-answer ({exc.kind.value}); the partial "
+                        f"answer is discarded and the request sent again "
+                        f"({stats.midstream_retries}/{MIDSTREAM_RETRIES})",
+                        "warning",
+                    )
+                )
+                # A short pause, cancellable: a box that just dropped a connection is
+                # often mid-restart.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(cancel.wait(), timeout=float(stats.midstream_retries))
+                _check_cancel(cancel)
 
     async def _recover_overflow(
         self,
@@ -1164,6 +1236,7 @@ class AgentLoop:
         """
         waves: list[list[ToolCall]] = []
         current: list[ToolCall] = []
+        current_kind = "read"
         for call in calls:
             tool = self.registry.get(call.name) if call.ok else None
             barrier = call.ok and (tool is None or tool.mutates)
@@ -1172,8 +1245,17 @@ class AgentLoop:
                     waves.append(current)
                     current = []
                 waves.append([call])
-            else:
-                current.append(call)
+                continue
+            # A writing `delegate` is declared non-mutating (an investigation changes
+            # nothing), but its patch lands in this workdir when it finishes. It may
+            # run beside other writers -- that is the point of worktrees -- but not
+            # beside reads, which would see the tree half-changed.
+            kind = "write" if _delegates_writes(call) else "read"
+            if current and kind != current_kind:
+                waves.append(current)
+                current = []
+            current_kind = kind
+            current.append(call)
         if current:
             waves.append(current)
         return waves
@@ -1210,6 +1292,21 @@ class AgentLoop:
             raise
         except ToolError as exc:
             result = ToolResult.error(exc)
+        except Exception as exc:
+            # The tool's own `run` is already caught by the registry; this is the
+            # harness around it -- the permission check, a hook, argument handling.
+            # Uncaught, it left the inbox row `executing` forever, which the next
+            # resume reported as "interrupted by an earlier crash" when nothing had
+            # crashed but this call.
+            log.exception("harness error around tool %s", call.name)
+            result = ToolResult.error(
+                ToolError(
+                    ToolErrorKind.EXECUTION_ERROR,
+                    f"{call.name} failed inside ramp, not in the tool: "
+                    f"{type(exc).__name__}: {exc}",
+                    source=exc,
+                )
+            )
 
         # Before anything persists or is shown: the store is what the model re-reads
         # every iteration, so this is also what the model sees from now on. User
@@ -1399,10 +1496,13 @@ class AgentLoop:
             )
             return False
 
-        await self.store.add_message(
-            session_id, summary_message(outcome.summary, self.tool_context.scratch_dir)
-        )
-        await self.store.hide_messages(outcome.hidden_ids)
+        # One transaction: a crash between the two left the summary *and* everything it
+        # replaced visible, so the next request carried both.
+        async with self.store.transaction():
+            await self.store.add_message(
+                session_id, summary_message(outcome.summary, self.tool_context.scratch_dir)
+            )
+            await self.store.hide_messages(outcome.hidden_ids)
         await self.store.finish_compaction(
             run_id,
             model=call.model if call else None,
@@ -1442,6 +1542,29 @@ class AgentLoop:
         correctly, mid-thought, is not a gate.
         """
         return stats.extensions < self.max_extensions and self.auto_extend
+
+
+@contextlib.contextmanager
+def persistent_doom(loop: AgentLoop | None) -> Iterator[None]:
+    """One loop detector for every turn of a goal or `--until` run, then back to one
+    per turn. Safe with no loop (callers that only have an actor)."""
+    if loop is None:
+        yield
+        return
+    previous = loop.doom
+    loop.doom = DoomLoopDetector(thresholds=loop.doom_thresholds, window=loop.doom_window)
+    try:
+        yield
+    finally:
+        loop.doom = previous
+
+
+def _delegates_writes(call: ToolCall) -> bool:
+    """Whether ``call`` is a `delegate` asking for writing subagents."""
+    if call.name != "delegate" or not isinstance(call.arguments, dict):
+        return False
+    write = call.arguments.get("write")
+    return write is True or (isinstance(write, str) and write.strip().lower() == "true")
 
 
 def _check_cancel(cancel: asyncio.Event) -> None:

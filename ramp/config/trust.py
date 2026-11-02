@@ -55,6 +55,8 @@ log = get_logger(__name__)
 #: Dotted keys a project config may only set once the directory is trusted.
 GATED_KEYS: tuple[str, ...] = (
     "hooks",
+    # A language server is a program ramp starts; a project's list waits for trust.
+    "code_intel",
     "skills.paths",
     "providers",
     "archive",
@@ -72,12 +74,22 @@ WEAKENING_KEYS: tuple[str, ...] = (
     "terminal.env_passthrough",
     "security.redact_tool_results",
     "web.consent",
+    "permission.reviewer",
+    "permission.reviewer_model",
+    # The sandbox is the boundary under everything a cloned repository's agent runs;
+    # a project file may not switch it off, swap it, or widen what it lets through.
+    "sandbox.backend",
+    "sandbox.writable",
+    "sandbox.container",
+    # A project's own `.claude/settings.json` hooks are code the repository brings.
+    "compat.claude_hooks",
 )
 
 #: The one value of a weakening key a project may still set, because it strengthens.
 SAFE_VALUES: dict[str, object] = {
     "security.redact_tool_results": True,
     "web.consent": "deny",
+    "permission.reviewer": "veto",
 }
 
 #: Permission modes from least to most autonomous. A project file may move left, never right.

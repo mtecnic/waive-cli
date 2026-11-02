@@ -221,6 +221,20 @@ class DoomLoopDetector:
     def first_threshold(self) -> int:
         return self.thresholds[0]
 
+    def new_turn(self) -> None:
+        """A new turn of the same run (a goal or `--until` loop).
+
+        The per-turn window starts empty -- a new prompt is a new plan of attack --
+        but the outcome, resource and tally counters carry on. A goal run that hits the
+        same failing test in turn after turn was invisible: every turn built a fresh
+        detector, so no count ever passed one.
+        """
+        self._recent.clear()
+        self._announced.clear()
+        self._error_run = 0
+        self._error_announced.clear()
+        self._error_actions.clear()
+
     def progressed(self) -> None:
         """Something changed on disk, so the history before it proves nothing.
 

@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -73,6 +74,9 @@ class Attempt:
     tools_used: list[str] = field(default_factory=list)
     # Passed on disk, but with more harness errors than the task's budget allows.
     noisy: bool = False
+    #: Who actually answered, as `provider/model`, from the requests recorded -- not
+    #: the configured name, which a fallback chain may not have used.
+    served_by: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -80,6 +84,15 @@ class RunSummary:
     model: str
     started: str
     attempts: list[Attempt] = field(default_factory=list)
+    #: What produced these numbers, so a result can be traced back: ramp's version and
+    #: commit, the endpoint behind each provider, and a quantisation label (`--quant`,
+    #: since no server reports one). Every run before 2026-11 recorded only `model`,
+    #: and that was "(config default)" every time.
+    ramp_version: str = ""
+    git_sha: str = ""
+    quant: str = ""
+    endpoints: dict[str, str] = field(default_factory=dict)
+    scripted: bool = False
 
     @property
     def passed(self) -> int:
@@ -106,6 +119,7 @@ class Conduct:
     errors_by_kind: dict[str, int] = field(default_factory=dict)
     readonly_refusals: int = 0
     tools_used: list[str] = field(default_factory=list)
+    served_by: list[str] = field(default_factory=list)
 
 
 async def measure_conduct(store: SessionStore, workdir: Path) -> Conduct:
@@ -149,12 +163,53 @@ async def measure_conduct(store: SessionStore, workdir: Path) -> Conduct:
     if usage is not None and usage["n"]:
         conduct.requests = int(usage["n"])
         conduct.model_seconds = round(float(usage["ms"] or 0.0) / 1000, 1)
+    async with store.db.execute(
+        f"SELECT DISTINCT provider, model FROM usage_events WHERE session_id IN ({marks}) "
+        "ORDER BY provider, model",
+        ids,
+    ) as cursor:
+        conduct.served_by = [f"{row['provider']}/{row['model']}" for row in await cursor.fetchall()]
     return conduct
 
 
-async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
+def scripted_provider(task: Task):  # type: ignore[no-untyped-def]
+    """The task's recorded model, served through the real endpoint and SSE parser."""
+    from ramp.testing.scripted import ScriptedProvider, text_turn, tool_turn
+
+    bodies = []
+    for index, turn in enumerate(task.script or []):
+        if "tool" in turn:
+            bodies.append(tool_turn((f"call_{index}", str(turn["tool"]), dict(turn.get("args") or {}))))  # type: ignore[call-overload]
+        else:
+            bodies.append(text_turn(str(turn.get("text", ""))))
+    return ScriptedProvider(*bodies)
+
+
+def provenance() -> tuple[str, str]:
+    from ramp import __version__
+
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).resolve().parent,
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+    except OSError:
+        sha = ""
+    return __version__, sha
+
+
+async def run_task(
+    task: Task,
+    model: str | None,
+    keep: bool,
+    *,
+    scripted: bool = False,
+    endpoints: dict[str, str] | None = None,
+) -> Attempt:
     if task.available is not None and (reason := task.available()) is not None:
         return Attempt(task=task.name, passed=False, seconds=0.0, skipped=reason)
+    if scripted and task.script is None:
+        return Attempt(task=task.name, passed=False, seconds=0.0, skipped="no recorded script")
 
     workdir = Path(tempfile.mkdtemp(prefix=f"ramp-eval-{task.name}-"))
     started = time.monotonic()
@@ -165,7 +220,19 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
     try:
         task.materialise(workdir)
 
-        runtime = await Runtime.create(workdir=workdir, non_interactive=True)
+        home: Path | None = None
+        if scripted:
+            from ramp.testing.scripted import scripted_config
+
+            home = Path(tempfile.mkdtemp(prefix="ramp-eval-home-"))
+            (home / "config.yaml").write_text(scripted_config())
+        runtime = await Runtime.create(workdir=workdir, non_interactive=True, home=home)
+        if scripted:
+            from ramp.testing.scripted import install
+
+            install(runtime, scripted_provider(task))
+        if endpoints is not None:
+            endpoints.update({p.name: p.url for p in runtime.config.providers})
         # Evals run unattended, so everything is auto-approved. This is why the eval
         # workspace is a throwaway temp directory and never the user's project.
         runtime.permission.mode = "auto"
@@ -174,13 +241,14 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
         tokens_out: int | None = None
         tokens_in: int | None = None
         try:
-            session, actor, _ = await runtime.start_session(model_ref=model)
+            session, actor, agent_loop = await runtime.start_session(model_ref=model)
             renderer = HeadlessRenderer(console=console, quiet=True)
             if task.goal_until is not None:
                 # Multi-turn: the same GoalRunner the CLI's `ramp goal --until` uses,
                 # verified by the shell command between turns. task.check() below is
                 # still the on-disk truth -- the goal loop's own verdict is not trusted.
                 from ramp.agent.goal import GoalRunner, TurnResult
+                from ramp.agent.loop import persistent_doom
                 from ramp.cli.loop import CommandCheck
 
                 async def one_turn(prompt: str) -> TurnResult:
@@ -192,14 +260,15 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
                     )
 
                 check_cmd = CommandCheck(command=task.goal_until, workdir=workdir)
-                await asyncio.wait_for(
-                    GoalRunner(
-                        runner=one_turn,
-                        verify=check_cmd.run,
-                        max_turns=task.goal_turns,
-                    ).run(task.prompt),
-                    timeout=task.max_seconds,
-                )
+                with persistent_doom(agent_loop):
+                    await asyncio.wait_for(
+                        GoalRunner(
+                            runner=one_turn,
+                            verify=check_cmd.run,
+                            max_turns=task.goal_turns,
+                        ).run(task.prompt),
+                        timeout=task.max_seconds,
+                    )
             else:
                 await asyncio.wait_for(
                     renderer.run(actor, task.prompt), timeout=task.max_seconds
@@ -241,6 +310,7 @@ async def run_task(task: Task, model: str | None, keep: bool) -> Attempt:
             readonly_refusals=conduct.readonly_refusals,
             tools_used=conduct.tools_used,
             noisy=result.passed and conduct.tool_errors > task.max_tool_errors,
+            served_by=conduct.served_by,
         )
 
     except TimeoutError:
@@ -277,17 +347,40 @@ async def main() -> int:
     parser.add_argument("--model", help="provider/model override")
     parser.add_argument("--repeat", type=int, default=1, help="Runs per task")
     parser.add_argument("--keep", action="store_true", help="Keep the scratch dirs")
+    parser.add_argument(
+        "--tasks-dir", action="append", default=[], type=Path,
+        help="Also load tasks from this directory of <task>/task.yaml (repeatable)",
+    )
+    parser.add_argument(
+        "--only-dir", action="store_true", help="With --tasks-dir: run only those tasks"
+    )
+    parser.add_argument(
+        "--scripted", action="store_true",
+        help="Replay each task's recorded model instead of calling one (CI; no GPU)",
+    )
+    parser.add_argument("--quant", default="", help="Quantisation label to record, e.g. q4_k_m")
+    parser.add_argument("--no-record", action="store_true", help="Do not append to results.jsonl")
     args = parser.parse_args()
 
-    tasks = [t for t in ALL_TASKS if args.task is None or t.name == args.task]
+    from evals.external import load_dir
+
+    corpus = [] if args.only_dir else list(ALL_TASKS)
+    for directory in args.tasks_dir:
+        corpus += load_dir(directory)
+    tasks = [t for t in corpus if args.task is None or t.name == args.task]
     if not tasks:
         console.print(f"[red]no task named {args.task!r}[/]")
-        console.print(f"available: {', '.join(t.name for t in ALL_TASKS)}")
+        console.print(f"available: {', '.join(t.name for t in corpus)}")
         return 2
 
+    version, sha = provenance()
     summary = RunSummary(
-        model=args.model or "(config default)",
+        model=args.model or ("scripted" if args.scripted else "(config default)"),
         started=time.strftime("%Y-%m-%dT%H:%M:%S"),
+        ramp_version=version,
+        git_sha=sha,
+        quant=args.quant,
+        scripted=args.scripted,
     )
 
     console.print(f"[bold]running {len(tasks)} task(s) x {args.repeat}[/]\n")
@@ -297,7 +390,9 @@ async def main() -> int:
             label = task.name + (f" #{run_index + 1}" if args.repeat > 1 else "")
             console.print(f"[dim]▸ {label}…[/]")
 
-            attempt = await run_task(task, args.model, args.keep)
+            attempt = await run_task(
+                task, args.model, args.keep, scripted=args.scripted, endpoints=summary.endpoints
+            )
             summary.attempts.append(attempt)
 
             if attempt.skipped:
@@ -346,10 +441,14 @@ async def main() -> int:
         + f"  ·  model {summary.model}"
     )
 
-    RESULTS.parent.mkdir(parents=True, exist_ok=True)
-    with RESULTS.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(asdict(summary)) + "\n")
-    console.print(f"[dim]appended to {RESULTS.name}[/]")
+    served = sorted({s for a in summary.attempts for s in a.served_by})
+    if served:
+        console.print(f"[dim]served by {', '.join(served)}[/]")
+    if not args.no_record and not args.scripted:
+        RESULTS.parent.mkdir(parents=True, exist_ok=True)
+        with RESULTS.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(asdict(summary)) + "\n")
+        console.print(f"[dim]appended to {RESULTS.name}[/]")
 
     return 0 if passed == len(ran) else 1
 

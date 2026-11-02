@@ -36,15 +36,12 @@ dependencies = [
     # jedi" is a tool the model reads about and cannot use. Pure Python; its one
     # transitive dep (parso) comes with it.
     "jedi==0.19.2",
-    # The one dependency here that is not just Python. `playwright install chromium`
-    # downloads a ~150 MB browser on first use, which is why the browser tool reports
-    # that as an instruction rather than failing with an import error. Pinned like
-    # everything else, and its own transitive tree (greenlet, pyee) comes with it.
-    "playwright==1.62.0",     # browser automation
 ]
 
 [project.optional-dependencies]
 dev = [
+    # The browser tests drive a real chromium.
+    "playwright==1.62.0",
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     # Randomises test order every run. A suite that only passes in file order has
@@ -56,6 +53,14 @@ dev = [
     "mypy==2.3.1",
     "types-PyYAML",
     "types-aiofiles",
+]
+# The browser tool. An extra, not a dependency: it is the one package here that is not
+# just Python (`playwright install chromium` downloads a ~150 MB browser), and an
+# embedder of `ramp.sdk` should not inherit it. Every import of it is lazy, and the
+# browser tool says how to install it when it is missing. Its transitive tree (greenlet,
+# pyee) comes with it.
+browser = [
+    "playwright==1.62.0",
 ]
 keyring = [
     "keyring==25.6.0",

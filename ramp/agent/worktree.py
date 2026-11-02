@@ -32,7 +32,10 @@ and let it write there, which is the exact thing this module exists to prevent.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +51,17 @@ log = get_logger(__name__)
 # same filesystem as the object store, and `git worktree list` should show something a
 # human can recognise.
 WORKTREE_DIRNAME = "ramp-worktrees"
+
+#: Gitignored dependency directories a writer needs to build and test. The seed is
+#: `git add -A`, which skips ignored files, so a writer got no `node_modules` or
+#: `.venv` and every "run the tests to check" failed on imports. They are symlinked
+#: from the parent, not copied: installs are large, and a writer that adds a package
+#: is changing the same environment the parent will run anyway.
+DEPENDENCY_DIRS: tuple[str, ...] = ("node_modules", ".venv", "venv")
+
+#: Worktrees older than this are leftovers of a killed process and are swept when the
+#: next one is created. Long enough that no live subagent is ever that old.
+STALE_AFTER_SECONDS = 24 * 3600
 
 
 class WorktreeError(Exception):
@@ -68,6 +82,9 @@ class Worktree:
     is *not* HEAD -- it is the parent's dirty working tree -- so `git status` inside the
     worktree reports every pre-existing local change as though the subagent had made it.
     """
+    linked: tuple[str, ...] = ()
+    """Top-level dependency directories linked in from the parent (`DEPENDENCY_DIRS`),
+    never part of the subagent's diff."""
 
     def __str__(self) -> str:
         return str(self.path)
@@ -138,6 +155,7 @@ async def create(root: Path, name: str) -> Worktree:
 
     gitdir = await git_dir(root)
     base = gitdir / WORKTREE_DIRNAME
+    await _sweep_stale(root, base)
     path = base / name
     if path.exists():
         raise WorktreeError(f"{path} already exists")
@@ -155,9 +173,57 @@ async def create(root: Path, name: str) -> Worktree:
     except WorktreeError:
         await remove(worktree)
         raise
+    worktree.linked = await _link_dependencies(root, path)
 
     log.info("worktree %s at %s (seeded from %s)", name, path, tree[:12])
     return worktree
+
+
+async def _link_dependencies(root: Path, path: Path) -> tuple[str, ...]:
+    linked: list[str] = []
+    for name in DEPENDENCY_DIRS:
+        source, target = root / name, path / name
+        if not source.is_dir() or target.exists() or target.is_symlink():
+            continue
+        try:
+            await _git(root, "check-ignore", "-q", name)
+        except WorktreeError:
+            continue  # tracked, or not ignored: the seed already carries it
+        try:
+            target.symlink_to(source, target_is_directory=True)
+        except OSError as exc:
+            log.info("could not link %s into %s: %s", name, path, exc)
+            continue
+        linked.append(name)
+    return tuple(linked)
+
+
+#: Roots already swept by this process.
+_SWEPT: set[str] = set()
+
+
+async def _sweep_stale(root: Path, base: Path) -> None:
+    """Remove worktrees a killed process left behind. Once per root per process;
+    never raises."""
+    key = os.path.realpath(root)
+    if key in _SWEPT or not base.is_dir():
+        return
+    _SWEPT.add(key)
+    now = time.time()
+    swept = 0
+    for entry in base.iterdir():
+        try:
+            if not entry.is_dir() or now - entry.stat().st_mtime < STALE_AFTER_SECONDS:
+                continue
+        except OSError:
+            continue
+        with contextlib.suppress(WorktreeError):
+            await _git(root, "worktree", "remove", "--force", str(entry))
+            swept += 1
+    if swept:
+        with contextlib.suppress(WorktreeError):
+            await _git(root, "worktree", "prune")
+        log.info("swept %d stale worktree(s) under %s", swept, base)
 
 
 async def remove(worktree: Worktree) -> None:
@@ -215,7 +281,11 @@ async def changed_files(worktree: Worktree) -> list[str]:
 
     rules = ignore_rules.load(worktree.path)
     paths = sorted(line.strip() for line in output.splitlines() if line.strip())
-    kept = [p for p in paths if not rules.matches(p)]
+    kept = [
+        p for p in paths
+        if not rules.matches(p)
+        and not any(p == d or p.startswith(d + "/") for d in worktree.linked)
+    ]
     if len(kept) != len(paths):
         log.info(
             "ignoring %d generated file(s) from %s",
@@ -252,6 +322,50 @@ async def apply_to(
     patch = await diff(worktree) if patch is None else patch
     if not patch.strip():
         return [], []
+    # Writers run in parallel and finish when they finish: two landing at once ran
+    # their `git apply` passes interleaved on one tree, so a per-file retry could see
+    # the other writer's half-applied state. One landing per target at a time.
+    async with _landing_lock(target):
+        return await _apply(worktree, target, patch)
+
+
+#: One lock per target directory, created in the running loop on first use.
+_LANDING: dict[str, asyncio.Lock] = {}
+
+
+def _landing_lock(target: Path) -> asyncio.Lock:
+    key = os.path.realpath(target)
+    lock = _LANDING.get(key)
+    if lock is None:
+        lock = _LANDING[key] = asyncio.Lock()
+    return lock
+
+
+async def apply_patch(target: Path, patch: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Land a patch whose worktree is gone -- the winner of a best-of-N delegation,
+    applied after every attempt has been compared. Same rules as `apply_to`."""
+    if not patch.strip():
+        return [], []
+    async with _landing_lock(target):
+        try:
+            await _git(target, "apply", "--whitespace=nowarn", "-", stdin=patch.encode())
+            return [path for path, _ in _split_patch(patch)], []
+        except WorktreeError:
+            pass
+        applied: list[str] = []
+        skipped: list[tuple[str, str]] = []
+        for path, piece in _split_patch(patch):
+            try:
+                await _git(target, "apply", "--whitespace=nowarn", "-", stdin=piece.encode())
+                applied.append(path)
+            except WorktreeError as exc:
+                skipped.append((path, str(exc).splitlines()[0][:200] if str(exc) else "did not apply"))
+        return applied, skipped
+
+
+async def _apply(
+    worktree: Worktree, target: Path, patch: str
+) -> tuple[list[str], list[tuple[str, str]]]:
 
     try:
         await _git(target, "apply", "--whitespace=nowarn", "-", stdin=patch.encode())

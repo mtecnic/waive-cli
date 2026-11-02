@@ -1,0 +1,9 @@
+description: A one-character fix through patch, verified by running it in the terminal.
+prompt: greet() should end with an exclamation mark, not a question mark.
+check: python3 -c "import greet; assert greet.greet('Ada') == 'Hello, Ada!'"
+script:
+  - tool: patch
+    args: {path: greet.py, old_string: '"?"', new_string: '"!"'}
+  - tool: terminal
+    args: {command: "python3 -c \"import greet; print(greet.greet('Ada'))\""}
+  - text: Fixed; it prints Hello, Ada!

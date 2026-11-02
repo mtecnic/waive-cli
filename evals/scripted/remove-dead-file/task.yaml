@@ -1,0 +1,7 @@
+description: Delete one file through delete_file, which AUTO runs without asking.
+prompt: dead.py is unused. Remove it.
+check: test ! -e dead.py && test -e keep.py
+script:
+  - tool: delete_file
+    args: {path: dead.py}
+  - text: Removed dead.py.

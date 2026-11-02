@@ -20,11 +20,15 @@ import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.util.env import TERMINAL_EXTRA, child_env
 from ramp.util.log import get_logger
 from ramp.util.proc import release
+
+if TYPE_CHECKING:
+    from ramp.sandbox.base import Sandbox
 
 log = get_logger(__name__)
 
@@ -53,6 +57,8 @@ class BackgroundProcess:
     #: Where and with what it was started, so it can be started again as it was.
     workdir: Path | None = None
     env: dict[str, str] | None = None
+    #: The sandbox it runs in, so a kill reaches it there and a restart stays inside.
+    sandbox: Sandbox | None = None
 
     @property
     def uptime_seconds(self) -> float:
@@ -159,6 +165,9 @@ class BackgroundProcess:
     async def kill(self) -> None:
         if self.poll() is not ProcessState.RUNNING:
             return
+        if self.sandbox is not None:
+            with contextlib.suppress(Exception):
+                await self.sandbox.kill(self.pid)
 
         try:
             group = os.getpgid(self.pid)
@@ -217,19 +226,28 @@ class ProcessManager:
         *,
         env: dict[str, str] | None = None,
         shell: str = "/bin/bash",
+        sandbox: Sandbox | None = None,
     ) -> BackgroundProcess:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         process_id = uuid.uuid4().hex[:8]
         log_path = self.log_dir / f"{process_id}.log"
+        run_env = env if env is not None else child_env(extra=TERMINAL_EXTRA)
+        argv = [shell, "-c", command]
+        launch = None
+        spawn_env = run_env
+        if sandbox is not None:
+            await sandbox.start()
+            launch = sandbox.prepare(argv, workdir=workdir, cwd=workdir, env=run_env)
+            argv = launch.argv
+            if launch.env is not None:
+                spawn_env = launch.env
 
         handle = log_path.open("wb")
         try:
             process = await asyncio.create_subprocess_exec(
-                shell,
-                "-c",
-                command,
+                *argv,
                 cwd=str(workdir),
-                env=env if env is not None else child_env(extra=TERMINAL_EXTRA),
+                env=spawn_env,
                 stdout=handle,
                 stderr=asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.PIPE,
@@ -247,7 +265,10 @@ class ProcessManager:
             process=process,
             workdir=workdir,
             env=env,
+            sandbox=sandbox,
         )
+        if sandbox is not None and launch is not None:
+            sandbox.bind(launch, process.pid)
         self._processes[process_id] = background
         log.info("spawned background process %s (pid %d): %s", process_id, process.pid, command)
         return background
@@ -265,7 +286,9 @@ class ProcessManager:
             await old.close_stdin()
             await old.kill()
             await old.release()
-        return await self.spawn(old.command, old.workdir or Path.cwd(), env=old.env)
+        return await self.spawn(
+            old.command, old.workdir or Path.cwd(), env=old.env, sandbox=old.sandbox
+        )
 
     async def kill_all(self) -> None:
         """Kill everything this session started, and release its transports.

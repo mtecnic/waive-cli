@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 
 from ramp.config.preset import preset_policy
 from ramp.config.schema import PermissionConfig, PermissionMode, PermissionPolicy
-from ramp.permission.findings import Finding, FindingKind, kinds_of, render_glossary
+from ramp.permission.findings import AUTO_ASKS, Finding, FindingKind, kinds_of, render_glossary
 from ramp.permission.rules import PermissionRule, RuleSet
 from ramp.util.log import get_logger
 
@@ -89,6 +89,7 @@ WIDENABLE: frozenset[FindingKind] = frozenset({FindingKind.DESTRUCTIVE, FindingK
 REASONS: tuple[str, ...] = (
     "preset_allow", "preset_deny", "rule_match", "session_grant", "user_allowed",
     "user_denied", "no_handler", "non_interactive", "risk_finding", "hook_blocked",
+    "reviewer_veto",
 )
 
 
@@ -207,8 +208,16 @@ class PermissionManager:
         non_interactive: bool = False,
     ) -> None:
         config = config or PermissionConfig()
-        self.mode: PermissionMode = config.mode
+        self._mode: PermissionMode = config.mode
+        # Called with (before, after) whenever the mode changes, so a front end can
+        # settle a question it is showing that the new mode no longer asks.
+        self._mode_listeners: list[Callable[[PermissionMode, PermissionMode], None]] = []
         self.accept_findings: frozenset[str] = frozenset(config.accept_findings)
+        #: `permission.reviewer`, and the callable the runtime installs to ask the
+        #: reviewer model: (request, session id) -> (allow, reason), or None when it
+        #: could not answer -- in which case the decision stands as it was.
+        self.reviewer_mode: str = config.reviewer
+        self.reviewer: Callable[[PermissionRequest, str | None], Awaitable[tuple[bool, str] | None]] | None = None
         self.rules = RuleSet(
             [
                 PermissionRule(
@@ -231,6 +240,45 @@ class PermissionManager:
         # work as written -- the second asker now finds the scope entry the first one
         # created, instead of asking a question that was already answered.
         self._ask_lock: asyncio.Lock | None = None
+
+    @property
+    def mode(self) -> PermissionMode:
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: PermissionMode) -> None:
+        before, self._mode = self._mode, value
+        if before != value:
+            for listener in list(self._mode_listeners):
+                with contextlib.suppress(Exception):
+                    listener(before, value)
+
+    def on_mode_change(self, listener: Callable[[PermissionMode, PermissionMode], None]) -> None:
+        """Be told about every mode change. Queued questions re-decide by themselves
+        (`_ask`); this is for the one already on screen."""
+        self._mode_listeners.append(listener)
+
+    def would_allow(self, request: PermissionRequest) -> bool:
+        """Whether the current mode, rules and grants would let ``request`` run
+        without asking -- the question a front end asks of an open dialog after the
+        mode changed underneath it."""
+        if request.action == "web_consent":
+            return self.mode == "auto" and self._handler is not None and (
+                self.scope.lookup(request.action, request.resource) is not False
+            )
+        outcome = self._resolve(request)
+        return isinstance(outcome, PermissionDecision) and outcome.allowed
+
+    def asking_findings(self, findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
+        """The findings that still stop an `auto` policy under the current mode.
+
+        AUTO means never ask: only the kinds in `AUTO_ASKS` -- deleting a whole
+        project, repository, home or disk, and a secret path the classifier could
+        not pin -- survive it. Every other mode asks about every finding.
+        """
+        if self.mode == "auto":
+            return tuple(f for f in findings if f.kind in AUTO_ASKS)
+        return findings
 
     def set_handler(self, handler: ConfirmHandler) -> None:
         self._handler = handler
@@ -351,9 +399,47 @@ class PermissionManager:
         # mode afterwards logged six ordinary `dev` prompts as `auto` ones -- which is
         # exactly the question the audit exists to answer.
         mode = self.mode
-        decision = await self._decide(request)
+        decision = await self._decide(request, session_id)
+        decision = await self._reviewed(request, decision, session_id)
         await self._emit(decision, request, session_id, mode)
         return decision
+
+    def _reviews(self, request: PermissionRequest) -> bool:
+        return (
+            self.reviewer is not None
+            and self.reviewer_mode != "off"
+            and self.mode == "auto"
+            and bool(request.findings)
+        )
+
+    async def _reviewed(
+        self, request: PermissionRequest, decision: PermissionDecision, session_id: str | None
+    ) -> PermissionDecision:
+        """A flagged command AUTO allowed unasked, read once more by the reviewer model.
+
+        Only allowances the mode made on its own: a person's answer or a standing
+        grant is never second-guessed, and a refusal needs no review."""
+        if not (decision.allowed and not decision.prompted and not decision.remembered and self._reviews(request)):
+            return decision
+        assert self.reviewer is not None
+        verdict = await self.reviewer(request, session_id)
+        if verdict is None:
+            return decision
+        allow, why = verdict
+        if allow:
+            return dataclasses.replace(decision, reason=f"reviewer: {why}" if why else decision.reason)
+        if self.reviewer_mode == "advise":
+            return dataclasses.replace(decision, reason=f"reviewer would refuse: {why}")
+        return PermissionDecision(
+            allowed=False,
+            policy="deny",
+            reason=(
+                f"a reviewer model refused this command: {why}. Do it another way, or "
+                "explain to the user why it is needed."
+            ),
+            findings=request.findings,
+            reason_code="reviewer_veto",
+        )
 
     async def confirm(
         self, request: PermissionRequest, *, session_id: str | None = None
@@ -363,13 +449,68 @@ class PermissionManager:
         For questions that are not about how autonomous to be -- sending search queries
         to someone else's server is one -- so `auto` must not answer them. A grant made
         earlier this session still answers without a prompt.
+
+        The one exception is interactive AUTO: the user turned on "never ask", and a
+        consent question is still a question. It answers for this session only --
+        nothing is saved, so stepping back down asks again -- and an unattended run
+        (cron, headless) still refuses, because nobody there turned any dial.
         """
         mode = self.mode
-        decision = await self._ask(request)
+        if (
+            mode == "auto"
+            and self._handler is not None
+            and self.scope.lookup(request.action, request.resource) is not False
+        ):
+            decision = PermissionDecision(
+                allowed=True, policy="auto", reason_code="preset_allow"
+            )
+        else:
+            decision = await self._ask(request)
         await self._emit(decision, request, session_id, mode)
         return decision
 
-    async def _decide(self, request: PermissionRequest) -> PermissionDecision:
+    async def decided_by_hook(
+        self, request: PermissionRequest, decision: str, *, session_id: str | None = None
+    ) -> PermissionDecision:
+        """A `pre_tool` hook's answer, recorded like any other decision.
+
+        `allow` skips the question -- never the deny tier: a hook cannot open a pinned
+        secret, as no rule or grant can. `ask` puts the question to the user whatever
+        the mode says. Anything else falls through to the normal decision."""
+        mode = self.mode
+        if decision == "allow" and not any(f.policy == "deny" for f in request.findings):
+            outcome = PermissionDecision(
+                allowed=True, policy="auto", findings=request.findings, reason_code="rule_match",
+                reason="allowed by a pre_tool hook",
+            )
+        elif decision == "ask" and not any(f.policy == "deny" for f in request.findings):
+            outcome = await self._ask(request, force=True)
+        else:
+            outcome = await self._decide(request)
+        await self._emit(outcome, request, session_id, mode)
+        return outcome
+
+    async def _decide(
+        self, request: PermissionRequest, session_id: str | None = None
+    ) -> PermissionDecision:
+        outcome = self._resolve(request)
+        if isinstance(outcome, PermissionDecision):
+            return outcome
+        if self._reviews(request):
+            # The question still goes to the person -- with a second opinion on it.
+            assert self.reviewer is not None
+            verdict = await self.reviewer(request, session_id)
+            if verdict is not None:
+                word = "would allow" if verdict[0] else "would refuse"
+                note = f"Reviewer model {word} this: {verdict[1]}"
+                request = dataclasses.replace(
+                    request, detail=f"{request.detail}\n{note}" if request.detail else note
+                )
+        return await self._ask(request, widen=outcome)
+
+    def _resolve(self, request: PermissionRequest) -> PermissionDecision | bool:
+        """Everything short of asking: a decision, or -- when only a person can
+        answer -- whether "always" on that question may widen (`_widens`)."""
         action, resource, findings = request.action, request.resource, request.findings
         if any(f.policy == "deny" for f in findings):
             return PermissionDecision(
@@ -399,7 +540,8 @@ class PermissionManager:
         policy = rule.policy if rule is not None else preset_policy(self.mode, action)
         from_rule = rule is not None
         widen = False
-        if policy == "auto" and findings and not self.accepts(findings):
+        asking = self.asking_findings(findings)
+        if policy == "auto" and asking and not self.accepts(asking):
             # A rule or preset is a statement about the action; a finding is a fact
             # about this command the rule never saw.
             policy = "ask"
@@ -430,7 +572,7 @@ class PermissionManager:
                 reason_code="rule_match" if from_rule else "preset_deny",
             )
 
-        return await self._ask(request, widen=widen)
+        return widen
 
     @staticmethod
     def _widens(request: PermissionRequest) -> bool:
@@ -457,7 +599,9 @@ class PermissionManager:
             request, detail=f"{request.detail}\n{note}" if request.detail else note
         )
 
-    async def _ask(self, request: PermissionRequest, *, widen: bool = False) -> PermissionDecision:
+    async def _ask(
+        self, request: PermissionRequest, *, widen: bool = False, force: bool = False
+    ) -> PermissionDecision:
         if self._handler is None:
             if self.non_interactive:
                 named = f" ({', '.join(request.kinds)})" if request.findings else ""
@@ -517,6 +661,18 @@ class PermissionManager:
                     findings=request.findings,
                     reason_code="session_grant" if remembered else "user_denied",
                 )
+            # Or the mode changed while we queued: one "Auto mode" answer, or a
+            # shift+tab, used to leave every question behind it still to be asked,
+            # each under the mode it was raised in.
+            if force:
+                pass  # asked on purpose (a hook said `ask`): the mode does not answer it
+            elif request.action == "web_consent":
+                if self.mode == "auto" and self._handler is not None:
+                    return PermissionDecision(allowed=True, policy="auto", reason_code="preset_allow")
+            else:
+                settled = self._resolve(request)
+                if isinstance(settled, PermissionDecision) and settled.allowed:
+                    return settled
             allowed, remember = await self._handler(
                 self._with_scope_note(request) if widen else request
             )

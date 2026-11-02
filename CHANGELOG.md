@@ -7,6 +7,148 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
+  `run()`, and a one-shot `ramp.sdk.run()`. Events are the `--json` dicts.
+- A versioned event stream: `schema_version` on the opening `session` line, `seq` and
+  `ts` on every line, an explicit field list per event type (a dataclass field no
+  longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
+  code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
+- `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- Plugins: `ramp plugins add | list | update | enable | disable | remove`. A plugin is a
+  repository with `ramp-plugin.yaml` bringing skills, hooks and MCP servers; the skill
+  guard scans every skill and every command it would run before install, high findings
+  stop it without `--force`, and installs are pinned to their commit. Loaded as user
+  configuration and listed in `ramp doctor`.
+- `permission.reviewer: veto | advise`: a reviewer model (`permission.reviewer_model`,
+  else the mechanical role) reads each flagged command AUTO would run unasked, with
+  the task's prompt, and may refuse it (`reviewer_veto` in the audit) or only record
+  its view; catastrophic questions carry its opinion. A project config may turn it on,
+  never off.
+- Best-of-N delegation: `delegate {write: true, attempts: N, check: CMD}` runs N writer
+  attempts on one goal, checks each in its own worktree, and lands only the smallest
+  passing patch; every attempt is reported.
+- Evals that say what produced them and run without a model: each result records
+  ramp's version and commit, the endpoint behind each provider, who actually served
+  each request (`served_by`) and a `--quant` label. `--tasks-dir` loads tasks from
+  `task.yaml` directories (files or a repo at a commit, a setup command, a check
+  command, `needs:` programs); `--scripted` replays a task's recorded model through
+  the real endpoint and parser, and CI runs the `evals/scripted` corpus on every push.
+  `python -m evals.adapters.terminal_bench SRC OUT` converts Terminal-Bench tasks
+  (Harbor and v1 layouts), keeping tests and solutions out of the agent's workspace.
+- A ranked repository map in the system prompt (`context/repomap.py`): files by recent
+  git activity and by how often other files name them, each with its top-level
+  definitions and signatures, in about 4% of the window (1.5k–12k characters).
+  Deterministic, built once per session, never for a read-only subagent;
+  `code_intel.repo_map: false` turns it off.
+- `code_intel` for every language with a language server: an LSP client
+  (`file/lsp.py`) starts gopls, rust-analyzer, clangd, jdtls, ruby-lsp,
+  lua-language-server, zls or a server under `code_intel.servers` on first use, and
+  answers definition, references, rename (WorkspaceEdit applied through the normal
+  write path), and the new `hover` and `symbols` actions -- which Python answers too,
+  through jedi. `diagnostics` reports the server's errors for the files it names.
+- `ramp acp`: the Agent Client Protocol on stdio, for Zed, JetBrains and VS Code ACP
+  clients -- sessions (new and load, with history replayed), streamed message and
+  thought chunks, tool calls with kind and location, the todo list as a plan,
+  permission questions as `session/request_permission`, and cancellation. `ramp serve
+  --socket PATH` speaks it on a Unix socket.
+- `ramp review`: a read-only (plan-mode) review of `git diff --merge-base BASE` by the
+  local model, answered as JSON that is validated before it is printed (`--json`) or
+  posted as one GitHub review with inline comments (`--post`, through `gh`);
+  `--fail-on` gates CI on severity.
+- `ramp fix-ci --log FILE [--until CMD]`: a run that starts from a failing CI log.
+- `action.yml`: a GitHub Action for `run`, `review` and `fix-ci`, with outcome, text
+  and files-changed outputs (`docs/github-action.md`).
+- `sandbox.network: allowlist` (bubblewrap): each command gets its own network
+  namespace and reaches out only through an egress proxy ramp runs on a Unix socket,
+  to the hosts in `sandbox.network_allow` (package registries and git hosts by
+  default). Loopback and private addresses need naming. A refusal tells the model
+  which setting to ask about. The container and macOS backends refuse the setting
+  rather than ignore it.
+- Hooks on par with Claude Code's: a `pre_tool` hook now runs before the permission
+  check and may answer it (`{"decision": "allow"|"deny"|"ask"}`; `allow` never lifts a
+  protected path's refusal, `ask` asks even in AUTO) or rewrite the call
+  (`{"updated_input": {...}}`), and the rewritten call is what gets checked. New events
+  `notification` (before ramp asks you anything) and `subagent_stop`. Payloads carry
+  Claude Code's field names and `CLAUDE_PROJECT_DIR`, and `compat.claude_hooks` runs the
+  hooks in `~/.claude/settings.json` (`user`) or also a project's (`user+project`, your
+  own config only).
+- MCP beyond tools: ramp answers a server's `roots/list` (the workspace), `ping` and
+  `sampling/createMessage` (the mechanical model, behind an `mcp_sampling` permission),
+  re-registers tools on `notifications/tools/list_changed`, follows `nextCursor` on every
+  list, and exposes resources and prompts through a new `mcp_resources` tool. A server's
+  request whose id matched one of ramp's could resolve ramp's pending call with the
+  server's question; inbound messages are now classified before they are correlated.
+
+### Changed
+- Playwright is the `browser` extra, not a dependency. `./scripts/install.sh --browser`
+  installs it; the browser tool says how when it is missing.
+- The session store serialises writes: each write method runs under one lock as a
+  transaction, `store.transaction()` groups several, and anything a failed write left
+  uncommitted is rolled back instead of riding along on the next writer's commit.
+  Compaction's summary and the hiding of what it replaced are one transaction.
+- The database schema migrates. `schema_version` is read; older files are upgraded one
+  step at a time after a `VACUUM INTO` backup beside the database. Schema 2 widens the
+  permission audit's reasons (`reviewer_veto`).
+- A goal or `--until` run keeps one loop detector across its turns, so the same failure
+  in every turn is noticed; an interactive session still starts each turn fresh.
+
+### Added
+- **A sandbox under the model's shell commands** (`ramp/sandbox/`, `sandbox.*`). On by
+  default where it can run: bubblewrap on Linux, `sandbox-exec` on macOS. Writes are
+  confined to the workspace (plus a writer worktree's shared `.git`), the session
+  scratch, `/tmp` and existing tool caches; `~/.ssh`, `~/.aws/credentials`, the other
+  secret-tier paths and workspace `.env` files are hidden; `.git/config` and
+  `.git/hooks` are read-only. Host pids and the network are shared, so background
+  servers, `kill`, listener detection and installs work as before. With no backend
+  available ramp runs as before and says so in `ramp doctor` and the session status
+  (a warning in AUTO); a backend named explicitly that cannot run is an error at
+  startup. A command that fails against the walls is told where it may write.
+- `sandbox.backend: container` runs every command in one long-lived docker/podman
+  container per runtime (`--cap-drop ALL`, `no-new-privileges`, the host uid, the
+  workspace mounted at its own path, host PATH/HOME never passed in); a timeout or a
+  kill signals the process group inside the container, which killing a `docker exec`
+  client does not.
+- The user's `!` commands, hooks and `--until`/`--metric` checks are not sandboxed, and
+  a project's config may not set any `sandbox.*` key.
+
+### Changed
+- **AUTO means never ask.** It used to turn back into ASK for any shell-risk finding,
+  so `FOO=1 make`, `ls > out.txt`, `git push` and `rm -rf build` all prompted after the
+  switch. AUTO now runs every finding unattended except the new `catastrophic` kind --
+  deleting the workspace, a repository or its `.git`, `$HOME`, `/` or a disk; `rm -rf
+  "$DIR"`; `git clean -fdx`; force-pushing, deleting or mirroring `main`/`master`/
+  `release/*`; `gh repo delete`; `terraform destroy`; `kubectl delete ns`; `mkfs`;
+  `dd of=/dev/…` -- and a secret-looking path the classifier could not pin. `delete_file`
+  no longer asks in AUTO, and an interactive AUTO session consents to the shared web
+  search for the session. `normal` and `manual` ask exactly as before.
+- Switching to AUTO -- shift+tab, `/mode`, or the dialog's **Auto mode** -- answers the
+  question on screen and every one queued behind it that AUTO would not ask. They were
+  each asked again, under the mode they were raised in.
+- The permission prompt shows why it is asking (one line per finding), in the TUI and
+  headless. It used to show only the caller's detail. **Auto mode** is no longer
+  offered where it would change nothing (already AUTO) or skip plan approval.
+- `permission.remember_mode` reopens the TUI in the last mode chosen for a workspace.
+
+### Fixed
+- "Always this" on an MCP tool call stored a blanket `bash` grant that let every
+  unflagged terminal command through unasked; MCP grants are keyed `mcp:<server>/<tool>`.
+- `ramp tui --plan` set plan mode without its preset; it goes through `enter_plan`.
+- A stream that dies after output began is resampled (twice at most) instead of ending
+  the turn; the provider chain credits an endpoint at a finished answer, not its first
+  token, so one that keeps failing mid-stream is cooled down.
+- An exception around a tool call (permission check, hook) or in the turn's harness
+  settles its inbox row instead of leaving it `executing`/`pending` for the next resume
+  to report as a crash.
+- On resume, the model is told which tool calls a crash interrupted, not only the user.
+- A writing `delegate` no longer shares a parallel wave with reads; subagent patches land
+  one at a time per workdir; writer worktrees get the parent's `node_modules`/`.venv`
+  linked in; worktrees left by a killed process are swept after a day.
+- Tool-call arguments with a trailing comma, a markdown fence or raw newlines in a
+  string are repaired instead of costing a round; tool calls a server left in the text
+  (`<tool_call>…</tool_call>`, `[TOOL_CALLS]`) are recovered; a call with no id gets a
+  unique one instead of `call_<n>`, which repeated every turn.
+
 ### Security
 - A pipe or `&&` at the end of a line was forgotten across the newline, so `curl … |`
   with `sh` on the next line carried no fetch-and-execute finding and ran unasked in auto

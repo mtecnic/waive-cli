@@ -216,6 +216,10 @@ class TestSummaries:
         result = ToolResult(content="remembered in project: uses uv")
         assert describe("memory", result, tmp_path) == "Remembered remembered in project: uses uv"
 
+    def test_mcp_resources(self, tmp_path: Path) -> None:
+        result = ToolResult(content="the notes", metadata={"mcp_server": "full"})
+        assert describe("mcp_resources", result, tmp_path).startswith("Read the notes")
+
     def test_process(self, tmp_path: Path) -> None:
         result = ToolResult(content="p1  running  npm run dev")
         assert describe("process", result, tmp_path).startswith("Ran p1")

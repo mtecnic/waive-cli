@@ -250,6 +250,146 @@ def run(
     )
 
 
+@app.command()
+def review(
+    base: Annotated[
+        str | None, typer.Option("--base", help="Review the change since this ref (default: origin's default branch)")
+    ] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the review as JSON")] = False,
+    post_review: Annotated[
+        bool, typer.Option("--post", help="Post it as a review on this branch's pull request (needs gh)")
+    ] = False,
+    pr: Annotated[int | None, typer.Option("--pr", help="The pull request to post to")] = None,
+    fail_on: Annotated[
+        str, typer.Option("--fail-on", help="Exit 1 when a finding is at least: high | medium | low | never")
+    ] = "never",
+) -> None:
+    """Review the current branch with the local model, read-only, and print or post it."""
+    if fail_on not in ("high", "medium", "low", "never"):
+        console.print("[red]--fail-on takes high, medium, low or never[/]")
+        raise typer.Exit(2)
+    _run(_review(base, model, workdir, json_output, post_review, pr, fail_on))
+
+
+async def _review(
+    base: str | None,
+    model: str | None,
+    workdir: Path | None,
+    json_output: bool,
+    post_review: bool,
+    pr: int | None,
+    fail_on: str,
+) -> None:
+    from ramp.cli import review as reviewing
+
+    err = Console(stderr=True)
+    root = (workdir or Path.cwd()).resolve()
+    try:
+        base, diff = reviewing.collect_diff(root, base)
+    except reviewing.ReviewError as exc:
+        err.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    if not diff.strip():
+        err.print(f"[dim]nothing to review against {base}[/]")
+        return
+
+    runtime = await Runtime.create(workdir=root, non_interactive=True)
+    try:
+        # Plan mode: every mutating tool is withheld, so a review cannot change the
+        # code it is reviewing, whatever the model decides to try.
+        runtime.enter_plan(None)
+        runtime.set_confirm_handler(make_confirm_handler(err, assume_yes=False))
+        _session, actor, _loop = await runtime.start_session(model_ref=model)
+        renderer = HeadlessRenderer(console=err, quiet=True)
+        text = await renderer.run(actor, reviewing.prompt_for(base, diff))
+        await actor.stop()
+    finally:
+        await runtime.aclose()
+
+    try:
+        result = reviewing.parse(text, base)
+    except reviewing.ReviewError as exc:
+        err.print(f"[red]{exc}[/]\n{text[:2000]}")
+        raise typer.Exit(1) from None
+
+    if json_output:
+        sys.stdout.write(json.dumps(result.to_json(), indent=2) + "\n")
+    else:
+        console.print(reviewing.markdown(result), markup=False, highlight=False)
+    if post_review:
+        try:
+            url = reviewing.post(result, root, pr=pr)
+        except (reviewing.ReviewError, FileNotFoundError) as exc:
+            err.print(f"[red]could not post: {exc}[/]")
+            raise typer.Exit(1) from None
+        err.print(f"[green]posted[/] {url}")
+    worst = result.worst()
+    order = {"high": 0, "medium": 1, "low": 2}
+    if fail_on != "never" and worst is not None and order[worst] <= order[fail_on]:
+        raise typer.Exit(1)
+
+
+@app.command(name="fix-ci")
+def fix_ci(
+    log: Annotated[str, typer.Option("--log", help="The failing CI log: a file, or - for stdin")] = "-",
+    until: Annotated[
+        str | None, typer.Option("--until", help="The check that must pass, e.g. 'pytest -q'")
+    ] = None,
+    attempts: Annotated[int, typer.Option("--attempts", help="Max --until attempts")] = 3,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
+    mode: Annotated[str, typer.Option("--mode", help="plan | manual | normal | auto")] = "auto",
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Fix a failing CI run from its log. Unattended by default: --mode auto."""
+    text = sys.stdin.read() if log == "-" else Path(log).read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        console.print("[red]the log is empty[/]")
+        raise typer.Exit(2)
+    lines = text.splitlines()
+    tail = "\n".join(lines[-400:])[-30_000:]
+    cut = f"(the last {len(tail.splitlines())} of {len(lines)} lines)" if len(lines) > 400 else ""
+    prompt = (
+        f"A CI run failed. Its log {cut}:\n\n```\n{tail}\n```\n\nFind the cause in this "
+        "repository and fix it. Reproduce the failure locally first if you can, change only "
+        "what the failure needs, and do not skip, disable or loosen a test to make it pass."
+        + (f" The fix is done when `{until}` passes." if until else "")
+    )
+    resolved, plan, landing = _resolve_mode(mode, auto=False, safe=False, plan=False)
+    _run(
+        _run_agent(
+            prompt, model, None, workdir, None, False, False, False, plan,
+            mode=resolved, until=until, attempts=attempts, plan_landing=landing,
+            json_output=json_output,
+        )
+    )
+
+
+@app.command()
+def acp() -> None:
+    """Speak the Agent Client Protocol on stdin/stdout, for an editor (Zed, JetBrains, VS Code)."""
+    from ramp.server.acp import serve_stdio
+
+    _run(serve_stdio())
+
+
+@app.command()
+def serve(
+    socket_path: Annotated[
+        Path | None, typer.Option("--socket", help="Unix socket to listen on (default ~/.ramp/ramp.sock)")
+    ] = None,
+) -> None:
+    """A long-lived ramp on a Unix socket, speaking the Agent Client Protocol."""
+    from ramp.config.loader import default_home
+    from ramp.server.acp import serve_socket
+
+    path = socket_path or default_home() / "ramp.sock"
+    Console(stderr=True).print(f"[dim]listening on {path}[/]")
+    _run(serve_socket(path))
+
+
 def _report_listeners(runtime: Runtime) -> None:
     """After `aclose`: what a command left listening that is still up."""
     for listener in runtime.listeners_left:
@@ -281,6 +421,7 @@ async def _run_agent(
     from ramp.cli.jsonl import JsonRenderer
     from ramp.cli.loop import CommandCheck, run_until
     from ramp.context.references import expand
+    from ramp.session.events import WIRE_SCHEMA
 
     overrides: dict[str, object] = {}
     if mode is not None and not plan_mode:
@@ -356,6 +497,7 @@ async def _run_agent(
             renderer.emit(
                 {
                     "type": "session",
+                    "schema_version": WIRE_SCHEMA,
                     "session_id": session.id,
                     "model": session.model or model or "",
                     "workdir": str(runtime.workdir),
@@ -405,13 +547,16 @@ async def _run_agent(
             mark = "[green]✓[/]" if passed else "[yellow]✗[/]"
             human.print(f"{mark} [dim]attempt {number}: `{until}`[/]")
 
-        outcome = await run_until(
-            expansion.prompt,
-            check,
-            one_attempt,
-            max_attempts=attempts,
-            on_attempt=report,
-        )
+        from ramp.agent.loop import persistent_doom
+
+        with persistent_doom(agent_loop):
+            outcome = await run_until(
+                expansion.prompt,
+                check,
+                one_attempt,
+                max_attempts=attempts,
+                on_attempt=report,
+            )
         await actor.stop()
 
         if isinstance(renderer, JsonRenderer):
@@ -550,7 +695,7 @@ def tui(
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     profile: Annotated[str | None, typer.Option("--profile", "-p")] = None,
     plan: Annotated[bool, typer.Option("--plan", help="Start in plan mode")] = False,
-    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt")] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt, except before deleting a whole project, repo or disk")] = False,
     safe: Annotated[bool, typer.Option("--safe", help="Permission mode: confirm changes")] = False,
     tools: Annotated[str | None, typer.Option("--tools", help="Limit toolsets")] = None,
 ) -> None:
@@ -589,9 +734,13 @@ async def _tui(
     runtime = await Runtime.create(
         workdir=workdir, profile=profile, cli_overrides=overrides or None
     )
-    runtime.plan_mode = plan
+    if plan:
+        # Through the one entry path, so plan mode runs on its own preset and approval
+        # lands on --auto/--safe (or the configured mode). Setting the flag alone ran
+        # plan mode over `dev`, the bug `Runtime.enter_plan`'s docstring names.
+        runtime.enter_plan(mode)
     # launch() owns the runtime from here; RampApp.on_unmount closes it.
-    await launch(runtime, model)
+    await launch(runtime, model, restore_mode=mode is None and not plan)
     _report_listeners(runtime)
 
 
@@ -1863,6 +2012,9 @@ def goal(
     plateau: Annotated[
         int, typer.Option("--plateau", help="Stop after this many turns without improvement")
     ] = 3,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Newline-delimited JSON events on stdout (docs/EVENTS.md)")
+    ] = False,
 ) -> None:
     """Work toward a goal across many turns until it is done or the budget runs out.
 
@@ -1879,7 +2031,7 @@ def goal(
         console.print("[red]give it a goal[/]")
         raise typer.Exit(2)
     options = _metric_options(metric, minimize, maximize, target, plateau)
-    _run(_goal(goal_text, turns, until, model, workdir, yes, options))
+    _run(_goal(goal_text, turns, until, model, workdir, yes, options, json_output=json_output))
 
 
 @dataclass(slots=True)
@@ -1922,6 +2074,8 @@ async def _goal(
     workdir: Path | None,
     assume_yes: bool,
     metric: MetricOptions | None = None,
+    *,
+    json_output: bool = False,
 ) -> None:
     from ramp.agent.checkpoint import GitCheckpointer
     from ramp.agent.goal import GoalRunner, GoalTurn, TurnResult
@@ -1933,16 +2087,28 @@ async def _goal(
         MetricLoop,
         guarded_paths,
     )
+    from ramp.cli.jsonl import JsonRenderer
     from ramp.cli.loop import CommandCheck
+    from ramp.session.events import WIRE_SCHEMA
 
+    # With --json, stdout is the event stream and everything human goes to stderr.
+    say = Console(stderr=True) if json_output else console
     runtime = await Runtime.create(workdir=workdir)
-    runtime.set_confirm_handler(make_confirm_handler(console, assume_yes=assume_yes))
+    runtime.set_confirm_handler(make_confirm_handler(say, assume_yes=assume_yes))
     if sys.stdin.isatty():
-        runtime.set_ask_handler(make_ask_handler(console))
+        runtime.set_ask_handler(make_ask_handler(say))
 
     try:
-        session, actor, _ = await runtime.start_session(model_ref=model)
-        renderer = HeadlessRenderer(console=console)
+        session, actor, agent_loop = await runtime.start_session(model_ref=model)
+        renderer: HeadlessRenderer | JsonRenderer = (
+            JsonRenderer(quiet=True) if json_output else HeadlessRenderer(console=console)
+        )
+        if isinstance(renderer, JsonRenderer):
+            renderer.emit({
+                "type": "session", "schema_version": WIRE_SCHEMA, "session_id": session.id,
+                "model": session.model or model or "", "workdir": str(runtime.workdir),
+                "version": __version__, "plan": False,
+            })
         check = CommandCheck(command=until, workdir=runtime.workdir) if until else None
 
         loop: MetricLoop | None = None
@@ -1952,7 +2118,7 @@ async def _goal(
                 GitCheckpointer(runtime.workdir), store=runtime.store, session_id=session.id
             )
             if not await keeper.available():
-                console.print(
+                say.print(
                     "[red]--metric needs a git repository: it reverts turns that made the number worse[/]"
                 )
                 raise typer.Exit(2)
@@ -1971,14 +2137,14 @@ async def _goal(
             try:
                 baseline = await loop.baseline()
             except MetricError as exc:
-                console.print(f"[red]{exc}[/]")
+                say.print(f"[red]{exc}[/]")
                 raise typer.Exit(2) from None
 
-        console.print(f"[bold]goal:[/] {goal_text}")
+        say.print(f"[bold]goal:[/] {goal_text}")
         if metric is not None:
             assert loop is not None
             sign = "≤" if metric.direction == "minimize" else "≥"
-            console.print(
+            say.print(
                 f"[dim]up to {turns} turns · {metric.direction} `{metric.command}` · "
                 f"baseline {baseline:g}"
                 + (f" · target {sign} {metric.target:g}" if metric.target is not None else "")
@@ -1987,7 +2153,7 @@ async def _goal(
                 + "[/]\n"
             )
         else:
-            console.print(
+            say.print(
                 f"[dim]up to {turns} turns · "
                 + (f"until `{until}` passes" if until else "judged each turn")
                 + "[/]\n"
@@ -2002,10 +2168,19 @@ async def _goal(
             )
 
         def report(turn: GoalTurn) -> None:
+            if isinstance(renderer, JsonRenderer):
+                renderer.emit({
+                    "type": "goal_turn", "number": turn.number, "verified": turn.verified,
+                    "text": turn.text, "files_changed": list(turn.files_changed),
+                    "metric": (
+                        {"value": turn.metric.value, "kept": turn.metric.kept}
+                        if turn.metric is not None else None
+                    ),
+                })
             if turn.metric is not None and loop is not None and loop.history is not None:
                 colour = "green" if turn.metric.kept else "yellow"
                 best = loop.history
-                console.print(
+                say.print(
                     f"[dim]— turn {turn.number} · [{colour}]{turn.metric.describe()}[/{colour}]"
                     f" (best {best.best:g} at turn {best.best_turn}) —[/]"
                 )
@@ -2015,32 +2190,37 @@ async def _goal(
                 if turn.verified is None
                 else (" [green]verified[/]" if turn.verified else " [yellow]not yet[/]")
             )
-            console.print(f"[dim]— turn {turn.number}{mark} —[/]")
+            say.print(f"[dim]— turn {turn.number}{mark} —[/]")
+
+        from ramp.agent.loop import persistent_doom
 
         try:
-            outcome = await GoalRunner(
-                runner=one_turn,
-                verify=(check.run if check else None),
-                max_turns=turns,
-                on_turn=report,
-                metric=loop,
-            ).run(goal_text)
+            with persistent_doom(agent_loop):
+                outcome = await GoalRunner(
+                    runner=one_turn,
+                    verify=(check.run if check else None),
+                    max_turns=turns,
+                    on_turn=report,
+                    metric=loop,
+                ).run(goal_text)
         except asyncio.CancelledError:
             if loop is not None:
                 # Stop the actor first: reverting under a running tool would race it.
                 await actor.request_cancel()
                 await actor.stop()
                 await loop.settle()
-                console.print("[yellow]cancelled; the tree is at the best state measured[/]")
+                say.print("[yellow]cancelled; the tree is at the best state measured[/]")
             raise
 
         await actor.stop()
 
+        if isinstance(renderer, JsonRenderer):
+            renderer.summary(turns=len(outcome.turns), until_ok=outcome.succeeded)
         colour = "green" if outcome.succeeded else "yellow"
-        console.print(f"\n[{colour}]{outcome.summary()}[/]")
-        console.print(f"[dim]{outcome.seconds:.0f}s[/]")
+        say.print(f"\n[{colour}]{outcome.summary()}[/]")
+        say.print(f"[dim]{outcome.seconds:.0f}s[/]")
         if keeper is not None and keeper.baseline_row_id is not None:
-            console.print(
+            say.print(
                 f"[dim]back to where the loop started: ramp undo {keeper.baseline_row_id}[/]"
             )
         if not outcome.succeeded:
@@ -2879,6 +3059,150 @@ async def _memory_write(action: str, scope: str, text: str) -> None:
             raise typer.Exit(1)
     finally:
         await runtime.aclose()
+
+
+plugins_app = typer.Typer(
+    help="Plugins: skills, hooks and MCP servers installed together from one repository.",
+    no_args_is_help=True,
+)
+app.add_typer(plugins_app, name="plugins")
+
+
+def _plugin_store() -> Any:
+    from ramp.config.loader import default_home
+    from ramp.plugins import PluginStore
+
+    return PluginStore(default_home() / "plugins")
+
+
+async def _plugin_fetch(source_spec: str, yes: bool, force: bool, *, replacing: str | None = None) -> int:
+    """Fetch, read, scan, show, confirm, install -- `add` and `update` alike."""
+    from rich.markup import escape
+
+    from ramp.context.skill_guard import highest, render
+    from ramp.context.skill_install import SkillInstallError
+    from ramp.plugins import PluginError, read_manifest, scan
+
+    installer, _paths = _installer()
+    try:
+        source = installer.resolve(source_spec)
+        fetched = await installer.fetch(source)
+    except SkillInstallError as exc:
+        console.print(f"[red]✗ {escape(str(exc))}[/]")
+        return 2
+    try:
+        root = fetched.root / source.subpath if source.subpath else fetched.root
+        try:
+            plugin = read_manifest(root)
+        except PluginError as exc:
+            console.print(f"[red]✗ {escape(str(exc))}[/]")
+            return 2
+        if replacing is not None and plugin.name != replacing:
+            console.print(f"[red]✗ the source now names itself {plugin.name!r}, not {replacing!r}[/]")
+            return 2
+        console.print(f"source  {escape(source.describe())}  {fetched.commit[:7] or ''}")
+        for line in plugin.describe():
+            console.print(escape(line))
+        findings = scan(plugin)
+        for line in render(findings):
+            console.print(f"  [yellow]{escape(line)}[/]")
+        if highest(findings) == "high" and not force:
+            console.print("[red]✗ high findings; read them, then --force to install anyway[/]")
+            return 1
+        if not yes and not typer.confirm(f"install {plugin.name}?", default=False):
+            return 1
+        commit = fetched.commit
+        if not commit and (root / ".git").exists():
+            # A local checkout: pin what was installed all the same.
+            from ramp.util.git import GitError, run_git
+
+            try:
+                commit = (await run_git(root, "rev-parse", "HEAD")).strip()
+            except GitError:
+                commit = ""
+        installed = _plugin_store().install(root, source=source_spec, commit=commit)
+        console.print(f"[green]✓[/] {installed.name} {installed.version} installed — restart ramp to load it")
+        return 0
+    finally:
+        installer.discard(fetched)
+
+
+@plugins_app.command("add")
+def plugins_add(
+    source: Annotated[str, typer.Argument(help="owner/repo[/sub/path][#ref], a git URL, or a path")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Install past high findings")] = False,
+) -> None:
+    """Fetch a plugin, scan everything it would run, show it, and install it when you say so."""
+    code = _run(_plugin_fetch(source, yes, force))
+    if code:
+        raise typer.Exit(code)
+
+
+@plugins_app.command("list")
+def plugins_list() -> None:
+    """Installed plugins and what each one adds."""
+    plugins = _plugin_store().installed()
+    if not plugins:
+        console.print("[dim]no plugins installed — ramp plugins add <source>[/]")
+        return
+    for plugin in plugins:
+        state = "" if plugin.enabled else " [yellow](disabled)[/]"
+        console.print(f"[bold]{plugin.name}[/] {plugin.version}{state}  [dim]{plugin.source} @ {plugin.commit[:7]}[/]")
+        for line in plugin.describe()[1:]:
+            console.print(f"[dim]{line}[/]", markup=True, highlight=False)
+
+
+@plugins_app.command("update")
+def plugins_update(
+    name: Annotated[str, typer.Argument(help="The plugin to update")],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    force: Annotated[bool, typer.Option("--force")] = False,
+) -> None:
+    """Fetch the plugin's source again; show the new findings before replacing it."""
+    plugin = _plugin_store().find(name)
+    if plugin is None:
+        console.print(f"[red]no plugin named {name!r}[/]")
+        raise typer.Exit(2)
+    code = _run(_plugin_fetch(plugin.source, yes, force, replacing=name))
+    if code:
+        raise typer.Exit(code)
+
+
+@plugins_app.command("disable")
+def plugins_disable(name: Annotated[str, typer.Argument()]) -> None:
+    """Keep it installed but load none of it."""
+    _plugin_toggle(name, False)
+
+
+@plugins_app.command("enable")
+def plugins_enable(name: Annotated[str, typer.Argument()]) -> None:
+    """Load a disabled plugin again."""
+    _plugin_toggle(name, True)
+
+
+def _plugin_toggle(name: str, enabled: bool) -> None:
+    from ramp.plugins import PluginError
+
+    try:
+        _plugin_store().set_enabled(name, enabled)
+    except PluginError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    console.print(f"{name} {'enabled' if enabled else 'disabled'} — restart ramp to apply")
+
+
+@plugins_app.command("remove")
+def plugins_remove(name: Annotated[str, typer.Argument()]) -> None:
+    """Uninstall a plugin."""
+    from ramp.plugins import PluginError
+
+    try:
+        _plugin_store().remove(name)
+    except PluginError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    console.print(f"removed {name}")
 
 
 skills_app = typer.Typer(

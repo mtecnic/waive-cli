@@ -147,8 +147,37 @@ async def check_tool_calling(resolved: ResolvedModel, timeout: float = 90.0) -> 
     )
 
 
+def check_sandbox(runtime: Runtime) -> list[Check]:
+    """What confines the model's shell commands. Unconfined is a warning, not a
+    failure: it is how ramp ran before there was a sandbox, and `sandbox.backend: none`
+    is a legitimate choice."""
+    sandbox = getattr(runtime, "sandbox", None)
+    reason = getattr(runtime, "sandbox_reason", "") or "not configured"
+    if sandbox is not None:
+        return [Check("ok", "sandbox", reason)]
+    return [Check("warn", "sandbox", reason)]
+
+
+def check_plugins(runtime: Runtime) -> list[Check]:
+    """What each enabled plugin adds -- a plugin is code the user chose to run."""
+    from ramp.cli.runtime import _plugins
+
+    out: list[Check] = []
+    for plugin in _plugins(runtime.paths):
+        parts = []
+        if names := plugin.skill_names():
+            parts.append(f"{len(names)} skill(s)")
+        if plugin.hooks:
+            parts.append(f"{len(plugin.hooks)} hook(s)")
+        if plugin.mcp_servers:
+            parts.append(f"{len(plugin.mcp_servers)} MCP server(s)")
+        pinned = f" @ {plugin.commit[:7]}" if plugin.commit else ""
+        out.append(Check("ok", f"plugin {plugin.name}", f"{plugin.version}{pinned}: {', '.join(parts) or 'nothing'}"))
+    return out
+
+
 async def diagnose(runtime: Runtime, *, probe: bool = True) -> list[Check]:
-    checks = [*check_platform(), *check_config(runtime)]
+    checks = [*check_platform(), *check_config(runtime), *check_sandbox(runtime), *check_plugins(runtime)]
 
     if not runtime.config.providers:
         checks.append(Check(

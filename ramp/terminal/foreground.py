@@ -19,7 +19,7 @@ import signal
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from ramp.terminal.env import ShellState, build_script
 from ramp.terminal.timing import command_kind
@@ -29,6 +29,9 @@ from ramp.util.listeners import Listener, left_listening, processes_in
 from ramp.util.log import get_logger
 from ramp.util.proc import KILL_GRACE, release
 from ramp.util.text import cut_middle
+
+if TYPE_CHECKING:
+    from ramp.sandbox.base import Sandbox
 
 log = get_logger(__name__)
 
@@ -196,22 +199,40 @@ async def run_command(
     shell: str = "/bin/bash",
     derived_timeout: bool = False,
     tracker: CommandTracker | None = None,
+    sandbox: Sandbox | None = None,
+    #: Where the shell-state dump is written. It must be somewhere the sandboxed
+    #: shell can write -- inside a container, a host temp directory does not exist.
+    state_dir: Path | None = None,
 ) -> CommandResult:
-    """Run ``command`` and return its result, never raising for a non-zero exit."""
+    """Run ``command`` and return its result, never raising for a non-zero exit.
+
+    With ``sandbox``, the shell runs confined by it (`ramp/sandbox/`); ``workdir`` is
+    then also the root whose rules apply, wherever the persisted ``cd`` has gone."""
     state = state if state is not None else ShellState()
     loop = asyncio.get_running_loop()
     started = loop.time()
+    if state_dir is not None:
+        state_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="ramp-shell-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ramp-shell-", dir=state_dir) as tmp:
         dump_path = Path(tmp) / "env.dump"
         script = build_script(command, state, dump_path)
+        run_env = env if env is not None else child_env(extra=TERMINAL_EXTRA)
+        cwd = Path(state.cwd or workdir)
+        argv = [shell, "-c", script]
+        launch = None
+        spawn_env = run_env
+        if sandbox is not None:
+            await sandbox.start()
+            launch = sandbox.prepare(argv, workdir=workdir, cwd=cwd, env=run_env)
+            argv = launch.argv
+            if launch.env is not None:
+                spawn_env = launch.env
 
         process = await asyncio.create_subprocess_exec(
-            shell,
-            "-c",
-            script,
-            cwd=str(state.cwd or workdir),
-            env=env if env is not None else child_env(extra=TERMINAL_EXTRA),
+            *argv,
+            cwd=str(cwd),
+            env=spawn_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,
@@ -220,6 +241,8 @@ async def run_command(
             # SIGTERM itself on every timeout.
             start_new_session=True,
         )
+        if sandbox is not None and launch is not None:
+            sandbox.bind(launch, process.pid)
         if tracker is not None:
             tracker.started(process.pid, command)
 
@@ -235,14 +258,14 @@ async def run_command(
         try:
             try:
                 background_child = await asyncio.wait_for(
-                    _read_until_exit(process, max_output, out_chunks, err_chunks),
+                    _read_until_exit(process, max_output, out_chunks, err_chunks, sandbox),
                     timeout=timeout,
                 )
             except TimeoutError:
                 timed_out = True
-                await _terminate(process)
+                await _terminate(process, sandbox)
             except asyncio.CancelledError:
-                await _terminate(process)
+                await _terminate(process, sandbox)
                 raise
 
             stdout_raw = b"".join(out_chunks)[:max_output]
@@ -303,6 +326,7 @@ async def _read_until_exit(
     limit: int,
     out_chunks: list[bytes],
     err_chunks: list[bytes],
+    sandbox: Sandbox | None = None,
 ) -> bool:
     """Read both pipes, but stop shortly after the *shell* exits.
 
@@ -323,7 +347,7 @@ async def _read_until_exit(
     while its foreground child runs, so the reader always wins and this is exactly
     `_read_bounded` -- including its `DRAIN_CEILING` self-terminate.
     """
-    reader = asyncio.ensure_future(_read_bounded(process, limit, out_chunks, err_chunks))
+    reader = asyncio.ensure_future(_read_bounded(process, limit, out_chunks, err_chunks, sandbox))
     # NOT `process.wait()`. asyncio resolves a subprocess's exit waiters in
     # `_call_connection_lost` -- only after every pipe has disconnected -- so `wait()`
     # blocks on exactly the EOF this race exists to stop waiting for. The transport
@@ -370,6 +394,7 @@ async def _read_bounded(
     limit: int,
     out_chunks: list[bytes],
     err_chunks: list[bytes],
+    sandbox: Sandbox | None = None,
 ) -> None:
     """Read both pipes concurrently into the caller's buffers, each bounded by ``limit``.
 
@@ -407,17 +432,21 @@ async def _read_bounded(
     else:
         # We stopped at the ceiling rather than at EOF, so the child is still producing
         # and would block forever. We have what we were asked for.
-        await _terminate(process)
+        await _terminate(process, sandbox)
 
 
-async def _terminate(process: asyncio.subprocess.Process) -> None:
+async def _terminate(process: asyncio.subprocess.Process, sandbox: Sandbox | None = None) -> None:
     """Kill the child's whole process group, escalating TERM -> KILL.
 
     Targeting the group rather than the pid matters because a shell command routinely
-    spawns children (pipelines, background jobs) that would otherwise survive.
+    spawns children (pipelines, background jobs) that would otherwise survive. A
+    sandbox whose processes a host `killpg` cannot reach (a container) is told first.
     """
     if process.returncode is not None:
         return
+    if sandbox is not None:
+        with contextlib.suppress(Exception):
+            await sandbox.kill(process.pid)
 
     try:
         group = os.getpgid(process.pid)

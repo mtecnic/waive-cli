@@ -230,6 +230,8 @@ class ToolRegistry:
                 continue
             if context is not None and self._is_hard_denied(tool, context):
                 continue
+            if context is not None and not tool.offered(context):
+                continue
             if _hidden_by_web_config(tool, context):
                 continue
             visible.append(tool)
@@ -358,15 +360,43 @@ class ToolRegistry:
         except ToolError as exc:
             return ToolResult.error(exc)
 
+        # Hooks first: a `pre_tool` hook may rewrite the call or decide its permission
+        # question, and what the permission check judges must be the call that runs.
+        hooks = context.hooks
+        hook_decision: str | None = None
+        if hooks is not None:
+            outcome = await hooks.run(
+                HookEvent.PRE_TOOL, name, raw_args, session_id=context.session_id
+            )
+            if outcome.blocked:
+                await context.permission.note_block(context.session_id, name, outcome.reason)
+                result = ToolResult.error(
+                    ToolError(ToolErrorKind.PERMISSION_DENIED, outcome.reason)
+                )
+                result.metadata["hook_blocked"] = "pre_tool"
+                return result
+            hook_decision = outcome.decision
+            if outcome.updated_input is not None:
+                raw_args = outcome.updated_input
+                try:
+                    args = tool.parse_args(raw_args)
+                except ToolError as exc:
+                    return ToolResult.error(exc)
+
         permission_meta: dict[str, Any] | None = None
         try:
             request = tool.permission_request_for(args, context)
         except ToolError as exc:
             return ToolResult.error(exc)
         if request is not None:
-            decision = await context.permission.check_request(
-                request, session_id=context.session_id
-            )
+            if hook_decision is not None:
+                decision = await context.permission.decided_by_hook(
+                    request, hook_decision, session_id=context.session_id
+                )
+            else:
+                decision = await context.permission.check_request(
+                    request, session_id=context.session_id
+                )
             permission_meta = {
                 "action": request.action,
                 "resource": request.resource,
@@ -386,19 +416,6 @@ class ToolRegistry:
                     )
                 )
                 result.metadata["permission"] = permission_meta
-                return result
-
-        hooks = context.hooks
-        if hooks is not None:
-            outcome = await hooks.run(
-                HookEvent.PRE_TOOL, name, raw_args, session_id=context.session_id
-            )
-            if outcome.blocked:
-                await context.permission.note_block(context.session_id, name, outcome.reason)
-                result = ToolResult.error(
-                    ToolError(ToolErrorKind.PERMISSION_DENIED, outcome.reason)
-                )
-                result.metadata["hook_blocked"] = "pre_tool"
                 return result
 
         try:

@@ -40,13 +40,13 @@ ramp tui      # start working
 | | |
 |---|---|
 | 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
-| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks; MCP servers; skills. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
+| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks (Claude Code's `settings.json` ones too); MCP servers; skills; plugins. Or drive it from Zed, JetBrains or VS Code over the Agent Client Protocol (`ramp acp`), from Python (`ramp.sdk`), or from a GitHub Action. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
 | 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. Readers can run on a different box from the main model, and each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. |
 | ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, ramp snapshots your git tree, and `ramp undo` puts the files back. |
 | 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
-| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
-| 🛡️ **Safe by construction** | Every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
+| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp review` and `ramp fix-ci` for pull requests, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
+| 🛡️ **Safe by construction** | The model's shell runs in a bubblewrap, Seatbelt or container sandbox, every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
 
 ## Who this is for
 
@@ -54,7 +54,10 @@ People running OpenAI-compatible servers on a desk or a LAN — vLLM, llama.cpp,
 LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 is the
 comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
 ramp is built and tested; macOS works; Windows runs under WSL. The event stream
-(`ramp run --json`) is the integration surface for scripts and CI.
+(`ramp run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
+the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding. A GitHub
+Action (`action.yml`, [docs/github-action.md](docs/github-action.md)) runs tasks,
+reviews pull requests and fixes failing runs.
 
 ## Quick start
 
@@ -149,14 +152,38 @@ POSIX terminal.
 
 ## What's in the box
 
-- **Edits code with 21 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
+- **Edits code with 22 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`. `ramp tools` lists the 18 offered
+  `web_fetch`, `browser`, `code_intel`, `ask_user`, `mcp_resources`. `ramp tools` lists the 18 offered
   without a session attached; `delegate` is withheld from subagents, `ask_user` from
-  unattended runs, and `exit_plan` appears in plan mode. MCP servers add theirs on top,
+  unattended runs, `exit_plan` appears in plan mode, and `mcp_resources` only when a
+  connected MCP server offers resources or prompts. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
   `tool.mcp_startup_wait` (3 s). ([mcp](examples/mcp/))
+- **Understands code in any language with a language server.** `code_intel` resolves
+  definitions, references, renames, hover and a file's symbols: Python through jedi and
+  JavaScript/TypeScript through the TypeScript service, with nothing to install, and
+  every other language through whichever LSP server is on PATH -- gopls,
+  rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
+  under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
+  is asked about.
+- **Takes plugins.** `ramp plugins add owner/repo` installs a repository that brings
+  skills, hooks and MCP servers together (`ramp-plugin.yaml`). Every skill, hook command
+  and server command goes through the skill guard first, a high finding stops the
+  install, and what it would add is shown before you say yes. Plugins are pinned to the
+  commit they came from, listed in `ramp doctor`, and can be disabled without removing.
+- **Tries several times and keeps the best.** `delegate` with `write: true`, one goal,
+  `attempts: N` and a `check` command runs N writer subagents on it in their own
+  worktrees -- across the subagent model pool -- runs the check in each, and applies
+  only the winner: the smallest change that passed. Nothing a failing attempt did
+  reaches your tree. Free on local hardware, where a token costs nothing.
+- **Knows the shape of the repository before it searches.** The system prompt carries a
+  ranked map of the code: the files with the most recent git activity and the most
+  references first, each with its top-level classes (and their methods), functions and
+  signatures -- Python read with `ast`, JS/TS, Go, Rust, Java, Ruby and C by pattern --
+  in about 4% of the window. Built once per session so the prompt stays cacheable;
+  `code_intel.repo_map: false` leaves it out.
 - **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
   model sees, and extracts the text of PDF, docx, xlsx, pptx and rtf. `@shot.png` in a
   prompt attaches an image. Vision turns disable thinking, because a reasoning model
@@ -222,9 +249,9 @@ flowchart LR
   L --> T["tool call"]
   T --> I["durable inbox<br/>session/store.py"]
   I --> X["registry<br/>tool/registry.py"]
-  X --> PM["permission<br/>permission/manager.py"]
-  PM --> H["pre_tool hook<br/>tool/hooks.py"]
-  H --> RUN["run"]
+  X --> H["pre_tool hook<br/>tool/hooks.py"]
+  H --> PM["permission<br/>permission/manager.py"]
+  PM --> RUN["run"]
   RUN --> L
 ```
 
@@ -238,9 +265,10 @@ headless printer — consumes the same event stream, so what you see in one you 
 in another.
 
 A tool call takes the second leg. It is written to the durable inbox as `executing`
-first, so even a refused call leaves a record; then the registry parses it, the
-permission manager decides or asks, a `pre_tool` hook may block it, and only then does
-it run. Interrupted calls are reported on restart, not replayed.
+first, so even a refused call leaves a record; then the registry parses it, a
+`pre_tool` hook may block, rewrite or decide it, the permission manager decides or asks
+about the call as it now stands, and only then does it run. Interrupted calls are
+reported on restart -- to the model as well as the user -- not replayed.
 
 Worked examples: [headless-and-json](examples/headless-and-json/),
 [tui-basics](examples/tui-basics/).
@@ -324,6 +352,49 @@ touching your config.
 
 Worked examples: [providers](examples/providers/), [first-run](examples/first-run/).
 
+## In your editor
+
+`ramp acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) on
+stdio, so an editor that hosts ACP agents runs ramp as its agent: prompts from the
+editor's panel, streamed answers and thinking, each tool call with its kind and the
+file it touches, the todo list as a plan, permission questions as the editor's own
+dialog, and stored sessions loaded with their history. In Zed:
+
+```json
+{ "agent_servers": { "ramp": { "command": "ramp", "args": ["acp"] } } }
+```
+
+`ramp serve --socket PATH` is the same protocol on a Unix socket, for a long-lived
+agent several clients can reach.
+
+## Embedding ramp
+
+`ramp.sdk` runs the same agent loop from Python. Events are the dicts `ramp run --json`
+prints, so one parser serves the CLI and the library:
+
+```python
+import asyncio
+from ramp.sdk import Session
+
+async def main() -> None:
+    async with Session.open("path/to/repo", mode="auto") as session:
+        async for event in session.stream("add a --verbose flag"):
+            if event["type"] == "text_delta":
+                print(event["text"], end="")
+        result = await session.run("now write its test")
+        print(result.outcome, result.files_changed)
+
+asyncio.run(main())
+```
+
+`approve=` answers permission questions: `True`, `False` (an unattended run), or a
+function of the request. `ramp.sdk.run(prompt, workdir)` is the one-shot form, and
+`ramp.testing.scripted` drives a session with no model at all. The stream's format is
+versioned (`schema_version` on the opening line) and every field is listed in
+[docs/EVENTS.md](docs/EVENTS.md); a test fails when the two disagree. The browser tool
+is an extra (`pip install 'ramp[browser]'`, or `./scripts/install.sh --browser`), so
+embedding ramp does not pull in Playwright.
+
 ## Working toward a number
 
 ```mermaid
@@ -371,7 +442,7 @@ Worked example: [goal-loops](examples/goal-loops/).
 | `plan` | | `plan` | ✅ | notes files only | ask | ✅ | ❌ |
 | `manual` | `safe` | `safe` | ✅ | ask | ask | ask | ❌ |
 | `normal` | `dev` | `dev` | ✅ | ✅ | ask | ✅ | ask |
-| `auto` | | `auto` | ✅ | ✅ | ✅ [unless flagged](#when-auto-still-asks) | ✅ | ask |
+| `auto` | | `auto` | ✅ | ✅ | ✅ [except catastrophic](#when-auto-still-asks) | ✅ | ✅ |
 
 shift+tab in the TUI steps one mode toward `auto` and wraps back to `plan`; `/mode`
 jumps straight to one. Plan mode withholds every mutating tool outright rather than
@@ -380,23 +451,42 @@ every mode; the session's scratch directory is the one exception.
 
 ### When `auto` still asks
 
-`auto` runs shell commands unasked — unless the risk classifier flags one. A finding is
-a fact about *this command* that no mode or rule saw, so it turns the answer back into a
-question:
+`auto` means never ask — with one exception: an action no checkpoint can undo. The
+risk classifier still flags what it sees, and in `normal` and `manual` every finding
+turns the answer into a question. In `auto` only these do:
 
 | Finding | Typical trigger |
 |---|---|
-| `destructive` | `rm -rf`, `git checkout -- <files>`, `git reset --hard`, `dd of=` |
+| `catastrophic` | `rm -rf .` / `~` / `/` / a repo or its `.git`, `rm -rf "$DIR"`, `find . -delete`, `git clean -fdx`, a force-push, delete or mirror of `main`/`master`/`release/*`, `gh repo delete`, `terraform destroy`, `kubectl delete ns`, `mkfs`, `dd of=/dev/…` |
+| `protected_path` (ask tier) | a secret-looking path ramp could not pin, such as `cat "$DIR/.env"` |
+
+Everything else runs unattended in `auto` and is recorded with its findings in
+`ramp audit`:
+
+| Finding | Typical trigger |
+|---|---|
+| `destructive` | `rm -rf build`, `git checkout -- <files>`, `git reset --hard`, `> existing.txt` |
 | `publishes` | `git push`, `npm publish`, `docker push`, `curl -X POST` to another machine |
 | `fetches_and_executes` | `curl … \| bash`, `bash <(curl …)` |
 | `env_injection` | `sudo`, `LD_PRELOAD=…`, `env -i` |
 | `opaque_shell` | a command ramp cannot read: `eval "$x"`, one that does not parse |
 
 A send to your own machine is not publishing: `curl` or `wget` whose every URL is
-loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. Deleting through a tool
-asks in `auto` too. A command that touches a protected path — `cat .env`, `ls ~/.ssh`,
-`echo … >> ~/.bashrc` — is not asked about at all: it is refused, in every mode (see
-below).
+loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. A command that touches a
+pinned protected path — `cat .env`, `ls ~/.ssh`, `echo … >> ~/.bashrc` — is not asked
+about at all: it is refused, in every mode (see below). In an interactive `auto`
+session the first web search does not ask for consent either; an unattended run still
+refuses it unless `web.consent: allow` is set.
+
+Switching to `auto` — with shift+tab, `/mode`, or the dialog's **Auto mode** — answers
+every question already waiting that `auto` would not ask, including the one on screen.
+
+`permission.reviewer: veto` adds a second look on your own hardware: every flagged
+command `auto` would run unasked goes to a reviewer model (`permission.reviewer_model`,
+else the mechanical role) with the task it serves, and a `DENY` refuses it with the
+reason, which the model reads. `advise` only records its opinion in `ramp audit`, and a
+catastrophic question shows the reviewer's view either way. A reviewer that cannot
+answer within 30 s gives no opinion and the decision stands.
 
 The prompt offers four answers:
 
@@ -407,7 +497,11 @@ The prompt offers four answers:
   `git push` — and the prompt says exactly what it will cover. For the other findings,
   and in modes where the shell asks anyway, it covers the exact command.
 - **Deny**.
-- **Auto mode** — switch the session to `auto` and allow this call.
+- **Auto mode** — switch the session to `auto` and allow this call. Not offered when
+  the session is already in `auto` or in plan mode.
+
+Set `permission.remember_mode: true` to reopen the TUI in the last mode you chose for
+a workspace (never plan mode, and never over `--auto`, `--safe` or `--plan`).
 
 `/approve` lists what is standing and `/approve clear` drops it; `/approve bash publishes`
 pre-approves a finding for the session. To stop being asked about one for good, name it
@@ -417,6 +511,28 @@ in `permission.accept_findings` in your own config — a project's config cannot
 - **Rules are `action` + `path_pattern` + `policy`,** and the most specific rule wins,
   not the first or last written. A rule can allow or deny a class of calls without
   changing the mode.
+- **The model's shell runs in a sandbox** when one is available: bubblewrap on Linux,
+  `sandbox-exec` on macOS. The filesystem is read-only except the workspace (and, for a
+  writer subagent, the repository's `.git` it commits into), the session scratch
+  directory, `/tmp` and the tool caches that already exist (`~/.cache`, `~/.npm`,
+  `~/.cargo`, `~/go`, `~/.local/share/uv` …). Secrets — `~/.ssh`, `~/.aws/credentials`,
+  `.env` files in the workspace — are hidden, and `.git/config` and `.git/hooks` stay
+  read-only, so a command cannot plant code that runs later as you. Processes and the
+  network are shared with the host, so background servers, `kill <pid>` and installs
+  keep working. `sandbox.network: allowlist` (bubblewrap) closes the network too:
+  each command gets its own network namespace and reaches out only through ramp's
+  proxy, to the hosts in `sandbox.network_allow` (package registries and git hosts by
+  default; `*.example.com` and `*` work). A refused host tells the model which setting
+  to ask you about; a background server is then reachable only from the command that
+  started it. `ramp doctor` and the
+  session's first status line say which sandbox is active, or that there is none —
+  then the line is a warning in `auto`. Install bubblewrap
+  (`apt install bubblewrap`) to get one on Linux. `sandbox.backend: none` turns it off;
+  `sandbox.writable` adds paths. `sandbox.backend: container` with
+  `sandbox.container.image` runs every command in one docker or podman container per
+  session instead, with `--cap-drop ALL`, the workspace mounted at its own path and
+  nothing else of the host. Your own `!` commands, hooks and `--until` checks are
+  yours, and are not sandboxed. A project's config cannot set any `sandbox.*` key.
 - **Protected paths come in two tiers.** Secrets files — `.env`, keys, credentials — are
   never read or written by any tool in any mode, and the shell classifier honours the
   same registry, so `read_file .env` and `cat .env` give one answer. Guarded files —
@@ -473,7 +589,7 @@ ramp usage --since 7d --by model
 ramp config --explain
 ```
 
-The CLI is 21 top-level commands and 8 groups, 55 leaves in all. `ramp --version` prints
+The CLI is 25 top-level commands and 9 groups, 65 leaves in all. `ramp --version` prints
 the version.
 
 | Command | What it does | Example |
@@ -482,6 +598,10 @@ the version.
 | `ramp tui` | Launch the interactive terminal UI | `ramp tui --plan` |
 | `ramp continue` | Resume the most recent session | `ramp continue "now add a test"` |
 | `ramp goal` | Work toward a goal across many turns | `ramp goal "make CI green" --turns 20` |
+| `ramp review` | Review the current branch, read-only; print or post it | `ramp review --base origin/main --post` |
+| `ramp fix-ci` | Fix a failing CI run from its log | `ramp fix-ci --log test.log --until "pytest -q"` |
+| `ramp acp` | Speak the Agent Client Protocol on stdio, for an editor | Zed: `"agent_servers": {"ramp": {"command": "ramp", "args": ["acp"]}}` |
+| `ramp serve` | A long-lived ramp on a Unix socket (same protocol) | `ramp serve --socket /tmp/ramp.sock` |
 | `ramp watch` | Run the agent whenever files change | `ramp watch "src/**/*.py" --prompt "keep the docs in step"` |
 | `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
 | `ramp init` | Write a project instruction file | `ramp init --yes` |
@@ -526,6 +646,12 @@ the version.
 | **`ramp skills`** | |
 | `ramp skills list` | List available skills, optionally filtered by task |
 | `ramp skills add` | Fetch a skill, scan it, show it, install it when you say so |
+| `ramp plugins add` | Fetch a plugin (skills, hooks, MCP servers), scan all of it, install when you say so |
+| `ramp plugins list` | Installed plugins and what each adds |
+| `ramp plugins update` | Fetch a plugin again; show the new findings before replacing it |
+| `ramp plugins disable` | Keep a plugin installed but load none of it |
+| `ramp plugins enable` | Load a disabled plugin again |
+| `ramp plugins remove` | Uninstall a plugin |
 | `ramp skills update` | Re-fetch installed skills and replace the changed ones |
 | `ramp skills remove` | Remove a skill from the profile |
 | `ramp skills proposals` | Skill edits a session proposed, waiting for review |
@@ -616,7 +742,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 83 keys — they fall into 18 groups — and
+`ramp config --explain` describes all 96 keys — they fall into 21 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
@@ -650,12 +776,22 @@ that exists — and each file's untracked `*.local.md` companion straight after 
 file may take a share of the window (12,000 to 60,000 characters); anything cut is
 reported on the session card and the headless session line, never dropped silently.
 
-**Hooks** are commands ramp runs at seven points: `session_start`, `user_prompt`,
-`pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and `session_end`. Each gets a
-JSON payload on stdin. Exit 2 from `pre_tool`, `user_prompt` or `turn_complete` blocks
-the thing about to happen, and what the hook printed (or a JSON `reason`) becomes the
-reason the model is shown. A `user_prompt` hook that prints `{"context": "..."}` adds
-that text to the prompt. Hooks declared in a project `.ramp.yaml` wait for `ramp trust`.
+**Hooks** are commands ramp runs at nine points: `session_start`, `user_prompt`,
+`pre_tool`, `post_tool`, `notification` (ramp is about to ask you something),
+`subagent_stop`, `pre_compact`, `turn_complete` and `session_end`. Each gets a JSON
+payload on stdin, with Claude Code's field names (`hook_event_name`, `tool_input`)
+beside ramp's and `CLAUDE_PROJECT_DIR` in the environment. Exit 2 from `pre_tool`,
+`user_prompt` or `turn_complete` blocks the thing about to happen, and what the hook
+printed (or a JSON `reason`) becomes the reason the model is shown. A `pre_tool` hook
+runs before the permission check and may print `{"decision": "allow" | "deny" | "ask"}`
+and `{"updated_input": {...}}` (or Claude Code's `hookSpecificOutput`): `allow` skips
+the question but never a protected path's refusal, `ask` asks even in `auto`, and a
+rewritten call is what gets permission-checked. A `user_prompt` hook that prints
+`{"context": "..."}` adds that text to the prompt. Hooks declared in a project
+`.ramp.yaml` wait for `ramp trust`. `compat.claude_hooks: user` also runs the hooks in
+your `~/.claude/settings.json` (matchers like `Bash|Edit` map onto ramp's tools);
+`user+project` adds a project's `.claude/settings*.json`, and only your own config can
+say so.
 
 **Telemetry** is a seam, not a service: `telemetry.sinks` takes `jsonl`, `log` and
 `otlp`, and empty means measured and discarded. Records carry numbers and names —
@@ -796,15 +932,21 @@ closed enum, the child environment is an allowlist rather than `os.environ`, and
 secrets files are unreadable by any tool in any mode. *Evidence:* `tool/shell_risk.py`,
 `permission/findings.py`, `util/env.py`, `permission/protected.py`.
 
-**Hooks are a contract, not a plugin API.** Seven events, JSON on stdin, exit 2 blocks
-`pre_tool`, `user_prompt` and `turn_complete`, and a `user_prompt` hook may add context.
+**Hooks are a contract, not a plugin API.** Nine events, JSON on stdin, exit 2 blocks
+`pre_tool`, `user_prompt` and `turn_complete`, a `pre_tool` hook may decide or rewrite
+the call before the permission check sees it, and a `user_prompt` hook may add context.
 A project's hooks do not run until the directory is trusted. *Evidence:*
 `tool/hooks.py`, `config/trust.py`.
 
 **MCP servers are stdio or streamable HTTP,** with OAuth (RFC 9728 discovery, RFC 8414
 metadata, RFC 7591 dynamic registration, RFC 8707 resource indicators, PKCE) and a
-per-server trust setting that decides whether its tools may run unasked. *Evidence:*
-`mcp/client.py`, `mcp/oauth.py`, `mcp/transport.py`.
+per-server trust setting that decides whether its tools may run unasked. Beyond tools,
+ramp answers a server's own requests -- `roots/list` (the workspace), `ping`, and
+`sampling/createMessage` (the mechanical model, as an `mcp_sampling` permission: AUTO
+allows it, the other modes ask) -- follows `tools/list_changed` and `nextCursor`, and
+exposes resources and prompts through the `mcp_resources` tool, which appears only when
+a connected server offers either. *Evidence:* `mcp/client.py`, `mcp/oauth.py`,
+`mcp/transport.py`, `tool/builtin/mcp_resources.py`.
 
 **Telemetry records numbers and names, never text.** A span carries the model ref, the
 tool name, token counts and durations, and a failed span records the *kind* of failure
@@ -833,6 +975,14 @@ lists the rules each shipped bug left behind.
 > Gemini and Bedrock wires are proven on recorded traffic; the live tests for them need
 > keys (`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`)
 > and are opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12.
+>
+> Also proven only against stand-ins so far: `ramp acp` against a scripted ACP client,
+> not a real editor; the container sandbox against a fake `docker`, and the Seatbelt
+> profile by its text, never on a Mac; the LSP client against a fake language server;
+> the GitHub Action by its command mapping, never on a GitHub runner; MCP sampling,
+> roots and `list_changed` against a scripted server; and the reviewer model and
+> best-of-N against recorded model replies. bubblewrap and its network allowlist were
+> run for real.
 > There is no PyPI package — the name is taken — so installation is from this
 > repository: `git clone` and `./scripts/install.sh`.
 
@@ -954,7 +1104,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 - The [Model Context Protocol](https://modelcontextprotocol.io) specification, which originated at Anthropic, is what `ramp mcp` speaks to external servers.
 - [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
 - The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
-- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi, playwright.
+- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi; playwright in the `browser` extra.
 
 `COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by feature, and `ARCH.md` credits each design principle to its source.
 
@@ -964,7 +1114,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~4,450 tests, hermetic, random order
+uv run pytest tests/                  # ~4,700 tests, hermetic, random order
 uv run pytest tests/ -m "not live and not browser"  # skip Chromium too
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
@@ -973,7 +1123,14 @@ uv run python scripts/deadcode.py     # unreferenced symbols
 uv run python scripts/duplication.py  # the same logic written twice
 uv run python scripts/uncalled.py     # wired but never invoked
 uv run python evals/run.py            # the agent task corpus, against a live model
+uv run python evals/run.py --tasks-dir evals/scripted --only-dir --scripted   # no model
 ```
+
+`evals/run.py` records ramp's version and commit, the endpoint behind each provider,
+who served each request and a `--quant` label with every result. `--tasks-dir` adds
+tasks written as `task.yaml` directories (`evals/external.py` documents the format), and
+`python -m evals.adapters.terminal_bench SRC OUT` converts Terminal-Bench tasks into
+that format. `--scripted` replays each task's recorded model, which is what CI runs.
 
 The three gate scripts must stay clean; each answers a different question, and the
 third exists because `RetryPolicy`, `Escalator` and `prune_inbox` all passed the first

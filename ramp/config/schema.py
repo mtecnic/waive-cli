@@ -371,7 +371,7 @@ DEFAULT_PROTECTED_GUARDED: tuple[str, ...] = (
 #: `ramp.permission` (config is the leaf). A test asserts this matches `FindingKind`.
 FINDING_KINDS: tuple[str, ...] = (
     "destructive", "publishes", "fetches_and_executes", "protected_path",
-    "env_injection", "opaque_shell",
+    "env_injection", "opaque_shell", "catastrophic",
 )
 
 
@@ -379,9 +379,19 @@ class PermissionConfig(BaseModel):
     mode: PermissionMode = "dev"
     rules: list[PermissionRuleConfig] = Field(default_factory=list)
     # Shell-risk findings that run without asking even where the policy is `auto`.
-    # Empty means every finding asks, and an unattended run refuses it. `all` accepts
+    # Empty means every finding asks -- except in AUTO mode, which asks only for
+    # `catastrophic` and `protected_path` (`permission.findings.AUTO_ASKS`). `all` accepts
     # every ask-tier finding; the deny tier (pinned secret access) is never accepted.
     accept_findings: list[str] = Field(default_factory=list)
+    # Restore the TUI's last mode per workspace on the next launch (never plan mode,
+    # and never over an explicit --auto/--safe/--plan). Off: a mode is per session.
+    remember_mode: bool = False
+    # A second model reads every flagged shell command AUTO would run unasked, with the
+    # task it serves. `veto`: it can refuse the command (the model is told why).
+    # `advise`: its opinion is only recorded. Catastrophic questions show its opinion
+    # either way. Runs on `reviewer_model`, else the mechanical role.
+    reviewer: Literal["off", "veto", "advise"] = "off"
+    reviewer_model: str | None = None
 
     @field_validator("accept_findings")
     @classmethod
@@ -501,6 +511,77 @@ class TerminalConfig(BaseModel):
     #: beyond the base allowlist. Exact names always pass; globs skip secret-shaped
     #: names; `!NAME` removes a base name; `all` inherits everything, as before 2026-09.
     env_passthrough: list[str] | Literal["all"] = []
+
+
+#: Spelled here so config stays the leaf; `sandbox/proxy.DEFAULT_ALLOW` is the same
+#: list and a test keeps them equal.
+_DEFAULT_ALLOW: tuple[str, ...] = (
+    "pypi.org", "files.pythonhosted.org",
+    "registry.npmjs.org", "registry.yarnpkg.com",
+    "github.com", "*.github.com", "*.githubusercontent.com", "codeload.github.com",
+    "gitlab.com",
+    "crates.io", "index.crates.io", "static.crates.io",
+    "proxy.golang.org", "sum.golang.org",
+    "rubygems.org", "repo.maven.apache.org", "repo1.maven.org",
+)
+
+
+class LanguageServerConfig(BaseModel):
+    name: str
+    command: list[str]
+    suffixes: list[str]
+    language: str = ""
+
+
+class CodeIntelConfig(BaseModel):
+    #: Extra language servers for `code_intel`, tried before the built-in list
+    #: (`file/lsp.DEFAULT_SERVERS`). Each runs over stdio, e.g.
+    #: `{name: pyright, command: [pyright-langserver, --stdio], suffixes: [.py]}` --
+    #: though Python and JS/TS are answered without one.
+    servers: list[LanguageServerConfig] = Field(default_factory=list)
+    #: A ranked map of the repository's definitions in the system prompt, about 4% of
+    #: the window (`context/repomap.py`). Built once per session.
+    repo_map: bool = True
+
+
+class CompatConfig(BaseModel):
+    """Reading other agents' configuration as ramp's own."""
+
+    #: Claude Code `settings.json` hooks. `none` (default): ignored. `user`: the user's
+    #: own `~/.claude/settings.json`. `user+project`: also a project's
+    #: `.claude/settings.json` and `settings.local.json` -- code a cloned repository
+    #: brings, which is why only the user's own config may turn it on.
+    claude_hooks: Literal["none", "user", "user+project"] = "none"
+
+
+class ContainerConfig(BaseModel):
+    #: The image the sandbox container runs. Required for `sandbox.backend: container`:
+    #: it decides which toolchain the model's commands get.
+    image: str | None = None
+    runtime: Literal["auto", "docker", "podman"] = "auto"
+    #: Extra `run` arguments, e.g. `["--network", "none"]` or `["--memory", "8g"]`.
+    args: list[str] = Field(default_factory=list)
+
+
+class SandboxConfig(BaseModel):
+    """OS confinement for the model's shell commands (`ramp/sandbox/`). `auto` uses
+    bubblewrap on Linux and sandbox-exec on macOS when they can run, and none
+    otherwise; naming a backend makes an unusable one an error. Only the user's own
+    config may set any of this (`config/trust.py`)."""
+
+    backend: Literal["auto", "bwrap", "seatbelt", "container", "none"] = "auto"
+    #: Extra paths the sandboxed shell may write, beyond the workspace, scratch, temp
+    #: and the tool caches that exist (`sandbox/policy.CACHE_DIRS`).
+    writable: list[str] = Field(default_factory=list)
+    container: ContainerConfig = Field(default_factory=ContainerConfig)
+    #: `open`: the sandbox shares the host's network. `allowlist` (bwrap): the command
+    #: gets its own network namespace and reaches out only through ramp's proxy, to
+    #: the hosts in `network_allow`. Each command then has its own loopback, so a
+    #: background server is not reachable from a later command.
+    network: Literal["open", "allowlist"] = "open"
+    #: Hosts an `allowlist` sandbox may reach: `example.com`, `*.example.com`, `*`.
+    #: The default is package registries and git hosts.
+    network_allow: list[str] = Field(default_factory=lambda: list(_DEFAULT_ALLOW))
 
 
 #: The Sorted instance ramp ships pointed at, run by ramp's author. Not local: a query
@@ -637,6 +718,9 @@ class Config(BaseModel):
     tool: ToolConfig = Field(default_factory=ToolConfig)
     hooks: list[HookConfig] = Field(default_factory=list)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+    compat: CompatConfig = Field(default_factory=CompatConfig)
+    code_intel: CodeIntelConfig = Field(default_factory=CodeIntelConfig)
     skills: SkillConfig = Field(default_factory=SkillConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)

@@ -423,13 +423,21 @@ class TestTheModeIsTheOneTheQuestionWasAskedUnder:
         assert sink.events[-1].mode == "dev"
 
 
+def shell_allowed() -> PermissionConfig:
+    from ramp.config.schema import PermissionRuleConfig
+
+    return PermissionConfig(mode="dev", rules=[PermissionRuleConfig(action="bash", policy="auto")])
+
+
 class TestAlwaysCoversTheKindInAuto:
-    """In `auto`, only a finding raises a question -- and the exact-command key almost
-    never matched again: 203 distinct commands in 208 prompts, zero reuses."""
+    """Where the action itself runs unasked (a `bash: auto` rule), only a finding raises
+    a question -- and the exact-command key almost never matched again: 203 distinct
+    commands in 208 prompts, zero reuses. (AUTO mode itself no longer asks about these
+    findings at all; the widening still matters for a rule-granted shell.)"""
 
     async def test_always_on_one_checkout_covers_the_next(self) -> None:
         handler = RecordingHandler(answer=True, remember=True)
-        m, sink = manager(PermissionConfig(mode="auto"), handler=handler)
+        m, sink = manager(shell_allowed(), handler=handler)
         first = await m.check_request(classified("git checkout -- a.py"), session_id="s1")
         second = await m.check_request(classified("cd sub && git checkout -- b.py c.py"), session_id="s1")
         assert first.prompted and not second.prompted
@@ -439,13 +447,13 @@ class TestAlwaysCoversTheKindInAuto:
 
     async def test_the_prompt_says_what_always_will_cover(self) -> None:
         handler = RecordingHandler(answer=True, remember=True)
-        m, _ = manager(PermissionConfig(mode="auto"), handler=handler)
+        m, _ = manager(shell_allowed(), handler=handler)
         await m.check_request(classified("git checkout -- a.py"))
         assert '"Always this" covers any `git checkout` flagged destructive' in (handler.seen[0].detail or "")
 
     async def test_it_covers_that_kind_and_no_other(self) -> None:
         handler = RecordingHandler(answer=True, remember=True)
-        m, _ = manager(PermissionConfig(mode="auto"), handler=handler)
+        m, _ = manager(shell_allowed(), handler=handler)
         await m.check_request(classified("git checkout -- a.py"))
         push = await m.check_request(classified("git push origin master"))
         also_rm = await m.check_request(classified("git checkout -- a.py && rm -rf build"))
@@ -454,7 +462,7 @@ class TestAlwaysCoversTheKindInAuto:
 
     async def test_allow_once_remembers_nothing(self) -> None:
         handler = RecordingHandler(answer=True, remember=False)
-        m, _ = manager(PermissionConfig(mode="auto"), handler=handler)
+        m, _ = manager(shell_allowed(), handler=handler)
         await m.check_request(classified("git checkout -- a.py"))
         again = await m.check_request(classified("git checkout -- b.py"))
         assert again.prompted
@@ -469,7 +477,7 @@ class TestAlwaysCoversTheKindInAuto:
     async def test_findings_whose_program_says_nothing_stay_exact(self, first: str, second: str) -> None:
         # Approving one `curl | bash` says nothing about the next script.
         handler = RecordingHandler(answer=True, remember=True)
-        m, _ = manager(PermissionConfig(mode="auto"), handler=handler)
+        m, _ = manager(shell_allowed(), handler=handler)
         await m.check_request(classified(first))
         assert (await m.check_request(classified(second))).prompted
         assert "covers any" not in (handler.seen[0].detail or "")
@@ -487,7 +495,7 @@ class TestAlwaysCoversTheKindInAuto:
         # "A standing grant the user cannot see or revoke is a permission system that
         # only appears to be one" -- /approve lists `scope.granted()` and /approve clear
         # calls `scope.clear()`, and neither knew about kind grants at first.
-        m, _ = manager(PermissionConfig(mode="auto"), handler=RecordingHandler(answer=True, remember=True))
+        m, _ = manager(shell_allowed(), handler=RecordingHandler(answer=True, remember=True))
         await m.check_request(classified("git checkout -- a.py"))
         assert ("bash", "any git checkout", ("destructive",)) in m.scope.granted()
         m.scope.clear()

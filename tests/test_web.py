@@ -370,11 +370,21 @@ class TestTheFirstQueryAsks:
         from ramp.permission.manager import PermissionManager, RecordingHandler
 
         handler = RecordingHandler(answer=answer, remember=remember)
-        manager = PermissionManager(PermissionConfig(mode="auto"), handler=handler)
+        manager = PermissionManager(PermissionConfig(mode="dev"), handler=handler)
         ctx = ToolContext(session_id="s", workdir=Path("/tmp"), permission=manager, web=WebConfig(**web))  # type: ignore[arg-type]
         return ctx, handler
 
-    async def test_auto_mode_still_asks_and_names_the_host(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    async def test_interactive_auto_mode_does_not_ask_and_saves_nothing(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """AUTO is "never ask". The user's own report: it asked anyway."""
+        monkeypatch.setenv("RAMP_HOME", str(tmp_path))
+        sent = stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
+        ctx, handler = self.asking(True, False)
+        ctx.permission.mode = "auto"
+        await WebSearchTool().run(SearchInput(query="ramp"), ctx)
+        assert handler.seen == [] and len(sent) == 1
+        assert not (tmp_path / "config.yaml").exists(), "AUTO consents for the session only"
+
+    async def test_dev_mode_asks_once_and_names_the_host(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
         monkeypatch.setenv("RAMP_HOME", str(tmp_path))
         stub(monkeypatch, lambda r: httpx.Response(200, json=SEARCH_PAYLOAD))
         ctx, handler = self.asking(True, False)

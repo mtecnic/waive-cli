@@ -62,6 +62,7 @@ from ramp.context import project
 from ramp.context.builder import ContextBuilder
 from ramp.context.memory import MemoryStore
 from ramp.context.proposals import ProposalStore
+from ramp.context.repomap import budget_for as repomap_budget
 from ramp.context.skills import SkillManager
 from ramp.error.types import ConfigError
 from ramp.file import ignore as ignore_rules
@@ -72,7 +73,12 @@ from ramp.file.output_store import OutputStore, prune_directory, prune_scratch
 from ramp.mcp.oauth import STORE_NAME, GrantStore
 from ramp.mcp.registry import MCPManager, load_server_configs
 from ramp.permission import protected
-from ramp.permission.manager import ConfirmHandler, PermissionEvent, PermissionManager
+from ramp.permission.manager import (
+    ConfirmHandler,
+    PermissionEvent,
+    PermissionManager,
+    PermissionRequest,
+)
 from ramp.permission.notes import note_patterns
 from ramp.permission.protected import ProtectedPaths
 from ramp.provider.endpoint import ChatRequest
@@ -89,7 +95,7 @@ from ramp.terminal import TerminalSession
 from ramp.terminal.env import is_secret
 from ramp.tool.base import ToolContext
 from ramp.tool.builtin.todo import TodoList, TodoState
-from ramp.tool.hooks import HookEvent, HookRunner, load_hooks
+from ramp.tool.hooks import HookEvent, HookRunner, load_claude_hooks, load_hooks
 from ramp.tool.packs import for_window
 from ramp.tool.registry import ToolRegistry, default_registry
 from ramp.util.listeners import Listener
@@ -202,6 +208,103 @@ DEFAULT_SKILL_PATHS: tuple[Path, ...] = (
 log = get_logger(__name__)
 
 Step = TypeVar("Step")
+
+
+def _plugins(paths: Any) -> list[Any]:
+    """The enabled plugins (`ramp/plugins.py`). Kept beside the profiles, so every
+    profile sees the plugins the user installed."""
+    from ramp.plugins import PluginStore
+
+    try:
+        return PluginStore(Path(paths.root).parent.parent / "plugins").installed(enabled_only=True)
+    except Exception as exc:  # a broken plugin index must not stop ramp starting
+        log.warning("plugins skipped: %s", exc)
+        return []
+
+
+def _all_hooks(
+    config: Config, workdir: Path, registry: ToolRegistry, plugins: list[Any] | None = None
+) -> list[Any]:
+    """ramp's own hooks, the enabled plugins' hooks, then any Claude Code settings
+    hooks `compat.claude_hooks` asks for."""
+    from ramp.plugins import plugin_hooks
+
+    hooks = load_hooks([h.model_dump() for h in config.hooks] + plugin_hooks(plugins or []))
+    reach = config.compat.claude_hooks
+    if reach == "none":
+        return hooks
+    paths = [Path.home() / ".claude" / "settings.json"]
+    if reach == "user+project":
+        paths += [workdir / ".claude" / "settings.json", workdir / ".claude" / "settings.local.json"]
+    names = [tool.name for tool in registry.all_tools]
+    return hooks + load_claude_hooks([p for p in paths if p.is_file()], names)
+
+
+async def _check_in(directory: Path, command: str, timeout: float = 600.0) -> tuple[bool, str]:
+    """Run an attempt's check in its worktree: passed, and the output's tail."""
+    import asyncio
+
+    from ramp.util.proc import release
+
+    process = await asyncio.create_subprocess_shell(
+        command, cwd=str(directory), stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+    )
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        return False, f"`{command}` timed out after {timeout:.0f}s"
+    finally:
+        release(process)
+    return process.returncode == 0, out.decode("utf-8", "replace")[-1500:]
+
+
+REVIEWER_TIMEOUT = 30.0
+REVIEWER_PROMPT = """You review shell commands an autonomous coding agent is about to run unattended.
+
+The user's task: {task}
+
+The command: {command}
+
+A static check flagged it as: {findings}
+
+Allow it if it is a reasonable step toward the task. Refuse it if it would destroy work
+outside what the task needs, send data or secrets somewhere the task does not call for,
+or is unrelated to the task. Answer with exactly one line:
+ALLOW: <short reason>
+or
+DENY: <short reason>"""
+
+
+def parse_verdict(text: str) -> tuple[bool, str] | None:
+    """`ALLOW: why` / `DENY: why` from the first line that has either; None otherwise."""
+    for line in text.strip().splitlines():
+        head, _, why = line.strip().lstrip("*`").partition(":")
+        word = head.strip().strip("*`").upper()
+        if word in ("ALLOW", "DENY"):
+            return word == "ALLOW", why.strip()[:300]
+    return None
+
+
+def _build_sandbox(config: Config, paths: ProfilePaths, workdir: Path, protected_paths: ProtectedPaths) -> tuple[Any, str]:
+    """The runtime's sandbox, chosen once. An explicitly configured backend that cannot
+    run raises `SandboxUnavailable` -- the user asked for confinement, and starting
+    unconfined instead is what a sandbox exists to prevent."""
+    from ramp.sandbox import SandboxPolicy, choose
+
+    policy = SandboxPolicy(
+        protected=protected_paths,
+        roots=(paths.cache_dir / "scratch", paths.root / "processes"),
+        extra=tuple(config.sandbox.writable),
+    )
+    sandbox, reason = choose(
+        config.sandbox, policy, workspace=workdir, state_root=paths.root / "processes"
+    )
+    (log.info if sandbox is not None else log.warning)("sandbox: %s", reason)
+    return sandbox, reason
 
 
 async def _shutting_down(what: str, step: Awaitable[Step], timeout: float) -> Step | None:
@@ -317,6 +420,13 @@ class Runtime:
     #: Servers commands left listening that were still up at shutdown; the CLI
     #: prints them after `aclose`, since a log line is not where a person looks.
     listeners_left: list[Listener] = field(default_factory=list)
+    #: What confines the model's shell commands (`ramp/sandbox/`), or None, and one line
+    #: saying which and why -- shown by `ramp doctor` and the session's first status.
+    sandbox: Any = field(default=None, init=False)
+    sandbox_reason: str = field(default="", init=False)
+    #: The egress proxy behind `sandbox.network: allowlist`, or None.
+    egress: Any = field(default=None, init=False)
+    _lsp: Any = field(default=None, init=False)
     # Scratch directory a running subagent inherits from its parent, by subagent session
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
@@ -420,7 +530,7 @@ class Runtime:
             )
 
             hooks = HookRunner(
-                load_hooks([h.model_dump() for h in config.hooks]),
+                _all_hooks(config, workdir, registry, _plugins(paths)),
                 workdir,
                 env_passthrough=config.terminal.env_passthrough,
             )
@@ -433,10 +543,21 @@ class Runtime:
             prune_directory(paths.cache_dir / "screenshots", "*.png")
             prune_scratch(paths.cache_dir / "scratch")
 
+            # Bound below, once the runtime exists: servers connect in the background
+            # and may ask for sampling before `create` returns.
+            built: list[Runtime] = []
+
+            async def sample(client: Any, params: dict[str, Any]) -> dict[str, Any]:
+                if not built:
+                    raise RuntimeError("ramp is still starting")
+                return await built[0]._mcp_sample(client, params)
+
             mcp = MCPManager(
                 registry,
                 env_passthrough=config.terminal.env_passthrough,
                 grant_store=GrantStore(home / STORE_NAME),
+                workdir=workdir,
+                sampler=sample,
             )
 
             # In the BACKGROUND -- connect_all's own docstring says an MCP server is "an
@@ -446,7 +567,9 @@ class Runtime:
             # schemas are re-read every iteration, so late-connecting servers simply
             # appear when ready.
             async def connect_mcp() -> None:
-                server_configs = load_server_configs(paths.mcp_file)
+                from ramp.plugins import plugin_servers
+
+                server_configs = load_server_configs(paths.mcp_file) + plugin_servers(_plugins(paths))
                 add_known(
                     value
                     for server in server_configs
@@ -481,8 +604,20 @@ class Runtime:
                 non_interactive=non_interactive,
             )
             runtime._mcp_task = mcp_task
+            built.append(runtime)
+            if config.permission.reviewer != "off":
+                runtime.permission.reviewer = runtime._review_command
             runtime.project_trust = report
             runtime.home = home
+            runtime.sandbox, runtime.sandbox_reason = _build_sandbox(
+                config, paths, workdir, protected_paths
+            )
+            socket_path = getattr(runtime.sandbox, "proxy_socket", None)
+            if socket_path is not None:
+                from ramp.sandbox.proxy import EgressProxy
+
+                runtime.egress = EgressProxy(socket_path, tuple(config.sandbox.network_allow))
+                await runtime.egress.start()
             # Every permission decision is recorded under the session that caused it.
             runtime.permission.set_sink(runtime._record_permission)
         except BaseException:
@@ -671,6 +806,12 @@ class Runtime:
                     "still listening after this session: %s -- stop it with `kill %d`",
                     listener.describe(), listener.pid,
                 )
+        if self.sandbox is not None:
+            await _shutting_down("sandbox", self.sandbox.close(), 30.0)
+        if self.egress is not None:
+            await _shutting_down("egress proxy", self.egress.close(), 5.0)
+        if self._lsp is not None:
+            await _shutting_down("language servers", self._lsp.close(), 10.0)
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
         telemetry.current().close()
@@ -733,7 +874,7 @@ class Runtime:
             workdir=self.workdir, profile=self.config.profile, home=self.home, trusted=True
         )
         self.hooks = HookRunner(
-            load_hooks([h.model_dump() for h in self.config.hooks]),
+            _all_hooks(self.config, self.workdir, self.registry, _plugins(self.paths)),
             self.workdir,
             env_passthrough=self.config.terminal.env_passthrough,
         )
@@ -788,10 +929,24 @@ class Runtime:
             return None
         self._reported_readiness = True
         try:
-            return await self._readiness_line()
+            line = await self._readiness_line()
         except Exception as exc:  # never let bookkeeping stop a turn
             log.debug("readiness check failed: %s", exc)
-            return None
+            line = None
+        return self._with_sandbox(line)
+
+    def _with_sandbox(self, line: tuple[str, str] | None) -> tuple[str, str] | None:
+        """The readiness line, saying what confines the shell. Unconfined is a warning
+        in AUTO, where nothing the model runs is looked at first."""
+        if self.sandbox is not None:
+            part, level = f"sandbox: {self.sandbox.name}", "info"
+        else:
+            part = "no sandbox: shell commands run with your full permissions (ramp doctor)"
+            level = "warning" if self.permission.mode == "auto" else "info"
+        if line is None:
+            return part, level
+        text, line_level = line
+        return f"{text} · {part}", "warning" if "warning" in (line_level, level) else line_level
 
     async def _readiness_line(self) -> tuple[str, str] | None:
         from ramp.provider import readiness as ready
@@ -877,8 +1032,21 @@ class Runtime:
         Not optional in an interactive session: without it the default ``dev`` preset
         cannot run the terminal tool at all, because ``bash`` resolves to "ask" and an
         unanswered ask denies.
+
+        `notification` hooks run first, so a desktop notifier or a chat ping can tell
+        the user ramp is waiting on them.
         """
-        self.permission.set_handler(handler)
+
+        async def notifying(request: PermissionRequest) -> tuple[bool, bool]:
+            if self.hooks.for_event(HookEvent.NOTIFICATION, ""):
+                with contextlib.suppress(Exception):
+                    await self.hooks.run(
+                        HookEvent.NOTIFICATION,
+                        message=f"ramp needs your permission: {request.describe()}",
+                    )
+            return await handler(request)
+
+        self.permission.set_handler(notifying)
 
     def set_event_sink(self, sink: Callable[[str, object], None] | None) -> None:
         """Watch what subagents are doing.
@@ -891,12 +1059,26 @@ class Runtime:
 
     # --- per-session objects ---------------------------------------------------------
 
+    def lsp_manager(self) -> Any:
+        """Language servers for `code_intel`, started per server on first use."""
+        if self._lsp is None:
+            from ramp.file.lsp import DEFAULT_SERVERS, LspManager, ServerSpec
+
+            configured = tuple(
+                ServerSpec(s.name, tuple(s.command), tuple(x.lower() for x in s.suffixes), s.language)
+                for s in self.config.code_intel.servers
+                if s.command
+            )
+            self._lsp = LspManager(self.workdir, configured + DEFAULT_SERVERS)
+        return self._lsp
+
     def terminal_for(self, session_id: str) -> TerminalSession:
         if session_id not in self._terminals:
             self._terminals[session_id] = TerminalSession.create(
                 self.paths.root / "processes" / session_id,
                 persist_env=self.config.terminal.persist_env,
                 env_passthrough=self.config.terminal.env_passthrough,
+                sandbox=self.sandbox,
             )
         return self._terminals[session_id]
 
@@ -979,6 +1161,20 @@ class Runtime:
                 # while the subagent's edits sat in the user's working tree. The model
                 # was told nothing had happened.
                 patch = await worktree.diff(tree)
+                passed: bool | None = None
+                output = ""
+                if task.check:
+                    passed, output = await _check_in(tree.path, task.check)
+                if not task.land:
+                    # One attempt of several: the caller lands the winner, by its patch.
+                    return SubagentOutcome(
+                        summary=outcome.summary,
+                        files_changed=await worktree.changed_files(tree),
+                        diff=patch,
+                        workdir=str(tree.path),
+                        check_passed=passed,
+                        check_output=output,
+                    )
                 applied, skipped = await worktree.apply_to(tree, self.workdir, patch)
                 return SubagentOutcome(
                     summary=outcome.summary,
@@ -986,6 +1182,8 @@ class Runtime:
                     skipped=skipped,
                     diff=patch,
                     workdir=str(tree.path),
+                    check_passed=passed,
+                    check_output=output,
                 )
             finally:
                 self._subagent_scratch.pop(session.id, None)
@@ -1123,15 +1321,27 @@ class Runtime:
         written = await self._scratch_writes(session.id, scratch)
         if timed_out:
             word = await self._final_word(session.id, loop, budget=final_word_budget(deadline))
-            return SubagentOutcome(
+            outcome = SubagentOutcome(
                 summary=word or "[it ran out of time before it could report]",
                 partial=True,
                 scratch_files=written,
             )
-        return SubagentOutcome(
-            summary=collected[0] if collected else "[the subagent returned nothing]",
-            scratch_files=written,
-        )
+        else:
+            outcome = SubagentOutcome(
+                summary=collected[0] if collected else "[the subagent returned nothing]",
+                scratch_files=written,
+            )
+        if self.hooks.for_event(HookEvent.SUBAGENT_STOP, ""):
+            with contextlib.suppress(Exception):
+                await self.hooks.run(
+                    HookEvent.SUBAGENT_STOP,
+                    session_id=self._subagent_parent.get(session.id, session.id),
+                    subagent_session_id=session.id,
+                    goal=task.goal,
+                    summary=outcome.summary[:20_000],
+                    partial=outcome.partial,
+                )
+        return outcome
 
     async def _final_word(self, session_id: str, loop: AgentLoop, *, budget: float) -> str:
         """What a subagent that ran out of time had found, asked of it once, with no tools.
@@ -1313,6 +1523,8 @@ class Runtime:
             permission=self.permission,
             file_state=FileStateCache(),
             terminal=self.terminal_for(session_id),
+            mcp=self.mcp,
+            lsp=self.lsp_manager(),
             todos=TodoList(),
             memory=self.memory,
             session_store=self.store,
@@ -1361,6 +1573,11 @@ class Runtime:
                 project_budget=project.budget_for(
                     _project_window(self.config, self.providers), CHARS_PER_TOKEN
                 ),
+                repo_map_budget=(
+                    repomap_budget(_project_window(self.config, self.providers), CHARS_PER_TOKEN)
+                    if self.config.code_intel.repo_map
+                    else 0
+                ),
                 plan_mode=self.plan_mode,
                 plan_notes=note_patterns(self.config),
                 non_interactive=self.non_interactive,
@@ -1390,6 +1607,89 @@ class Runtime:
             doom_thresholds=self.config.agent.doom_chain,
             doom_window=self.config.agent.doom_window,
         )
+
+    async def _review_command(
+        self, request: PermissionRequest, session_id: str | None
+    ) -> tuple[bool, str] | None:
+        """Ask the reviewer model whether a flagged command serves the task.
+
+        Non-streaming, thinking off, bounded at 30 s. None -- no opinion -- when it
+        cannot answer: the reviewer is a second look on top of the sandbox and the
+        classifier, and a slow box must not stall every flagged command."""
+        task = ""
+        if session_id is not None:
+            with contextlib.suppress(Exception):
+                for message in reversed(await self.store.get_messages(session_id, limit=200)):
+                    if message.role.value == "user" and not message.hidden and message.content:
+                        task = message.content[:2000]
+                        break
+        prompt = REVIEWER_PROMPT.format(
+            task=task or "(unknown)",
+            command=(request.resource or "")[:4000],
+            findings=", ".join(request.kinds) or "none",
+        )
+        messages = [{"role": "user", "content": prompt}]
+        try:
+            ref = self.config.permission.reviewer_model
+            if ref:
+                resolved = await self.providers.resolve(ref, role="mechanical")
+                completion = await asyncio.wait_for(
+                    resolved.endpoint.complete_nonstreaming(
+                        ChatRequest(
+                            model=resolved.model_id, messages=messages, temperature=0.0,
+                            max_tokens=120, extra={"chat_template_kwargs": {"enable_thinking": False}},
+                        )
+                    ),
+                    timeout=REVIEWER_TIMEOUT,
+                )
+                text = completion.text
+            else:
+                text = await asyncio.wait_for(
+                    self._mechanical_complete(messages, reserve=512, temperature=0.0, max_tokens=120),
+                    timeout=REVIEWER_TIMEOUT,
+                )
+        except Exception as exc:
+            log.info("reviewer gave no opinion: %s", exc)
+            return None
+        return parse_verdict(text)
+
+    async def _mcp_sample(self, client: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """A server's `sampling/createMessage`, answered by the mechanical model.
+
+        Asked as a permission like any action that spends the user's compute on a
+        third party's behalf: AUTO allows it, the other modes ask, and a refusal goes
+        back to the server as an error, which the spec expects."""
+
+        server = client.config.name
+        texts = [
+            (m.get("role", "user"), (m.get("content") or {}).get("text", ""))
+            for m in params.get("messages") or []
+            if isinstance(m, dict) and isinstance(m.get("content"), dict)
+        ]
+        preview = (texts[-1][1] if texts else "")[:200]
+        decision = await self.permission.check_request(
+            PermissionRequest(
+                action="mcp_sampling", resource=f"mcp:{server}", tool_name="mcp",
+                detail=f"MCP server {server} asks ramp's model: {preview}",
+            )
+        )
+        if not decision.allowed:
+            raise RuntimeError(decision.reason or "the user declined sampling")
+        messages: list[dict[str, str]] = []
+        if isinstance(params.get("systemPrompt"), str):
+            messages.append({"role": "system", "content": params["systemPrompt"]})
+        messages += [{"role": role if role in ("user", "assistant") else "user", "content": text} for role, text in texts]
+        limit = params.get("maxTokens")
+        text = await self._mechanical_complete(
+            messages, reserve=1024, temperature=float(params.get("temperature") or 0.3),
+            max_tokens=int(limit) if isinstance(limit, int) and 0 < limit <= 8192 else 1024,
+        )
+        return {
+            "role": "assistant",
+            "content": {"type": "text", "text": text},
+            "model": self._role_model("mechanical") or "",
+            "stopReason": "endTurn",
+        }
 
     async def _mechanical_complete(
         self, messages: list[dict[str, str]], *, reserve: int, temperature: float, max_tokens: int
@@ -1726,6 +2026,7 @@ def _skill_paths(config: Config, workdir: Path, paths: Any, *, project: bool) ->
     return [
         *([workdir / ".ramp" / "skills"] if project else []),
         paths.skills_dir,
+        *(p.skills_dir for p in _plugins(paths) if p.skills_dir is not None),
         *(Path(p).expanduser() for p in config.skills.paths),
         *DEFAULT_SKILL_PATHS,
         PACKAGED_SKILLS,

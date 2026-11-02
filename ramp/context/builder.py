@@ -17,6 +17,7 @@ and then held fixed, rather than re-selected per turn.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,12 +40,14 @@ class PromptParts:
     skills: str = ""
     workspace_snapshot: str = ""
     environment: str = ""
+    repo_map: str = ""
 
     def render(self) -> str:
         sections = [
             self.base,
             format_section("environment", self.environment),
             format_section("workspace", self.workspace_snapshot),
+            format_section("repo-map", self.repo_map),
             format_section("project-instructions", self.project_instructions),
             format_section("memory", self.memory),
             format_section("skills", self.skills),
@@ -58,6 +61,7 @@ class PromptParts:
             "project": len(self.project_instructions),
             "skills": len(self.skills),
             "workspace": len(self.workspace_snapshot),
+            "repo_map": len(self.repo_map),
         }
 
 
@@ -97,6 +101,9 @@ class ContextBuilder:
     #: cap so a caller that does not know the model's window is never worse off;
     #: `project.budget_for` derives the real figure from the window at session start.
     project_budget: int = project.MAX_FILE_CHARS
+    #: Characters for the ranked repository map (`context/repomap.py`); 0 leaves it out.
+    #: Never built for a read-only subagent, which answers one question.
+    repo_map_budget: int = 0
     #: Set by `build`: one line per file the cap cut. Read by the runtime for the
     #: session announcement.
     project_truncated: tuple[str, ...] = ()
@@ -161,6 +168,13 @@ class ContextBuilder:
 
         snapshot = await workspace.snapshot(self.workdir)
         parts.workspace_snapshot = snapshot.render()
+        if self.repo_map_budget > 0 and not self._answering_one_question:
+            from ramp.context.repomap import build_map
+
+            try:
+                parts.repo_map = await asyncio.to_thread(build_map, self.workdir, self.repo_map_budget)
+            except Exception as exc:  # orientation, never a reason to fail a session
+                log.warning("repo map skipped: %s", exc)
 
         # A read-only subagent gets the orienting head and no more -- see
         # `SUBAGENT_FILE_CHARS`. Everything else in its prompt is already trimmed for
