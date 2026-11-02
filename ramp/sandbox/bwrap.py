@@ -17,6 +17,7 @@ import functools
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,15 +27,37 @@ from ramp.sandbox.policy import SandboxPolicy
 PROBE_TIMEOUT = 10.0
 
 
+#: The port the in-sandbox bridge listens on. Every allowlisted command has its own
+#: network namespace, so the same port never collides.
+PROXY_PORT = 3128
+BRIDGE = Path(__file__).with_name("bridge.py")
+
+
 @dataclass(slots=True)
 class Bubblewrap(HostProcesses):
     policy: SandboxPolicy
     binary: str = "bwrap"
     name: str = "bwrap"
+    #: The egress proxy's socket when `sandbox.network: allowlist`; None shares the
+    #: host's network.
+    proxy_socket: Path | None = None
 
     def prepare(self, argv: list[str], *, workdir: Path, cwd: Path, env: dict[str, str]) -> Launch:
         mounts = self.policy.mounts(workdir, env=env)
         args = [self.binary, "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev"]
+        launch_env: dict[str, str] | None = None
+        if self.proxy_socket is not None:
+            # Its own network namespace: loopback only. The bridge carries
+            # 127.0.0.1:PROXY_PORT to the proxy's socket outside.
+            args.append("--unshare-net")
+            proxy = f"http://127.0.0.1:{PROXY_PORT}"
+            launch_env = {
+                **env,
+                **{key: proxy for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")},
+                "NO_PROXY": "localhost,127.0.0.1,::1",
+                "no_proxy": "localhost,127.0.0.1,::1",
+            }
+            argv = [sys.executable, "-I", str(BRIDGE), str(self.proxy_socket), str(PROXY_PORT), "--", *argv]
         for path in mounts.writable:
             args += ["--bind", path, path]
         for path in mounts.hidden_dirs:
@@ -44,11 +67,16 @@ class Bubblewrap(HostProcesses):
         for path in mounts.readonly:
             args += ["--ro-bind", path, path]
         chdir = os.path.realpath(cwd) if os.path.isdir(cwd) else os.path.realpath(workdir)
+        if self.proxy_socket is not None and not any(
+            str(self.proxy_socket).startswith(p.rstrip("/") + "/") for p in mounts.writable
+        ):
+            args += ["--bind", str(self.proxy_socket), str(self.proxy_socket)]
         args += ["--chdir", chdir, "--", *argv]
-        return Launch(args)
+        return Launch(args, env=launch_env)
 
     def describe(self) -> str:
-        return f"bwrap ({shutil.which(self.binary) or self.binary}): writes confined to the workspace, scratch, temp and tool caches; secrets hidden; network open"
+        network = "network: allowlisted hosts only, through ramp's proxy" if self.proxy_socket else "network open"
+        return f"bwrap ({shutil.which(self.binary) or self.binary}): writes confined to the workspace, scratch, temp and tool caches; secrets hidden; {network}"
 
 
 @functools.lru_cache(maxsize=4)

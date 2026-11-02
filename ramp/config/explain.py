@@ -133,6 +133,8 @@ DESCRIPTIONS: dict[str, str] = {
     # terminal
     "compat.claude_hooks": "Run Claude Code settings.json hooks too: none (default) · user (~/.claude/settings.json) · user+project (also the project's .claude/settings*.json, which a cloned repository brings). Your own config only.",
     "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
+    "sandbox.network": "How the sandbox reaches the network. open (default): it shares the host's network · allowlist (bwrap): each command gets its own network namespace and reaches only sandbox.network_allow through ramp's proxy.",
+    "sandbox.network_allow": "Hosts an allowlist sandbox may reach: example.com, *.example.com, or *. Defaults to package registries and git hosts.",
     "sandbox.writable": "Extra paths the sandboxed shell may write, beyond the workspace, scratch, /tmp and existing tool caches (~/.cache, ~/.npm, ~/.cargo …).",
     "sandbox.container.image": "Image for sandbox.backend: container -- the toolchain the model's commands run with. Required for that backend.",
     "sandbox.container.runtime": "Which container CLI runs it: auto (docker, else podman) · docker · podman. DOCKER_HOST/CONTAINER_HOST work when the daemon sees the same paths.",

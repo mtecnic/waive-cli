@@ -9,6 +9,11 @@ from typing import Protocol
 #: Lines a sandboxed command prints when it hit the walls, to which the terminal tool
 #: appends one sentence saying where writes may go.
 DENIED_MARKERS: tuple[str, ...] = ("Read-only file system", "Operation not permitted")
+#: What a client prints when the egress proxy refused its host.
+NETWORK_DENIED_MARKERS: tuple[str, ...] = (
+    "sandbox.network_allow", "CONNECT tunnel failed, response 403", "403 Forbidden",
+    "Tunnel connection failed: 403", "HTTP Error 403",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,4 +79,4 @@ class HostProcesses:
         return None
 
 
-__all__ = ["DENIED_MARKERS", "HostProcesses", "Launch", "Sandbox"]
+__all__ = ["DENIED_MARKERS", "NETWORK_DENIED_MARKERS", "HostProcesses", "Launch", "Sandbox"]

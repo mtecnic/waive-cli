@@ -42,6 +42,12 @@ def choose(
     backend = getattr(config, "backend", "auto")
     if backend == "none":
         return None, "sandbox.backend is none: shell commands run with your full permissions"
+    allowlist = getattr(config, "network", "open") == "allowlist"
+    if allowlist and backend in ("container", "seatbelt"):
+        raise SandboxUnavailable(
+            f"sandbox.network: allowlist is not supported with the {backend} backend yet; "
+            "use bwrap, or for a container pass [--network, none] in sandbox.container.args"
+        )
 
     if backend == "container":
         container = getattr(config, "container", None)
@@ -60,13 +66,17 @@ def choose(
     if backend in ("auto", "bwrap") and platform.startswith("linux"):
         reason = bwrap.probe()
         if reason is None:
-            box = bwrap.Bubblewrap(policy)
+            box = bwrap.Bubblewrap(policy, proxy_socket=(state_root / "egress.sock") if allowlist else None)
             return box, box.describe()
+        if allowlist:
+            raise SandboxUnavailable(f"sandbox.network: allowlist needs bwrap: {reason}")
         if backend == "bwrap":
             raise SandboxUnavailable(reason)
         return None, f"no sandbox: {reason}; {INSTALL_HINT['linux']}"
 
     if backend in ("auto", "seatbelt") and platform == "darwin":
+        if allowlist:
+            raise SandboxUnavailable("sandbox.network: allowlist is not supported on macOS yet")
         reason = seatbelt.available()
         if reason is None:
             belt = seatbelt.Seatbelt(policy)

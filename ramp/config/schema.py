@@ -507,6 +507,19 @@ class TerminalConfig(BaseModel):
     env_passthrough: list[str] | Literal["all"] = []
 
 
+#: Spelled here so config stays the leaf; `sandbox/proxy.DEFAULT_ALLOW` is the same
+#: list and a test keeps them equal.
+_DEFAULT_ALLOW: tuple[str, ...] = (
+    "pypi.org", "files.pythonhosted.org",
+    "registry.npmjs.org", "registry.yarnpkg.com",
+    "github.com", "*.github.com", "*.githubusercontent.com", "codeload.github.com",
+    "gitlab.com",
+    "crates.io", "index.crates.io", "static.crates.io",
+    "proxy.golang.org", "sum.golang.org",
+    "rubygems.org", "repo.maven.apache.org", "repo1.maven.org",
+)
+
+
 class CompatConfig(BaseModel):
     """Reading other agents' configuration as ramp's own."""
 
@@ -537,6 +550,14 @@ class SandboxConfig(BaseModel):
     #: and the tool caches that exist (`sandbox/policy.CACHE_DIRS`).
     writable: list[str] = Field(default_factory=list)
     container: ContainerConfig = Field(default_factory=ContainerConfig)
+    #: `open`: the sandbox shares the host's network. `allowlist` (bwrap): the command
+    #: gets its own network namespace and reaches out only through ramp's proxy, to
+    #: the hosts in `network_allow`. Each command then has its own loopback, so a
+    #: background server is not reachable from a later command.
+    network: Literal["open", "allowlist"] = "open"
+    #: Hosts an `allowlist` sandbox may reach: `example.com`, `*.example.com`, `*`.
+    #: The default is package registries and git hosts.
+    network_allow: list[str] = Field(default_factory=lambda: list(_DEFAULT_ALLOW))
 
 
 #: The Sorted instance ramp ships pointed at, run by ramp's author. Not local: a query

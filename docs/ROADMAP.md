@@ -23,7 +23,7 @@ the record of what is built.
 
 **Ahead on:** LAN discovery and role assignment, server-reported context windows,
 whole-tree checkpoints every turn, writer worktrees by default, `goal --metric`, trust
-gating. **Behind on:** network egress control, IDE, SDK, managed policy, CI/PR bots, MCP
+gating. **Behind on:** IDE, SDK, managed policy, CI/PR bots, MCP
 completeness, general LSP, benchmarks, distribution. **Thesis:** close reach gaps through
 standard protocols (ACP, LSP, MCP, an SDK), then go past the field on what local fleets
 allow for free: a reviewer model, judge models, best-of-N attempts.
@@ -39,10 +39,10 @@ allow for free: a reviewer model, judge models, best-of-N attempts.
   text-call recovery; unique call ids.
 - **Phase 3a — sandbox.** bubblewrap (Linux) and Seatbelt (macOS) by default where they
   run, a docker/podman container backend opt-in; writes confined, secrets hidden, git
-  config and hooks read-only, host pids and network shared. **Next in Phase 3:** the
-  egress proxy with a domain allowlist (then AUTO + sandbox can also close the network),
-  an SSH runner with remote files, Landlock as a fallback where bwrap cannot run, and
-  sandbox-aware checkpoints.
+  config and hooks read-only, host pids and network shared. The egress allowlist
+  (`sandbox.network: allowlist`) followed. **Still open in Phase 3:** the allowlist for
+  the container and macOS backends, an SSH runner with remote files, Landlock as a
+  fallback where bwrap cannot run, and sandbox-aware checkpoints.
 - **Still open from Phase 2:** explicit store transactions and a write lock (compaction's
   summary insert and hide are two commits on one shared connection), real schema
   migrations (`SCHEMA_VERSION` is written, never read), doom-loop state that persists

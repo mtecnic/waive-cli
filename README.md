@@ -472,7 +472,12 @@ in `permission.accept_findings` in your own config — a project's config cannot
   `.env` files in the workspace — are hidden, and `.git/config` and `.git/hooks` stay
   read-only, so a command cannot plant code that runs later as you. Processes and the
   network are shared with the host, so background servers, `kill <pid>` and installs
-  keep working; a network allowlist is next on the roadmap. `ramp doctor` and the
+  keep working. `sandbox.network: allowlist` (bubblewrap) closes the network too:
+  each command gets its own network namespace and reaches out only through ramp's
+  proxy, to the hosts in `sandbox.network_allow` (package registries and git hosts by
+  default; `*.example.com` and `*` work). A refused host tells the model which setting
+  to ask you about; a background server is then reachable only from the command that
+  started it. `ramp doctor` and the
   session's first status line say which sandbox is active, or that there is none —
   then the line is a warning in `auto`. Install bubblewrap
   (`apt install bubblewrap`) to get one on Linux. `sandbox.backend: none` turns it off;
@@ -680,7 +685,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 90 keys — they fall into 20 groups — and
+`ramp config --explain` describes all 92 keys — they fall into 20 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml

@@ -15,6 +15,12 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- `sandbox.network: allowlist` (bubblewrap): each command gets its own network
+  namespace and reaches out only through an egress proxy ramp runs on a Unix socket,
+  to the hosts in `sandbox.network_allow` (package registries and git hosts by
+  default). Loopback and private addresses need naming. A refusal tells the model
+  which setting to ask about. The container and macOS backends refuse the setting
+  rather than ignore it.
 - Hooks on par with Claude Code's: a `pre_tool` hook now runs before the permission
   check and may answer it (`{"decision": "allow"|"deny"|"ask"}`; `allow` never lifts a
   protected path's refusal, `ask` asks even in AUTO) or rewrite the call

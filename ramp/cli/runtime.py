@@ -357,6 +357,8 @@ class Runtime:
     #: saying which and why -- shown by `ramp doctor` and the session's first status.
     sandbox: Any = field(default=None, init=False)
     sandbox_reason: str = field(default="", init=False)
+    #: The egress proxy behind `sandbox.network: allowlist`, or None.
+    egress: Any = field(default=None, init=False)
     # Scratch directory a running subagent inherits from its parent, by subagent session
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
@@ -538,6 +540,12 @@ class Runtime:
             runtime.sandbox, runtime.sandbox_reason = _build_sandbox(
                 config, paths, workdir, protected_paths
             )
+            socket_path = getattr(runtime.sandbox, "proxy_socket", None)
+            if socket_path is not None:
+                from ramp.sandbox.proxy import EgressProxy
+
+                runtime.egress = EgressProxy(socket_path, tuple(config.sandbox.network_allow))
+                await runtime.egress.start()
             # Every permission decision is recorded under the session that caused it.
             runtime.permission.set_sink(runtime._record_permission)
         except BaseException:
@@ -728,6 +736,8 @@ class Runtime:
                 )
         if self.sandbox is not None:
             await _shutting_down("sandbox", self.sandbox.close(), 30.0)
+        if self.egress is not None:
+            await _shutting_down("egress proxy", self.egress.close(), 5.0)
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
         telemetry.current().close()

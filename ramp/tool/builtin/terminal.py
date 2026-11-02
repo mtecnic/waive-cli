@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.permission.manager import PermissionRequest
-from ramp.sandbox.base import DENIED_MARKERS
+from ramp.sandbox.base import DENIED_MARKERS, NETWORK_DENIED_MARKERS
 from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
 from ramp.terminal.pty import run_in_pty
 from ramp.tool import readonly_shell, shell_risk
@@ -228,8 +228,17 @@ def _sandbox_meta(session: Any) -> dict[str, str]:
 def _walls_note(session: Any, ok: bool, output: str) -> str:
     """One sentence when a sandboxed command failed against the sandbox's walls, so
     the model stops retrying a write that can never succeed and says what to change."""
-    if ok or getattr(session, "sandbox", None) is None:
+    sandbox = getattr(session, "sandbox", None)
+    if ok or sandbox is None:
         return ""
+    if getattr(sandbox, "proxy_socket", None) is not None and any(
+        marker in output for marker in NETWORK_DENIED_MARKERS
+    ):
+        return (
+            "\n[sandbox] The network is limited to an allowlist and this host is not on "
+            "it. If the command needs it, tell the user; they can add the host to "
+            "sandbox.network_allow in ~/.ramp/config.yaml."
+        )
     if not any(marker in output for marker in DENIED_MARKERS):
         return ""
     return (
