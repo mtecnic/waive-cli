@@ -111,6 +111,8 @@ class ToolContext:
     terminal: Any = None
     #: The MCP manager, for `mcp_resources` (servers' resources and prompts).
     mcp: Any = None
+    #: Language servers for `code_intel` beyond Python and JS/TS (`file/lsp.py`).
+    lsp: Any = None
     todos: Any = None
     memory: Any = None
     session_store: Any = None

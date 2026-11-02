@@ -520,6 +520,21 @@ _DEFAULT_ALLOW: tuple[str, ...] = (
 )
 
 
+class LanguageServerConfig(BaseModel):
+    name: str
+    command: list[str]
+    suffixes: list[str]
+    language: str = ""
+
+
+class CodeIntelConfig(BaseModel):
+    #: Extra language servers for `code_intel`, tried before the built-in list
+    #: (`file/lsp.DEFAULT_SERVERS`). Each runs over stdio, e.g.
+    #: `{name: pyright, command: [pyright-langserver, --stdio], suffixes: [.py]}` --
+    #: though Python and JS/TS are answered without one.
+    servers: list[LanguageServerConfig] = Field(default_factory=list)
+
+
 class CompatConfig(BaseModel):
     """Reading other agents' configuration as ramp's own."""
 
@@ -696,6 +711,7 @@ class Config(BaseModel):
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     compat: CompatConfig = Field(default_factory=CompatConfig)
+    code_intel: CodeIntelConfig = Field(default_factory=CodeIntelConfig)
     skills: SkillConfig = Field(default_factory=SkillConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)

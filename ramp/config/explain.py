@@ -131,6 +131,7 @@ DESCRIPTIONS: dict[str, str] = {
         "shown to the model. From a project .ramp.yaml this needs `ramp trust`."
     ),
     # terminal
+    "code_intel.servers": "Extra language servers for code_intel: a list of {name, command: [...], suffixes: [...], language}, tried before the built-in gopls, rust-analyzer, clangd, jdtls, ruby-lsp, lua and zls.",
     "compat.claude_hooks": "Run Claude Code settings.json hooks too: none (default) · user (~/.claude/settings.json) · user+project (also the project's .claude/settings*.json, which a cloned repository brings). Your own config only.",
     "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
     "sandbox.network": "How the sandbox reaches the network. open (default): it shares the host's network · allowlist (bwrap): each command gets its own network namespace and reaches only sandbox.network_allow through ramp's proxy.",

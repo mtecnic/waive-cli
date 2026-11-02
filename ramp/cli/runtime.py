@@ -359,6 +359,7 @@ class Runtime:
     sandbox_reason: str = field(default="", init=False)
     #: The egress proxy behind `sandbox.network: allowlist`, or None.
     egress: Any = field(default=None, init=False)
+    _lsp: Any = field(default=None, init=False)
     # Scratch directory a running subagent inherits from its parent, by subagent session
     # id. Set by `subagent_runner` around `_run_subagent` and read by `_subagent_loop`,
     # so `_run_subagent` keeps the three-argument shape the tests double it with.
@@ -738,6 +739,8 @@ class Runtime:
             await _shutting_down("sandbox", self.sandbox.close(), 30.0)
         if self.egress is not None:
             await _shutting_down("egress proxy", self.egress.close(), 5.0)
+        if self._lsp is not None:
+            await _shutting_down("language servers", self._lsp.close(), 10.0)
         await _shutting_down("providers", self.providers.aclose(), 10.0)
         await _shutting_down("session store", self.store.close(), 10.0)
         telemetry.current().close()
@@ -984,6 +987,19 @@ class Runtime:
         self._event_sink = sink
 
     # --- per-session objects ---------------------------------------------------------
+
+    def lsp_manager(self) -> Any:
+        """Language servers for `code_intel`, started per server on first use."""
+        if self._lsp is None:
+            from ramp.file.lsp import DEFAULT_SERVERS, LspManager, ServerSpec
+
+            configured = tuple(
+                ServerSpec(s.name, tuple(s.command), tuple(x.lower() for x in s.suffixes), s.language)
+                for s in self.config.code_intel.servers
+                if s.command
+            )
+            self._lsp = LspManager(self.workdir, configured + DEFAULT_SERVERS)
+        return self._lsp
 
     def terminal_for(self, session_id: str) -> TerminalSession:
         if session_id not in self._terminals:
@@ -1421,6 +1437,7 @@ class Runtime:
             file_state=FileStateCache(),
             terminal=self.terminal_for(session_id),
             mcp=self.mcp,
+            lsp=self.lsp_manager(),
             todos=TodoList(),
             memory=self.memory,
             session_store=self.store,

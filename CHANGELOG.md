@@ -15,6 +15,12 @@ behind each entry and the reference it was modelled on.
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
   code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
+- `code_intel` for every language with a language server: an LSP client
+  (`file/lsp.py`) starts gopls, rust-analyzer, clangd, jdtls, ruby-lsp,
+  lua-language-server, zls or a server under `code_intel.servers` on first use, and
+  answers definition, references, rename (WorkspaceEdit applied through the normal
+  write path), and the new `hover` and `symbols` actions -- which Python answers too,
+  through jedi. `diagnostics` reports the server's errors for the files it names.
 - `ramp acp`: the Agent Client Protocol on stdio, for Zed, JetBrains and VS Code ACP
   clients -- sessions (new and load, with history replayed), streamed message and
   thought chunks, tool calls with kind and location, the todo list as a plan,

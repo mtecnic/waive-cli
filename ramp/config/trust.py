@@ -55,6 +55,8 @@ log = get_logger(__name__)
 #: Dotted keys a project config may only set once the directory is trusted.
 GATED_KEYS: tuple[str, ...] = (
     "hooks",
+    # A language server is a program ramp starts; a project's list waits for trust.
+    "code_intel",
     "skills.paths",
     "providers",
     "archive",

@@ -102,6 +102,33 @@ def references(project_root: Path, path: Path, line: int, column: int) -> list[L
     return [loc for name in names if (loc := _location(name)) is not None]
 
 
+def hover(project_root: Path, path: Path, line: int, column: int) -> str:
+    """The signature and docstring jedi knows for the name at this position."""
+    script = _script(path, project_root)
+    parts: list[str] = []
+    for name in script.help(line, column)[:3]:
+        signature = ", ".join(s.to_string() for s in name.get_signatures()) if name.type in ("function", "class") else ""
+        head = signature or f"{name.type} {name.full_name or name.name}"
+        doc = name.docstring(raw=True).strip()
+        parts.append(head + (f"\n\n{doc}" if doc else ""))
+    return "\n\n---\n\n".join(parts)
+
+
+def symbols(project_root: Path, path: Path) -> list[tuple[str, str, int]]:
+    """The file's definitions, nested names dotted: (name, kind, line)."""
+    script = _script(path, project_root)
+    out: list[tuple[str, str, int]] = []
+    for name in script.get_names(all_scopes=True, definitions=True):
+        if name.type not in ("class", "function", "module", "statement") or name.line is None:
+            continue
+        if name.type == "statement" and name.parent().type != "module":
+            continue
+        parent = name.parent()
+        prefix = f"{parent.name}." if parent is not None and parent.type == "class" else ""
+        out.append((prefix + name.name, {"statement": "variable"}.get(name.type, name.type), name.line))
+    return out
+
+
 @dataclass(slots=True)
 class RenameProposal:
     """New content per file, plus the diff for the humans."""

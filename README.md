@@ -161,6 +161,13 @@ POSIX terminal.
   connected MCP server offers resources or prompts. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
   `tool.mcp_startup_wait` (3 s). ([mcp](examples/mcp/))
+- **Understands code in any language with a language server.** `code_intel` resolves
+  definitions, references, renames, hover and a file's symbols: Python through jedi and
+  JavaScript/TypeScript through the TypeScript service, with nothing to install, and
+  every other language through whichever LSP server is on PATH -- gopls,
+  rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
+  under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
+  is asked about.
 - **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
   model sees, and extracts the text of PDF, docx, xlsx, pptx and rtf. `@shot.png` in a
   prompt attaches an image. Vision turns disable thinking, because a reasoning model
@@ -706,7 +713,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 92 keys — they fall into 20 groups — and
+`ramp config --explain` describes all 93 keys — they fall into 21 groups — and
 `ramp config --path` prints where the global file lives.
 
 ```yaml
