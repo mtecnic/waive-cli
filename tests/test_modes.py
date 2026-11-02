@@ -608,6 +608,106 @@ class TestAutoModeFromTheDialog:
             assert await asyncio.wait_for(asking, timeout=2) == (False, False)
             assert app.mode is not Mode.AUTO
 
+class TestSwitchingToAutoAnswersWhatIsWaiting:
+    """The reported bug: after turning AUTO on, ramp asked again. Questions queued
+    behind the open one were each still asked under the mode they were raised in, and
+    shift+tab with a dialog up left the dialog standing."""
+
+    @staticmethod
+    def flagged(command: str) -> PermissionRequest:
+        from ramp.permission.findings import Finding, FindingKind
+
+        return PermissionRequest(
+            "bash", command, tool_name="terminal", findings=(Finding(FindingKind.ENV_INJECTION),)
+        )
+
+    async def test_one_auto_answer_settles_every_queued_question(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            asks = [
+                asyncio.create_task(runtime.permission.check_request(self.flagged(f"FOO={n} make")))
+                for n in range(3)
+            ]
+            await pilot.pause()
+            assert isinstance(app.screen, ChoiceDialog)
+            await pilot.press("!")
+            decisions = await asyncio.wait_for(asyncio.gather(*asks), timeout=3)
+            await pilot.pause()
+
+            assert all(d.allowed for d in decisions)
+            assert sum(d.prompted for d in decisions) == 1, "one question, not three"
+            assert not isinstance(app.screen, ChoiceDialog)
+
+    async def test_shift_tab_into_auto_closes_the_open_question(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.mode is Mode.NORMAL
+            asking = asyncio.create_task(runtime.permission.check_request(self.flagged("FOO=1 make")))
+            await pilot.pause()
+            assert isinstance(app.screen, ChoiceDialog)
+
+            await pilot.press("shift+tab")
+            decision = await asyncio.wait_for(asking, timeout=3)
+            await pilot.pause()
+
+            assert app.mode is Mode.AUTO
+            assert decision.allowed
+            assert not isinstance(app.screen, ChoiceDialog)
+
+    async def test_a_catastrophic_question_survives_the_switch(self, runtime: Runtime) -> None:
+        """AUTO asks before deleting a project on purpose; switching to it must not
+        answer that question for the user."""
+        import asyncio
+
+        from ramp.permission.findings import Finding, FindingKind
+        from ramp.tui.dialogs import ChoiceDialog
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            request = PermissionRequest(
+                "bash", "rm -rf .", tool_name="terminal",
+                findings=(Finding(FindingKind.CATASTROPHIC), Finding(FindingKind.DESTRUCTIVE)),
+            )
+            asking = asyncio.create_task(runtime.permission.check_request(request))
+            await pilot.pause()
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert app.mode is Mode.AUTO
+            assert isinstance(app.screen, ChoiceDialog)
+            assert not asking.done()
+
+            await pilot.press("escape")
+            decision = await asyncio.wait_for(asking, timeout=3)
+            assert not decision.allowed
+
+    async def test_auto_mode_is_not_offered_where_it_would_do_nothing(self, runtime: Runtime) -> None:
+        import asyncio
+
+        from textual.widgets import Button
+
+        app = RampApp(runtime)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.set_mode(Mode.AUTO)
+            asking = asyncio.create_task(app._confirm(PermissionRequest("bash", "rm -rf .")))
+            await pilot.pause()
+            ids = {b.id for b in app.screen.query(Button)}
+            assert "choice-auto" not in ids and "choice-yes" in ids
+            await pilot.press("escape")
+            await asyncio.wait_for(asking, timeout=2)
+
+
 class TestPlanModeReachesTheLiveLoop:
     """Plan mode shipped inert, and every existing test passed on the broken code.
 

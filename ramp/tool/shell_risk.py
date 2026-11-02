@@ -41,6 +41,7 @@ from __future__ import annotations
 import fnmatch
 import ipaddress
 import os
+import re
 import shlex
 from collections.abc import Container
 from dataclasses import dataclass
@@ -62,6 +63,21 @@ PROTECTED_ASK = Finding(FindingKind.PROTECTED_PATH, "ask")
 PROTECTED_DENY = Finding(FindingKind.PROTECTED_PATH, "deny")
 ENV_INJECTION = Finding(FindingKind.ENV_INJECTION)
 OPAQUE = Finding(FindingKind.OPAQUE_SHELL)
+CATASTROPHIC = Finding(FindingKind.CATASTROPHIC)
+
+#: Directories whose recursive deletion is never a cleanup: the filesystem root and the
+#: top-level system trees. The workspace, its ancestors, `$HOME` and any git repository
+#: are added per judge (`_Judge._wipes`).
+SYSTEM_ROOTS = frozenset({
+    "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/opt",
+    "/proc", "/root", "/sbin", "/srv", "/sys", "/usr", "/var", "/Applications",
+    "/Library", "/System", "/Users", "/Volumes", "/private",
+})
+#: Branches a forced push, a mirror or a delete may not rewrite unasked.
+PROTECTED_BRANCHES = frozenset({"main", "master", "trunk", "develop", "development", "production", "prod", "stable", "HEAD"})
+#: `find` expression words that do not narrow what is matched: `find . -delete` with
+#: only these deletes everything under its roots.
+FIND_UNFILTERED = frozenset({"-delete", "-depth", "-xdev", "-mount", "-mindepth", "-maxdepth", "-ignore_readdir_race", "-noleaf"})
 
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
 INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby", "php"})
@@ -176,6 +192,9 @@ class _Judge:
         self.home = Path.home()
         self.subst_fetch = False
         self.fetch_context = False
+        #: The directory the segment being judged runs in, for `_find`, which is
+        #: reached from `_peel` before the segment's own cwd is passed anywhere.
+        self.cwd: Path | None = self.workdir
 
     # -- whole commands ----------------------------------------------------------------
 
@@ -225,6 +244,7 @@ class _Judge:
                 if not seg.words:
                     previous = None
                     continue
+                self.cwd = cwd
                 words = self._peel(list(seg.words), depth)
                 # Empty as well as None: a wrapper with nothing after it (`sudo -l`,
                 # a bare `env`, `exec 2>/dev/null`) peels to no words, and indexing
@@ -349,6 +369,17 @@ class _Judge:
         rest = words[1:]
         if "-delete" in rest:
             self.found.add(DESTRUCTIVE)
+            roots: list[str] = []
+            for word in rest:
+                if word.startswith(("-", "(", "!")):
+                    break
+                roots.append(word)
+            expression = rest[len(roots) :]
+            unfiltered = all(
+                w in FIND_UNFILTERED or w.isdigit() for w in expression
+            )
+            if unfiltered and any(self._wipes(r, self.cwd) for r in roots or ["."]):
+                self.found.add(CATASTROPHIC)
         for flag in ("-exec", "-execdir", "-ok", "-okdir"):
             while flag in rest:
                 start = rest.index(flag) + 1
@@ -377,12 +408,19 @@ class _Judge:
 
         # -- destructive --
         if program == "rm":
-            if any(_has_short(f, "rR") or f == "--recursive" for f in flags) or any(
+            recursive = any(_has_short(f, "rR") or f == "--recursive" for f in flags)
+            if recursive or any(
                 op in ("/", "~", ".", "..") or _globby(op) or op.endswith("/*") for op in operands
             ):
                 self.found.add(DESTRUCTIVE)
+            if (recursive and any(self._wipes(op, cwd) for op in operands)) or "--no-preserve-root" in flags:
+                self.found.add(CATASTROPHIC)
         elif program == "rmdir" or program in ("mkfs", "wipefs", "shred", "fdisk", "parted", "sfdisk", "truncate") or program.startswith("mkfs."):
             self.found.add(DESTRUCTIVE)
+            if program in ("mkfs", "wipefs") or program.startswith("mkfs.") or (
+                program in ("shred", "fdisk", "parted", "sfdisk") and any(op.startswith("/dev/") for op in operands)
+            ):
+                self.found.add(CATASTROPHIC)
         elif program in ("chmod", "chown", "chgrp"):
             if any(_has_short(f, "R") or f == "--recursive" for f in flags) or (
                 program == "chmod" and operands and operands[0] in ("777", "666", "o+w", "a+w", "a+rwx")
@@ -391,6 +429,8 @@ class _Judge:
         elif program == "dd":
             if any(w.startswith("of=") for w in words):
                 self.found.add(DESTRUCTIVE)
+            if any(w.startswith("of=/dev/") and not w.startswith(("of=/dev/null", "of=/dev/std", "of=/dev/fd/")) for w in words):
+                self.found.add(CATASTROPHIC)
         elif program in ("kill", "pkill", "killall"):
             if ("-9" in flags or "-KILL" in flags or "-SIGKILL" in flags) and (
                 program != "kill" or "-1" in words
@@ -413,6 +453,9 @@ class _Judge:
         elif program == "docker":
             if operands[:1] == ["push"] or operands[:2] == ["compose", "push"]:
                 self.found.add(PUBLISHES)
+            if operands[:2] == ["system", "prune"] and "--volumes" in flags and any(f in ("-a", "--all") or _has_short(f, "a") for f in flags):
+                self.found.add(DESTRUCTIVE)
+                self.found.add(CATASTROPHIC)
             if operands[:1] and operands[0] in CREDENTIAL_PROGRAMS["docker"]:
                 self.found.add(PROTECTED_DENY)
         elif program in ("scp", "rsync", "sftp"):
@@ -421,9 +464,17 @@ class _Judge:
         elif program == "kubectl":
             if operands[:1] and operands[0] in ("apply", "delete", "rollout", "patch", "scale"):
                 self.found.add(PUBLISHES)
-        elif program == "terraform":
+            if operands[:1] == ["delete"] and len(operands) > 1 and operands[1].split("/", 1)[0] in ("ns", "namespace", "namespaces"):
+                self.found.add(CATASTROPHIC)
+        elif program in ("terraform", "tofu", "terragrunt"):
             if operands[:1] and operands[0] in ("apply", "destroy"):
                 self.found.add(PUBLISHES)
+            if operands[:1] == ["destroy"] or (operands[:1] == ["apply"] and "-destroy" in flags):
+                self.found.add(CATASTROPHIC)
+        elif program == "glab":
+            if operands[:2] in (["repo", "delete"], ["project", "delete"]):
+                self.found.add(PUBLISHES)
+                self.found.add(CATASTROPHIC)
         elif program == "curl":
             if (
                 any(f in flags for f in ("-d", "-F", "-T", "--json", "--upload-file", "--form"))
@@ -440,6 +491,9 @@ class _Judge:
                 )
             ) and not _loopback_only(operands):
                 self.found.add(PUBLISHES)
+        elif program == "aws" and operands[:2] == ["s3", "rb"]:
+            self.found.add(PUBLISHES)
+            self.found.add(CATASTROPHIC)
         elif program in ("pip", "pip3", "pipx", "uv"):
             verb = operands[:2] if program == "uv" else operands[:1]
             if verb and verb[-1] == "install":
@@ -486,13 +540,20 @@ class _Judge:
         operands = [w for w in after if not w.startswith("-")]
         if (sub == "reset" and any(f in ("--hard", "--merge", "--keep") or (f.startswith("--h") and "--hard".startswith(f)) for f in flags)) or (sub == "clean" and any(_has_short(f, "fdx") for f in flags) and not any(f in ("-n", "--dry-run") for f in flags)) or (sub == "checkout" and ("--" in after or "." in operands)) or (sub == "restore" and "--staged" not in flags and "-S" not in flags) or (sub == "branch" and ("-D" in flags or ("-d" in flags and any(f in ("-f", "--force") for f in flags)))):
             self.found.add(DESTRUCTIVE)
+            if sub == "clean" and _wipes_ignored(flags) and not _pathspec(after):
+                # Untracked *and* ignored files, repository-wide: `.env`, local config,
+                # data no commit and no checkpoint (`git add -A` skips ignored) holds.
+                self.found.add(CATASTROPHIC)
         elif sub == "push":
-            if "--dry-run" not in flags and "-n" not in flags:
+            dry = "--dry-run" in flags or "-n" in flags
+            if not dry:
                 self.found.add(PUBLISHES)
             if any(f in ("--force", "-f", "--force-with-lease", "--delete", "-d") or f.startswith("--force") for f in flags) or any(
                 op.startswith(":") or ":" in op for op in operands[1:]
             ):
                 self.found.add(DESTRUCTIVE)
+            if not dry and self._rewrites_protected_branch(flags, operands, cwd):
+                self.found.add(CATASTROPHIC)
         elif (sub == "stash" and operands[:1] in (["drop"], ["clear"])) or (sub == "reflog" and operands[:1] == ["expire"]) or (sub == "gc" and any(f.startswith("--prune") for f in flags)) or sub == "filter-branch":
             self.found.add(DESTRUCTIVE)
         elif sub == "send-email":
@@ -512,11 +573,15 @@ class _Judge:
             "pr": {"create", "merge", "close", "edit", "comment", "review", "ready"},
             "issue": {"create", "close", "edit", "comment"},
             "release": {"create", "upload", "delete"},
-            "repo": {"create", "delete", "fork", "edit", "sync"},
+            "repo": {"create", "delete", "fork", "edit", "sync", "archive"},
             "workflow": {"run"},
             "secret": {"set"},
             "variable": {"set"},
         }
+        if (group, verb) in (("repo", "delete"), ("repo", "archive")) or (
+            group == "api" and _method(words) == "DELETE" and any(_names_a_repo(op) for op in operands[1:])
+        ):
+            self.found.add(CATASTROPHIC)
         if verb in publishing.get(group, set()):
             self.found.add(PUBLISHES)
         if group == "api":
@@ -597,6 +662,71 @@ class _Judge:
             return None
         return cwd / path
 
+    def _wipes(self, operand: str, cwd: Path | None) -> bool:
+        """Whether removing ``operand`` recursively would delete a whole project:
+        the workspace or a directory above it, a git repository or its `.git`,
+        `$HOME`, or a system root. A glob counts by the directory it empties
+        (`rm -rf *` at the workspace root), and an operand that is nothing but a
+        variable (`rm -rf "$DIR"`) counts too -- an empty or unexpected value is how
+        whole trees go."""
+        operand = _unquoted(operand)
+        if not operand:
+            return False
+        if _bare_variable(operand):
+            return True
+        if _globby(operand):
+            head, _, tail = operand.rpartition("/")
+            if _globby(head) or not tail or not _globby(tail):
+                return False
+            operand = head or "."
+        if operand == "~" or operand.startswith("~/"):
+            target = self.home / operand[2:] if operand != "~" else self.home
+        else:
+            pinned = self._pin(operand, cwd)
+            if pinned is None:
+                return False
+            target = pinned
+        resolved = os.path.normpath(os.path.abspath(target))
+        if resolved in SYSTEM_ROOTS or resolved == os.path.normpath(str(self.home)):
+            return True
+        workdir = os.path.normpath(os.path.abspath(self.workdir))
+        if workdir == resolved or workdir.startswith(resolved.rstrip("/") + "/"):
+            return True
+        if os.path.basename(resolved) == ".git":
+            return True
+        try:
+            return os.path.exists(os.path.join(resolved, ".git"))
+        except (OSError, ValueError):
+            return False
+
+    def _rewrites_protected_branch(self, flags: list[str], operands: list[str], cwd: Path | None) -> bool:
+        """`git push` that force-rewrites, deletes or mirrors a default-like branch."""
+        if "--mirror" in flags:
+            return True
+        force = any(f in ("--force", "-f") or f.startswith("--force") for f in flags)
+        delete = any(f in ("--delete", "-d") for f in flags)
+        refspecs = operands[1:]
+        if not refspecs:
+            if not force:
+                return False
+            branch = _current_branch(cwd or self.workdir)
+            return branch is None or _protected_branch(branch)
+        for spec in refspecs:
+            plus = spec.startswith("+")
+            spec = spec.lstrip("+")
+            if delete or spec.startswith(":"):
+                if _protected_branch(spec.lstrip(":")):
+                    return True
+                continue
+            if not (force or plus):
+                continue
+            target = spec.split(":", 1)[1] if ":" in spec else spec
+            if target == "HEAD" and ":" not in spec:
+                target = _current_branch(cwd or self.workdir) or "HEAD"
+            if _protected_branch(target):
+                return True
+        return False
+
     def _chdir(self, words: list[str], cwd: Path | None) -> Path | None:
         operands = [w for w in words[1:] if not w.startswith("-")]
         if not operands:
@@ -622,6 +752,60 @@ class _Judge:
 
 
 # -- helpers -----------------------------------------------------------------------------
+
+
+def _bare_variable(operand: str) -> bool:
+    """`$X`, `${X}`, `$X/`, `$X/*`: a path that is entirely a variable's value."""
+    return re.fullmatch(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(/\*?)?", operand) is not None
+
+
+def _protected_branch(ref: str) -> bool:
+    name = ref.removeprefix("refs/heads/")
+    return name in PROTECTED_BRANCHES or name.startswith(("release/", "release-"))
+
+
+def _current_branch(directory: Path) -> str | None:
+    """The branch checked out in ``directory``'s repository, read from `HEAD` without
+    running git. None when it cannot be told (detached, no repository)."""
+    here = Path(os.path.abspath(directory))
+    for candidate in (here, *here.parents):
+        dot_git = candidate / ".git"
+        try:
+            if dot_git.is_file():
+                text = dot_git.read_text(errors="replace").strip()
+                if not text.startswith("gitdir:"):
+                    return None
+                git_dir = Path(text.split(":", 1)[1].strip())
+                if not git_dir.is_absolute():
+                    git_dir = candidate / git_dir
+            elif dot_git.is_dir():
+                git_dir = dot_git
+            else:
+                continue
+            head = (git_dir / "HEAD").read_text(errors="replace").strip()
+        except (OSError, ValueError):
+            return None
+        return head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
+    return None
+
+
+def _wipes_ignored(flags: list[str]) -> bool:
+    """`git clean` forcing removal of directories *and* ignored files (`-fdx`)."""
+    letters = "".join(f[1:] for f in flags if f.startswith("-") and not f.startswith("--"))
+    force = "f" in letters or "--force" in flags
+    return force and "d" in letters and "x" in letters
+
+
+def _pathspec(after: list[str]) -> bool:
+    """Whether a git subcommand's arguments name any path to limit it."""
+    if "--" in after:
+        return bool(after[after.index("--") + 1 :])
+    return any(not w.startswith("-") for w in after)
+
+
+def _names_a_repo(endpoint: str) -> bool:
+    """`repos/OWNER/NAME` itself -- the endpoint a DELETE removes a repository at."""
+    return re.fullmatch(r"/?repos/[^/\s]+/[^/\s]+/?", endpoint) is not None
 
 
 def _basename(word: str) -> str:

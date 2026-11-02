@@ -371,7 +371,7 @@ DEFAULT_PROTECTED_GUARDED: tuple[str, ...] = (
 #: `ramp.permission` (config is the leaf). A test asserts this matches `FindingKind`.
 FINDING_KINDS: tuple[str, ...] = (
     "destructive", "publishes", "fetches_and_executes", "protected_path",
-    "env_injection", "opaque_shell",
+    "env_injection", "opaque_shell", "catastrophic",
 )
 
 
@@ -379,9 +379,13 @@ class PermissionConfig(BaseModel):
     mode: PermissionMode = "dev"
     rules: list[PermissionRuleConfig] = Field(default_factory=list)
     # Shell-risk findings that run without asking even where the policy is `auto`.
-    # Empty means every finding asks, and an unattended run refuses it. `all` accepts
+    # Empty means every finding asks -- except in AUTO mode, which asks only for
+    # `catastrophic` and `protected_path` (`permission.findings.AUTO_ASKS`). `all` accepts
     # every ask-tier finding; the deny tier (pinned secret access) is never accepted.
     accept_findings: list[str] = Field(default_factory=list)
+    # Restore the TUI's last mode per workspace on the next launch (never plan mode,
+    # and never over an explicit --auto/--safe/--plan). Off: a mode is per session.
+    remember_mode: bool = False
 
     @field_validator("accept_findings")
     @classmethod

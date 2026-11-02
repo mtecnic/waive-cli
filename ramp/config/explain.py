@@ -62,14 +62,16 @@ DESCRIPTIONS: dict[str, str] = {
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
     # permission
-    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
+    "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask, except before deleting a whole project, repo, home or disk · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
     "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `ramp trust`.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     "permission.accept_findings": (
-        "Shell-risk findings that run without asking, even in auto mode: destructive, "
-        "publishes, fetches_and_executes, protected_path, env_injection, opaque_shell, "
-        "or all. Empty means every finding asks, and an unattended run refuses it."
+        "Shell-risk findings that run without asking: destructive, publishes, "
+        "fetches_and_executes, protected_path, env_injection, opaque_shell, catastrophic, "
+        "or all. Empty means every finding asks in safe/dev; auto mode already runs every "
+        "finding except catastrophic and protected_path."
     ),
+    "permission.remember_mode": "Reopen the TUI in the last mode you chose for this workspace (never plan mode, never over --auto/--safe/--plan). Off by default.",
     "permission.protect": (
         "Extra protected paths as globs or ~-anchored paths. Matches are refused for "
         "reading and writing by every tool and in shell commands, in every mode."

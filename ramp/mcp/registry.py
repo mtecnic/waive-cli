@@ -90,6 +90,12 @@ class MCPTool(ToolBase[BaseModel]):
             f"{client.config.name}_{spec.name}_Input", spec.input_schema
         )
 
+    def resource_for(self, args: BaseModel) -> str | None:
+        # Keyed by server and tool. With no resource, "Always this" on one MCP call
+        # stored `("bash", None)` -- a blanket grant that also let every unflagged
+        # terminal command through unasked for the rest of the session.
+        return f"mcp:{self.client.config.name}/{self.spec.name}"
+
     async def run(self, args: BaseModel, context: ToolContext) -> ToolResult:
         payload = args.model_dump(exclude_none=True)
         text = await self.client.call(self.spec.name, payload)

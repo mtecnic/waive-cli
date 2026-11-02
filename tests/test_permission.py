@@ -230,20 +230,44 @@ class TestFindings:
         assert [r.resource for r in handler.seen] == ["git push"]
         assert "publishes" in (handler.seen[0].prompt_detail or "")
 
-    async def test_auto_asks_for_findings_by_default(self) -> None:
+    @pytest.mark.parametrize(
+        "kinds",
+        [("destructive",), ("publishes",), ("env_injection",), ("opaque_shell",), ("fetches_and_executes",), ("destructive", "publishes")],
+    )
+    async def test_auto_runs_every_ordinary_finding_unasked(self, kinds: tuple[str, ...]) -> None:
+        """AUTO means never ask. It used to turn back into ASK for any finding, so
+        `FOO=1 make`, `> out.txt` and `git push` all prompted after the switch."""
         handler = RecordingHandler(answer=False)
         manager = PermissionManager(PermissionConfig(mode="auto"), handler=handler)
-        decision = await manager.check_request(self.request("destructive"))
+        decision = await manager.check_request(self.request(*kinds))
+        assert decision.allowed and not decision.prompted
+        assert handler.seen == []
+
+    @pytest.mark.parametrize("kinds", [("catastrophic",), ("destructive", "catastrophic"), ("protected_path",)])
+    async def test_auto_still_asks_before_deleting_a_project(self, kinds: tuple[str, ...]) -> None:
+        handler = RecordingHandler(answer=False)
+        manager = PermissionManager(PermissionConfig(mode="auto"), handler=handler)
+        decision = await manager.check_request(self.request(*kinds))
         assert not decision.allowed and decision.policy == "ask"
         assert handler.seen
+        assert kinds[-1] in (handler.seen[0].prompt_detail or "")
+
+    async def test_dev_still_asks_for_findings_a_rule_would_auto_allow(self) -> None:
+        handler = RecordingHandler(answer=False)
+        manager = PermissionManager(
+            PermissionConfig(mode="dev", rules=[PermissionRuleConfig(action="bash", policy="auto")]),
+            handler=handler,
+        )
+        decision = await manager.check_request(self.request("destructive"))
+        assert not decision.allowed and handler.seen
 
     async def test_accept_findings_silences_only_the_listed_kinds(self) -> None:
         handler = RecordingHandler(answer=False)
         manager = PermissionManager(
-            PermissionConfig(mode="auto", accept_findings=["publishes"]), handler=handler
+            PermissionConfig(mode="auto", accept_findings=["catastrophic"]), handler=handler
         )
-        assert (await manager.check_request(self.request("publishes"))).allowed
-        assert not (await manager.check_request(self.request("publishes", "destructive"))).allowed
+        assert (await manager.check_request(self.request("catastrophic"))).allowed
+        assert not (await manager.check_request(self.request("catastrophic", "protected_path"))).allowed
 
     async def test_accept_all_silences_every_ask_tier_finding(self) -> None:
         manager = PermissionManager(

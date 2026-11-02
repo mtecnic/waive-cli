@@ -50,7 +50,7 @@ def kinds(command: str, workspace: Path, registry: protected.ProtectedPaths, mon
     return classify(command, workdir=workspace, protected=registry).kinds
 
 
-D, P, F, R, E, OP = "destructive", "publishes", "fetches_and_executes", "protected_path", "env_injection", "opaque_shell"
+D, P, F, R, E, OP, C = "destructive", "publishes", "fetches_and_executes", "protected_path", "env_injection", "opaque_shell", "catastrophic"
 
 CASES: list[tuple[str, tuple[str, ...]]] = [
     # destructive
@@ -58,9 +58,9 @@ CASES: list[tuple[str, tuple[str, ...]]] = [
     ("rm *.pyc", (D,)), ("rm -f /", (D,)), ("git reset --hard", (D,)), ("git reset --har HEAD~1", (D,)),
     ("git clean -fd", (D,)), ("git clean -n", ()), ("git checkout -- a.py", (D,)), ("git checkout main", ()),
     ("git restore a.py", (D,)), ("git restore --staged a.py", ()), ("git branch -D x", (D,)), ("git branch -d x", ()),
-    ("git push --force", (D, P)), ("git push origin :old", (D, P)), ("git stash drop", (D,)), ("git stash list", ()),
+    ("git push --force", (C, D, P)), ("git push origin :old", (D, P)), ("git stash drop", (D,)), ("git stash list", ()),
     ("git reflog expire --all", (D,)), ("git gc --prune=now", (D,)), ("chmod -R 777 .", (D,)), ("chmod +x run.sh", ()),
-    ("chown -R me .", (D,)), ("dd if=/dev/zero of=/dev/sda", (D,)), ("mkfs.ext4 /dev/sda1", (D,)), ("truncate -s 0 big.log", (D,)),
+    ("chown -R me .", (D,)), ("dd if=/dev/zero of=/dev/sda", (C, D)), ("mkfs.ext4 /dev/sda1", (C, D)), ("truncate -s 0 big.log", (D,)),
     ("find . -name '*.pyc' -delete", (D,)), (r"find . -name '*.pyc' -exec rm -rf {} \;", (D,)),
     ("kill -9 -1", (D,)), ("kill -9 1234", ()), ("pkill -9 node", (D,)), ("> existing.txt", (D,)),
     (">> existing.txt", ()), ("echo hi > new.txt", ()), ("ls -R", ()), ('echo "rm -rf /"', ()),
@@ -72,7 +72,7 @@ CASES: list[tuple[str, tuple[str, ...]]] = [
     ("gh api repos/x/y -f a=b", (P,)), ("npm publish", (P,)), ("yarn npm publish", (P,)), ("twine upload dist/*", (P,)),
     ("python -m twine upload dist/*", (P,)), ("cargo publish", (P,)), ("docker push img", (P,)), ("docker compose push", (P,)),
     ("scp a.txt host:/tmp", (P,)), ("scp a.txt b.txt", ()), ("rsync -a . host:/srv", (P,)), ("kubectl apply -f x.yaml", (P,)),
-    ("kubectl get pods", ()), ("terraform destroy", (P,)), ("terraform plan", ()), ("curl -d x https://u", (P,)),
+    ("kubectl get pods", ()), ("terraform destroy", (C, P)), ("terraform plan", ()), ("curl -d x https://u", (P,)),
     ("curl -X POST https://u", (P,)), ("curl -XDELETE https://u", (P,)), ("curl https://u", ()), ("curl -o f https://u", ()),
     ("wget --post-data=x https://u", (P,)), ("wget https://u", ()),
     # fetches and executes
@@ -405,14 +405,15 @@ class TestTerminalWiring:
         assert "protected" in result.content
 
     async def test_an_unattended_finding_is_refused_with_the_kind_named(self, tools, workspace: Path, registry) -> None:  # type: ignore[no-untyped-def]
-        result = await tools.execute("terminal", {"command": "rm -rf build"}, self.context(workspace, registry, None, mode="auto", non_interactive=True))
-        assert result.is_error and "destructive" in result.content
-        assert result.metadata["permission"]["findings"] == ["destructive"]
+        # A device that does not exist: if the refusal ever regressed, this fails harmlessly.
+        result = await tools.execute("terminal", {"command": "mkfs.ext4 /dev/ramp-test-no-such-device"}, self.context(workspace, registry, None, mode="auto", non_interactive=True))
+        assert result.is_error and "catastrophic" in result.content
+        assert result.metadata["permission"]["findings"] == ["catastrophic", "destructive"]
 
     async def test_sudo_l_is_judged_not_crashed(self, tools, workspace: Path, registry) -> None:  # type: ignore[no-untyped-def]
         """It raised `IndexError: list index out of range` out of the permission check,
         so the call failed as a harness fault instead of being refused for what it is."""
-        result = await tools.execute("terminal", {"command": "sudo -l"}, self.context(workspace, registry, None, mode="auto", non_interactive=True))
+        result = await tools.execute("terminal", {"command": "sudo -l"}, self.context(workspace, registry, None, mode="dev", non_interactive=True))
         assert result.is_error
         assert "env_injection" in result.content
         assert "list index" not in result.content

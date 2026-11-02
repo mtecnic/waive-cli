@@ -550,7 +550,7 @@ def tui(
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     profile: Annotated[str | None, typer.Option("--profile", "-p")] = None,
     plan: Annotated[bool, typer.Option("--plan", help="Start in plan mode")] = False,
-    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt")] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Permission mode: never prompt, except before deleting a whole project, repo or disk")] = False,
     safe: Annotated[bool, typer.Option("--safe", help="Permission mode: confirm changes")] = False,
     tools: Annotated[str | None, typer.Option("--tools", help="Limit toolsets")] = None,
 ) -> None:
@@ -589,9 +589,13 @@ async def _tui(
     runtime = await Runtime.create(
         workdir=workdir, profile=profile, cli_overrides=overrides or None
     )
-    runtime.plan_mode = plan
+    if plan:
+        # Through the one entry path, so plan mode runs on its own preset and approval
+        # lands on --auto/--safe (or the configured mode). Setting the flag alone ran
+        # plan mode over `dev`, the bug `Runtime.enter_plan`'s docstring names.
+        runtime.enter_plan(mode)
     # launch() owns the runtime from here; RampApp.on_unmount closes it.
-    await launch(runtime, model)
+    await launch(runtime, model, restore_mode=mode is None and not plan)
     _report_listeners(runtime)
 
 

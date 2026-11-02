@@ -43,7 +43,9 @@ PERMISSION_PRESETS: dict[PermissionMode, dict[str, PermissionPolicy]] = {
         "edit": "auto",
         "write": "auto",
         "bash": "auto",
-        "delete": "ask",
+        # A file deleted inside the workspace is in the turn's checkpoint; AUTO's
+        # "never ask" means it. Whole-tree deletion is the shell's `catastrophic`.
+        "delete": "auto",
         "external_directory": "auto",
         "network": "auto",
     },

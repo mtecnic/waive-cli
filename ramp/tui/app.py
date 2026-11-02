@@ -74,6 +74,9 @@ class PendingAsk:
     #: ever used, which is all a ModalScreen promises, so the result type is not this
     #: registry's business.
     dialog: ModalScreen[Any] | None = None
+    #: The permission question this is, when it is one: a mode change re-asks the
+    #: manager whether it still needs an answer (`_settle_moot_permission_asks`).
+    request: PermissionRequest | None = None
 
 
 class StatusBar(Widget):
@@ -337,8 +340,13 @@ class RampApp(App[None]):
         Binding("ctrl+d", "quit", "Quit", priority=True),
     ]
 
-    def __init__(self, runtime: Runtime, model_ref: str | None = None) -> None:
+    def __init__(
+        self, runtime: Runtime, model_ref: str | None = None, *, restore_mode: bool = False
+    ) -> None:
         super().__init__()
+        #: Whether to reopen in the workspace's remembered mode (`mode_memory`): only
+        #: when the launch named no mode of its own.
+        self.restore_mode = restore_mode
         # Register before mount, and assign by *name* -- passing the Theme object raises
         # InvalidThemeError. Everything else follows from it: the palette derives its
         # greys from $foreground and its accent from $primary.
@@ -502,6 +510,7 @@ class RampApp(App[None]):
         self.actor = actor
         self.loop = loop
         self.session_id = session.id
+        await self._restore_remembered_mode()
         self.apply_density()
         self.refresh_status()
         self._session_label = f"{_shorten(self.runtime.workdir)} · session {session.id[:8]}"
@@ -891,7 +900,48 @@ class RampApp(App[None]):
 
         if announce:
             await self.write(f"{spec.badge}  {spec.summary}")
+        self._settle_moot_permission_asks()
+        if self.runtime.config.permission.remember_mode and not spec.plan:
+            from ramp.tui import mode_memory
+
+            mode_memory.save(self.runtime.paths.root, self.runtime.workdir, mode.value)
         self.refresh_status()
+
+    async def _restore_remembered_mode(self) -> None:
+        if not (self.restore_mode and self.runtime.config.permission.remember_mode):
+            return
+        if self.runtime.plan_mode:
+            return
+        from ramp.tui import mode_memory
+
+        name = mode_memory.load(self.runtime.paths.root, self.runtime.workdir)
+        remembered = modes.resolve(name) if name else None
+        if remembered is None or remembered is modes.Mode.PLAN or remembered is self.mode:
+            return
+        await self.set_mode(remembered, announce=False)
+        await self.write(f"{modes.spec_for(remembered).badge}  restored from your last session here")
+
+    def _settle_moot_permission_asks(self) -> None:
+        """Answer "yes" to every open permission question the new mode would not ask.
+
+        shift+tab works while a dialog is up, and the dialog's own "Auto mode" button
+        turns the dial too; either way the question on screen -- and the ones stacked
+        behind it -- used to stay, each still needing an answer the user had just
+        given by switching to AUTO.
+        """
+        permission = self.runtime.permission
+        for ask in list(self._pending_asks):
+            if ask.request is None or ask.future.done():
+                continue
+            if not permission.would_allow(ask.request):
+                continue
+            # `dismiss` pops the *top* screen, whichever it is, so only the dialog on
+            # top is closed. The manager shows one permission question at a time, so
+            # that is the usual case; one buried under another modal is answered
+            # (its waiter runs) and closes as a no-op when it surfaces.
+            if ask.dialog is not None and ask.dialog.is_running and self.screen is ask.dialog:
+                ask.dialog.dismiss("yes")
+            self._settle(ask, "yes")
 
     async def action_undo(self) -> None:
         # Worker for the same reason as on_submit: /undo opens a confirm dialog.
@@ -903,11 +953,25 @@ class RampApp(App[None]):
     # --- prompting ------------------------------------------------------------------
 
     async def _confirm(self, request: PermissionRequest) -> tuple[bool, bool]:
+        permission = self.runtime.permission
+        detail = request.prompt_detail or ""
+        choices = PERMISSION_CHOICES
+        if permission.mode == "auto" or self.runtime.plan_mode:
+            # Already AUTO: the button would change nothing, and this question is one
+            # AUTO asks on purpose. In plan mode it would leave planning with no plan
+            # approved -- `exit_plan` is the way out of plan mode.
+            choices = tuple(c for c in PERMISSION_CHOICES if c.value != "auto")
+        if permission.mode == "auto" and request.findings:
+            detail = (
+                f"{detail}\nAUTO never asks except before deleting a whole project, "
+                "repository, home directory or disk, or touching a secret it cannot pin."
+            ).strip()
         answer = await self._choose(
             f"Allow {styled('accent', safe(request.describe()))}?",
-            PERMISSION_CHOICES,
-            detail=request.detail or "",
+            choices,
+            detail=detail,
             escape_value="no",
+            request=request,
         )
 
         if answer == "auto":
@@ -929,6 +993,7 @@ class RampApp(App[None]):
         *,
         detail: str = "",
         escape_value: str = "",
+        request: PermissionRequest | None = None,
     ) -> str:
         """Put a question on screen as a modal and await the answer.
 
@@ -942,7 +1007,7 @@ class RampApp(App[None]):
         dialog = ChoiceDialog(
             question, choices, detail=detail, escape_value=escape_value
         )
-        ask = PendingAsk(text=question, future=future, dialog=dialog)
+        ask = PendingAsk(text=question, future=future, dialog=dialog, request=request)
         self._pending_asks.append(ask)
 
         def answered(value: str | None) -> None:
@@ -1687,5 +1752,7 @@ def _context_text(complete: ev.TurnComplete) -> str:
     return f"{marker}{pct:.0f}%"
 
 
-async def launch(runtime: Runtime, model_ref: str | None = None) -> None:
-    await RampApp(runtime, model_ref).run_async()
+async def launch(
+    runtime: Runtime, model_ref: str | None = None, *, restore_mode: bool = False
+) -> None:
+    await RampApp(runtime, model_ref, restore_mode=restore_mode).run_async()

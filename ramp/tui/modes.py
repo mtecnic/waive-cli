@@ -78,7 +78,7 @@ SPECS: tuple[ModeSpec, ...] = (
     ModeSpec(
         Mode.AUTO,
         "AUTO",
-        "never ask — edits and commands both run unattended",
+        "never ask — except before deleting a whole project, repo, home or disk",
         permission="auto",
         plan=False,
         role="warning",
