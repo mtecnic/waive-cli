@@ -71,7 +71,7 @@ class ProtectedPaths:
             )
         if tier == "guarded" and mode == "write":
             return (
-                "that is a protected file -- git internals, ramp's own configuration, "
+                "that is a protected file -- git internals, Waive's own configuration, "
                 "or a shell startup file -- and tools may read it but never write it. "
                 "Tell the user what should change there. (permission.unprotect widens "
                 "this.)"

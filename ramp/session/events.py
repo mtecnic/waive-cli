@@ -1,7 +1,7 @@
 """Typed session events (ARCH.md §4).
 
 The agent loop publishes; the UI subscribes. Nothing in the loop imports the TUI, and
-nothing in the TUI drives the loop -- that decoupling is what lets ramp run headless,
+nothing in the TUI drives the loop -- that decoupling is what lets waive run headless,
 under cron, or behind a TUI without changing the loop.
 """
 

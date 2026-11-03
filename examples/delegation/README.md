@@ -38,7 +38,7 @@ A change split across two files. Each subagent works in its own worktree and bot
 diffs land in your tree.
 
 ```bash run id=split
-ramp run "rename helper to double in alpha.py and beta.py, one subagent each"
+waive run "rename helper to double in alpha.py and beta.py, one subagent each"
 ```
 
 ```text output id=split
@@ -50,7 +50,7 @@ Investigation is the same tool with `write` left off. Nothing is isolated becaus
 nothing is written: the subagent reads in your directory and answers.
 
 ```bash run id=investigate
-ramp run "where is the doubling logic, and do the two modules agree?"
+waive run "where is the doubling logic, and do the two modules agree?"
 ```
 
 ```text output id=investigate
@@ -61,7 +61,7 @@ ramp run "where is the doubling logic, and do the two modules agree?"
 investigating — but `write=true` is refused there by the tool itself.
 
 ```bash run id=plan
-ramp run --plan "rename helper to double in alpha.py and beta.py"
+waive run --plan "rename helper to double in alpha.py and beta.py"
 ```
 
 ```text output id=plan
@@ -76,12 +76,12 @@ files are in the parent's own tree to read.
 
 The worktree is removed in a `finally`, including on timeout and cancellation — a
 stranded one makes every later delegation with the same name fail. Build artefacts
-never travel back: the changed-file list is filtered through ramp's ignore rules,
+never travel back: the changed-file list is filtered through Waive's ignore rules,
 because a `.pyc` written when a subagent imported a module to check its work once
 made `git apply` reject the whole patch, taking a good one-line edit with it.
 
 Subagents get no checkpointer. The parent checkpoints before the `delegate` call, so
-`ramp undo` undoes the delegation as a unit rather than one subagent of it.
+`waive undo` undoes the delegation as a unit rather than one subagent of it.
 
 The configuration this example ships:
 
@@ -119,7 +119,7 @@ Watch what the subagents are doing while they run — the TUI folds each one's a
 into its own line:
 
 ```bash doc reason=interactive
-ramp tui
+waive tui
 ```
 
 Verified by `test_two_subagents_on_separate_files_both_land`,

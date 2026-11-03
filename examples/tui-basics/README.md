@@ -8,7 +8,7 @@ tested-by: tests/examples/test_tui_basics.py
 
 ## What
 
-`ramp tui` opens the interactive interface. It is not a second program: the TUI and the
+`waive tui` opens the interactive interface. It is not a second program: the TUI and the
 headless renderer consume the same typed event stream from the same session actor, over
 the same configuration, so anything you can see in one you can see in the other.
 
@@ -20,7 +20,7 @@ consecutive calls of the same kind folds into one entry. Failures never fold.
 
 ## Files
 
-None. The TUI reads `~/.ramp/config.yaml` exactly as `ramp run` does; there is nothing
+None. The TUI reads `~/.ramp/config.yaml` exactly as `waive run` does; there is nothing
 to configure that is specific to it.
 
 ## Run
@@ -32,7 +32,7 @@ characters. 18 rows on a default configuration; the elisions below stand for
 the rows this page does not repeat:
 
 ```bash run id=tools
-ramp tools
+waive tools
 ```
 
 ```text output id=tools
@@ -51,7 +51,7 @@ todo            planning  none        Track a multi-step task
 write_file      file      write       Create a new file or completely replace
 ```
 
-The count is not a claim about ramp in general: `ramp tools` prints what the registry
+The count is not a claim about Waive in general: `waive tools` prints what the registry
 makes *available*, so a withheld toolset (plan mode) or a connected MCP server changes
 it. The test asserts the printed rows against `runtime.registry.available()` and the
 number in the sentence above against the same list.
@@ -59,18 +59,18 @@ number in the sentence above against the same list.
 A prompt answered headlessly creates the same kind of session the TUI creates:
 
 ```bash run id=ask
-ramp run --quiet "name the file this project keeps its architecture in"
+waive run --quiet "name the file this project keeps its architecture in"
 ```
 
 ```text output id=ask
 ARCH.md holds the specification.
 ```
 
-`/sessions` in the TUI lists what `ramp sessions` lists, newest first, with the message
+`/sessions` in the TUI lists what `waive sessions` lists, newest first, with the message
 count each one holds:
 
 ```bash run id=sessions
-ramp sessions
+waive sessions
 ```
 
 ```text output id=sessions
@@ -108,7 +108,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /init [notes] | /init write Draft a project instruction file for this repo
 /last                  Reprint the last run of tool output in full
 /memory [add|forget]   Show, add or forget facts
-/mode [name]           How much ramp may do without asking (shift+tab cycles)
+/mode [name]           How much waive may do without asking (shift+tab cycles)
 /model [ref | host[:port]] Scan, choose and assign models — everything in one screen
 /plan [off|done]       Toggle plan mode (investigate only)
 /processes [log|kill <id>] Background processes the agent started
@@ -125,7 +125,7 @@ from the dispatch table, so the list cannot drift from what exists:
 
 Two of these are one dial rather than two. Permission mode and plan mode are separate
 switches internally, but the badge shows a single answer to a single question -- how
-much may ramp do unasked -- and shift+tab cycles it from least to most autonomous,
+much may Waive do unasked -- and shift+tab cycles it from least to most autonomous,
 wrapping at the safe end rather than one keystroke past AUTO.
 
 `/model` takes a ref (`lan/Qwen3.8-27B-NVFP4`) or an address (`192.0.2.42`, optionally
@@ -135,7 +135,7 @@ and borrows the choice for this session only; nothing is written to the config.
 ## Variations
 
 ```bash doc reason=interactive
-ramp tui --dir ~/code/myproject --plan
+waive tui --dir ~/code/myproject --plan
 ```
 
 `--plan` starts in plan mode: the agent investigates and writes nothing. `--safe` and

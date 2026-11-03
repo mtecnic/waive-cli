@@ -242,7 +242,7 @@ class LspClient:
         elif method == "workspace/workspaceFolders":
             reply = {"id": rid, "result": [{"uri": _uri(self.root), "name": self.root.name}]}
         else:
-            reply = {"id": rid, "error": {"code": METHOD_NOT_FOUND, "message": f"ramp does not handle {method}"}}
+            reply = {"id": rid, "error": {"code": METHOD_NOT_FOUND, "message": f"Waive does not handle {method}"}}
         with contextlib.suppress(CodeIntelError):
             await self._write(reply)
 

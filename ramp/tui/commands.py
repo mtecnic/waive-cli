@@ -145,7 +145,7 @@ async def _manage_models(app: RampApp) -> None:
         if not listing:
             await app.write(
                 "[$ramp-warning]no providers configured.[/] "
-                "[$ramp-faint]Run `ramp setup`, or /model <host> to borrow one[/]"
+                "[$ramp-faint]Run `waive setup`, or /model <host> to borrow one[/]"
             )
             return
 
@@ -238,7 +238,7 @@ async def _manage_models(app: RampApp) -> None:
                 for role in outcome.emptied:
                     await app.write(
                         f"[$ramp-warning]{role} has no models left[/] "
-                        f"[$ramp-faint]— `ramp setup`[/]"
+                        f"[$ramp-faint]— `waive setup`[/]"
                     )
                 app.runtime.providers.remove(chosen.provider)
                 refresh = True
@@ -566,7 +566,7 @@ async def _undo(app: RampApp, rest: str) -> None:
 
     record = await app.runtime.store.latest_checkpoint()
     if record is None:
-        await app.write("[$ramp-faint]no checkpoints — ramp has not edited anything[/]")
+        await app.write("[$ramp-faint]no checkpoints — Waive has not edited anything[/]")
         return
 
     result = await preview(app.runtime.store, record, app.runtime.workdir)
@@ -1029,7 +1029,7 @@ async def _goal(app: RampApp, rest: str) -> None:
 
     if "--metric" in rest.split():
         await app.write(
-            "[$ramp-warning]--metric is available from `ramp goal` in the shell; "
+            "[$ramp-warning]--metric is available from `waive goal` in the shell; "
             "the TUI loop supports --turns and --until[/]"
         )
         return
@@ -1163,7 +1163,7 @@ for _command in (
     ),
     Command(
         "mode",
-        "How much ramp may do without asking (shift+tab cycles)",
+        "How much Waive may do without asking (shift+tab cycles)",
         _mode,
         usage="/mode [name]",
     ),

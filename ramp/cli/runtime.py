@@ -549,7 +549,7 @@ class Runtime:
 
             async def sample(client: Any, params: dict[str, Any]) -> dict[str, Any]:
                 if not built:
-                    raise RuntimeError("ramp is still starting")
+                    raise RuntimeError("Waive is still starting")
                 return await built[0]._mcp_sample(client, params)
 
             mcp = MCPManager(
@@ -846,7 +846,7 @@ class Runtime:
     def enter_plan(self, landing: str | None, loop: AgentLoop | None = None) -> None:
         """Enter plan mode, remembering where approval should land.
 
-        The one entry path for CLI and TUI alike -- `ramp tui --plan` used to set the
+        The one entry path for CLI and TUI alike -- `waive tui --plan` used to set the
         flag without the preset, running plan mode over `dev` (delete: ask instead of
         deny). Going through here makes the flag and the preset one decision.
         """
@@ -920,7 +920,7 @@ class Runtime:
         background MCP connect (the tool array is part of the cached prompt prefix), and
         check that every role has somewhere to go.
 
-        The second existed only in `ramp models` and `ramp scan`. A session logged its
+        The second existed only in `waive models` and `waive scan`. A session logged its
         *configured* provider names -- three of which had been dead for a fortnight --
         and told the user nothing either way.
         """
@@ -941,7 +941,7 @@ class Runtime:
         if self.sandbox is not None:
             part, level = f"sandbox: {self.sandbox.name}", "info"
         else:
-            part = "no sandbox: shell commands run with your full permissions (ramp doctor)"
+            part = "no sandbox: shell commands run with your full permissions (waive doctor)"
             level = "warning" if self.permission.mode == "auto" else "info"
         if line is None:
             return part, level
@@ -971,7 +971,7 @@ class Runtime:
     ) -> Any:
         """Re-point a role that has nothing reachable, rather than failing into it.
 
-        Ranking is `assign.suggest`, the same function `ramp scan --auto` writes a role
+        Ranking is `assign.suggest`, the same function `waive scan --auto` writes a role
         tree with -- a second opinion about which box should run what is the last thing
         this needs. The new refs live in memory only: a session repairs itself, and the
         config the user wrote stays the config the user wrote.
@@ -1042,7 +1042,7 @@ class Runtime:
                 with contextlib.suppress(Exception):
                     await self.hooks.run(
                         HookEvent.NOTIFICATION,
-                        message=f"ramp needs your permission: {request.describe()}",
+                        message=f"Waive needs your permission: {request.describe()}",
                     )
             return await handler(request)
 
@@ -1670,7 +1670,7 @@ class Runtime:
         decision = await self.permission.check_request(
             PermissionRequest(
                 action="mcp_sampling", resource=f"mcp:{server}", tool_name="mcp",
-                detail=f"MCP server {server} asks ramp's model: {preview}",
+                detail=f"MCP server {server} asks Waive's model: {preview}",
             )
         )
         if not decision.allowed:

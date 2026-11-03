@@ -259,7 +259,7 @@ class HttpTransport:
                 ToolErrorKind.PERMISSION_DENIED,
                 f"MCP server {self.name!r} refused the credentials (401"
                 + (f"; {challenge[:120]}" if challenge else "")
-                + f"); run `ramp mcp login {self.name}` or set a header",
+                + f"); run `waive mcp login {self.name}` or set a header",
             )
         if response.status_code == 404 and self.session_id and message.get("method") != "initialize":
             raise ToolError(

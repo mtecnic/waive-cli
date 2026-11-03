@@ -82,7 +82,7 @@ def _shell_prelude(b: Block, home: Path) -> None:
     """
     for line in b.body.splitlines():
         tokens = shlex.split(line.strip())
-        if not tokens or tokens[0] == "ramp":
+        if not tokens or tokens[0] in ("waive", "ramp"):
             continue
         assert tokens[0] == "cp" and len(tokens) == 3, f"{b.location}: unhandled step {line!r}"
         source, target = (Path(t.replace("~/.ramp", str(home), 1)) for t in tokens[1:])

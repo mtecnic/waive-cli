@@ -1,4 +1,4 @@
-"""Hosted providers ramp knows by name, so `ramp providers add openrouter` is enough.
+"""Hosted providers ramp knows by name, so `waive providers add openrouter` is enough.
 
 A preset is a URL, a wire and the environment variable the vendor's own tools read.
 The list is short on purpose: an entry here promises the URL is the right base for the

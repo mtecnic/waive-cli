@@ -154,7 +154,7 @@ async def land(
        so every approved plan seeds at least one. The seeded list is also the plan
        note's liveness signal: the note rides every request until the list is done.
     4. The durable record: a ``plans`` row with the landed preset, so a resumed
-       session can restore the live note and `ramp sessions` can show what was agreed.
+       session can restore the live note and `waive sessions` can show what was agreed.
     """
     from ramp.tool.builtin.todo import TodoState
 

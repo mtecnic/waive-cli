@@ -276,7 +276,7 @@ class ToolRegistry:
 
         The plan gate, the plan-only gate, protected paths, the read-only shell and the
         workspace boundary all refuse by raising, so none of them reached the audit and
-        `ramp audit --denied` showed nothing while plan mode was being refused into
+        `waive audit --denied` showed nothing while plan mode was being refused into
         uselessness. A decision that went through `check_request` carries `permission`
         metadata and was already recorded; this is everything else.
         """

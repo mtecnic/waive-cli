@@ -1,6 +1,6 @@
 # The event stream
 
-`ramp run --json`, `ramp goal --json` and `ramp serve` speak newline-delimited JSON: one object per
+`waive run --json`, `waive goal --json` and `waive serve` speak newline-delimited JSON: one object per
 line, each with a `type`. This page is the contract; `tests/test_wire_schema.py` fails when the code
 and this page disagree.
 
@@ -18,15 +18,15 @@ Schema version: 1
 
 ### `session`
 
-First line. Fields: `schema_version`, `session_id`, `model`, `workdir`, `version` (ramp's own), `plan`.
+First line. Fields: `schema_version`, `session_id`, `model`, `workdir`, `version` (Waive's own), `plan`.
 
 ### `attempt`
 
-`ramp run --until`: one per check. Fields: `number`, `passed`, `command`.
+`waive run --until`: one per check. Fields: `number`, `passed`, `command`.
 
 ### `goal_turn`
 
-`ramp goal --json`: one per goal turn. Fields: `number`, `verified`, `text`, `files_changed`, `metric`.
+`waive goal --json`: one per goal turn. Fields: `number`, `verified`, `text`, `files_changed`, `metric`.
 
 ### `summary`
 

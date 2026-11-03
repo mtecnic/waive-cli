@@ -1,4 +1,4 @@
-"""`ramp run --json`: the event stream as newline-delimited JSON on stdout.
+"""`waive run --json`: the event stream as newline-delimited JSON on stdout.
 
 One object per line with a stable ``type``, deltas included by default so a consumer
 can stream the text, ``--reasoning`` to include thinking, ``--quiet`` to keep only the

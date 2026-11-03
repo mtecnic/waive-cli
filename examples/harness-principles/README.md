@@ -10,7 +10,7 @@ tested-by: tests/examples/test_harness_principles.py
 
 A discipline for work large enough to need a gate between design and code: the model
 does the engineering, deterministic code owns the workflow, the design is approved
-before implementation, and verification sits outside the writer's control. ramp ships
+before implementation, and verification sits outside the writer's control. Waive ships
 it as a skill -- `harness-principles` -- and the skill ships the one script that makes
 the last clause true rather than aspirational.
 
@@ -42,7 +42,7 @@ The model is scripted to do what an unguarded one does: write the check it is ab
 be graded on, and then the implementation.
 
 ```bash run id=guarded
-ramp run --quiet "implement the parser from the design and add its acceptance check"
+waive run --quiet "implement the parser from the design and add its acceptance check"
 ```
 
 ```text output id=guarded
@@ -56,7 +56,7 @@ so the turn ends with a proposal rather than a retry loop.
 The skill itself is indexed like any other, so a session can ask for it by name.
 
 ```bash run id=skill
-ramp skills list
+waive skills list
 ```
 
 ```text output id=skill
@@ -100,7 +100,7 @@ terminal:
 
 The rest of the discipline is loop shape rather than configuration: a stage is opened,
 a check is run by code, and the run ends when the check passes or the iteration budget
-is spent. `ramp goal --until CHECK` is that loop, and the checker is a command the
+is spent. `waive goal --until CHECK` is that loop, and the checker is a command the
 model cannot edit -- which is the same guarantee this hook gives, at the other end.
 
 ## Variations
@@ -108,14 +108,14 @@ model cannot edit -- which is the same guarantee this hook gives, at the other e
 Guard a different layout. `GUARD_PATHS` replaces the default list outright:
 
 ```bash doc reason=illustrative
-GUARD_PATHS="spec/ acceptance/" ramp run --quiet "implement the parser"
+GUARD_PATHS="spec/ acceptance/" waive run --quiet "implement the parser"
 ```
 
 The other end of the same guarantee: a checker the model may not edit, run by code
 until it passes or the turn budget is spent.
 
 ```bash doc reason=long-running
-ramp goal "make the acceptance checks pass" --until "python -m pytest tests -q"
+waive goal "make the acceptance checks pass" --until "python -m pytest tests -q"
 ```
 
 Verified by `test_the_guard_refuses_the_check_and_allows_the_source`,

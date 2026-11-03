@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. ramp is small enough to read in a sitting and strict enough that
+Thanks for looking. Waive is small enough to read in a sitting and strict enough that
 the tools will tell you when something drifts; this page is the short version of how
 to work in it.
 

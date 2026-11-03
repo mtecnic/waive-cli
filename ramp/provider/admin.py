@@ -67,7 +67,7 @@ def rows(config: Config, results: dict[str, DiscoveryResult]) -> list[ModelRow]:
 
     A dead provider is a row rather than an omission: "nothing there" and "I did not
     look" are different facts, and a picker that simply drops an endpoint looks exactly
-    like one that never had it configured. `ramp models` already made that choice; this
+    like one that never had it configured. `waive models` already made that choice; this
     is the same list, shaped for a UI.
     """
     chains = {role: config.model.role_chain(role) for role in ROLES}

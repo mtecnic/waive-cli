@@ -1,17 +1,17 @@
-# ramp in GitHub Actions
+# Waive in GitHub Actions
 
-`action.yml` at the root of this repository runs ramp in a workflow. It installs ramp
+`action.yml` at the root of this repository runs Waive in a workflow. It installs Waive
 with `uv`, writes your `~/.ramp/config.yaml` from the `config` input, and runs one of
 three commands. Your model server must be reachable from the runner -- a self-hosted
 runner on the same network as your vLLM or llama.cpp box is the usual setup; a hosted
-provider (`ramp providers add openrouter`) works from GitHub's runners.
+provider (`waive providers add openrouter`) works from GitHub's runners.
 
 ## A task
 
 ```yaml
 - uses: actions/checkout@v4
 - uses: mtecnic/ramp@<commit-sha>
-  id: ramp
+  id: waive
   with:
     prompt: "Update the changelog for the last three commits"
     until: "python -m pytest -q"
@@ -67,10 +67,10 @@ review with an inline comment per finding that names a line.
 
 `fix-ci` runs in `auto` mode by default. With bubblewrap on the runner
 (`sudo apt-get install -y bubblewrap`), the model's commands run sandboxed; GitHub's
-Ubuntu 24.04 images restrict unprivileged user namespaces, so check `ramp doctor`.
+Ubuntu 24.04 images restrict unprivileged user namespaces, so check `waive doctor`.
 
 ## Outputs
 
 `outcome` (`ok` · `error` · `iteration_limit` · `cancelled`), `text` (the final answer,
 or the review as a list), `files-changed` (one per line). The step's exit status is
-ramp's: non-zero on an error, a missed `until`, or a review at or above `fail-on`.
+Waive's: non-zero on an error, a missed `until`, or a review at or above `fail-on`.

@@ -32,7 +32,7 @@ Open a page. `<URL>` is wherever your page is served from; the browser accepts `
 and `https` only, so a local file has to be served rather than opened.
 
 ```bash run id=open
-ramp run -C <DIR> "open <URL> and tell me when it is loaded"
+waive run -C <DIR> "open <URL> and tell me when it is loaded"
 ```
 
 ```text output id=open
@@ -51,7 +51,7 @@ target with the role and name the snapshot printed. The first two return the for
 the title repeats; the third returns the page the form submitted to.
 
 ```bash run id=send
-ramp run -C <DIR> "fill in the form at <URL> and send it"
+waive run -C <DIR> "fill in the form at <URL> and send it"
 ```
 
 ```text output id=send
@@ -92,7 +92,7 @@ the page's console output, which is how a javascript error becomes something the
 can read.
 
 ```bash doc reason=live-model
-ramp run "screenshot https://example.invalid/ and describe the layout"
+waive run "screenshot https://example.invalid/ and describe the layout"
 ```
 
 Verified by `test_opening_a_page_returns_its_accessibility_tree`,

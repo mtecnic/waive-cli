@@ -1,4 +1,4 @@
-"""The ``ramp`` command (ARCH.md entry points)."""
+"""The ``waive`` command (ARCH.md entry points)."""
 
 from __future__ import annotations
 
@@ -52,8 +52,8 @@ from ramp.session.actor import SessionActor
 from ramp.util.log import configure_logging, install_crash_logging
 
 app = typer.Typer(
-    name="ramp",
-    help="Local-first agent harness for coding and systems work.",
+    name="waive",
+    help="Waive: a local-first coding agent for the models you run yourself.",
     no_args_is_help=False,
     add_completion=False,
 )
@@ -130,7 +130,7 @@ def main(
     version: Annotated[bool, typer.Option("--version", help="Show the version")] = False,
 ) -> None:
     if version:
-        console.print(f"ramp {__version__}")
+        console.print(f"waive {__version__}")
         raise typer.Exit
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
@@ -140,9 +140,9 @@ def main(
 def _hint_if_unconfigured() -> None:
     """One line after the help when there is nothing to talk to.
 
-    Bare `ramp` is what someone types first, and the help lists nineteen commands
+    Bare `waive` is what someone types first, and the help lists nineteen commands
     without saying which to run. Guarded because a config that cannot be parsed must
-    still leave `ramp --help` working -- the one command someone reaches for when
+    still leave `waive --help` working -- the one command someone reaches for when
     something is already wrong.
     """
     try:
@@ -150,7 +150,7 @@ def _hint_if_unconfigured() -> None:
     except Exception:  # a broken config is not a reason to break --help
         return
     if not configured:
-        console.print("[yellow]no providers configured yet.[/] Run `ramp setup` first.")
+        console.print("[yellow]no providers configured yet.[/] Run `waive setup` first.")
 
 
 @app.command()
@@ -207,7 +207,7 @@ def run(
 ) -> None:
     """Run the agent on a task, headless.
 
-    With no prompt, reads one from stdin -- so `echo 'fix the tests' | ramp run` works.
+    With no prompt, reads one from stdin -- so `echo 'fix the tests' | waive run` works.
     """
     text = (
         " ".join(prompt) if prompt else (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
@@ -781,7 +781,7 @@ async def _discover(address: str, refresh: bool) -> None:
     # while `ramp providers add` existed and does the probe and the write itself -- so
     # the shortest path ran through a text editor for no reason. Not a `--save` flag
     # here: that would be a second writer for what `providers add` already does.
-    console.print(f"\n[dim]save it:  ramp providers add local --url {result.address}[/]")
+    console.print(f"\n[dim]save it:  waive providers add local --url {result.address}[/]")
 
 
 @app.command()
@@ -909,7 +909,7 @@ async def _scan(
         for result in hosted:
             console.print(
                 f"[dim]{result.address}: hosted, left out of role assignment; route to it "
-                f"with `ramp providers add NAME --role main --model ID` or /model[/]"
+                f"with `waive providers add NAME --role main --model ID` or /model[/]"
             )
     console.print(
         f"\n[green]{len(live)}[/] endpoint(s) across "
@@ -1035,12 +1035,12 @@ def _emit_json(payload: Mapping[str, Any]) -> None:
 
     `--json` output is read by a pipe, and Rich soft-wraps at the console width whenever
     stdout is not a terminal -- which is precisely when the flag is used. Both `ramp
-    usage --json` and `ramp audit --json` split their records across lines at 80
+    usage --json` and `waive audit --json` split their records across lines at 80
     columns, so `jq` failed on output that looked fine on the author's terminal.
     `soft_wrap=True` is the same fix `_say_plain` carries, for the same reason.
 
     It takes a mapping rather than the record itself because the other half of this bug
-    was `row.__dict__` on a `slots=True` dataclass, which has none: `ramp usage --json`
+    was `row.__dict__` on a `slots=True` dataclass, which has none: `waive usage --json`
     exited 1 with an AttributeError. A caller now has to say how its record becomes a
     mapping, and `dataclasses.asdict` is the answer for the slotted ones.
     """
@@ -1172,7 +1172,7 @@ def _offer_prune(config: Config, live: list[Any], assume_yes: bool) -> None:
 
     console.print(f"[green]✓[/] pruned {', '.join(removed) or 'nothing'}")
     for role in sorted(emptied):
-        console.print(f"  [yellow]{role} has no models left[/] — run `ramp setup`")
+        console.print(f"  [yellow]{role} has no models left[/] — run `waive setup`")
 
 
 def _print_inert_keys(config: Config) -> None:
@@ -1190,7 +1190,7 @@ def _print_inert_keys(config: Config) -> None:
     console.print("\n[yellow]set but never read:[/]")
     for finding in findings:
         console.print(f"  [dim]·[/] {finding}")
-    console.print("  [dim]`ramp config migrate` writes the tree and removes them[/]")
+    console.print("  [dim]`waive config migrate` writes the tree and removes them[/]")
 
 
 def _all_refs(config: Config) -> list[str]:
@@ -1258,7 +1258,7 @@ async def _models(show_roles: bool) -> None:
     try:
         results = await runtime.providers.discover_all()
         if not results:
-            console.print("[yellow]no providers configured.[/] Run `ramp setup`.")
+            console.print("[yellow]no providers configured.[/] Run `waive setup`.")
             raise typer.Exit(1)
 
         config = runtime.config
@@ -1291,7 +1291,7 @@ async def _models(show_roles: bool) -> None:
         if not config.model.roles:
             console.print(
                 "\n[dim]derived from model.default/subagent/mechanical -- "
-                "`ramp scan --auto` writes an explicit tree[/]"
+                "`waive scan --auto` writes an explicit tree[/]"
             )
 
         # Before `stale_refs` below, which ends the function with `Exit(1)` -- anything
@@ -1326,8 +1326,8 @@ app.add_typer(model_app, name="model")
 def model_root(ctx: typer.Context) -> None:
     """Every model this machine can reach, and the role each one holds.
 
-    The single entry point, mirroring the TUI's `/model` screen. `ramp models`,
-    `ramp providers add/remove` and `ramp scan` all still work and are what the examples
+    The single entry point, mirroring the TUI's `/model` screen. `waive models`,
+    `waive providers add/remove` and `waive scan` all still work and are what the examples
     and any existing script use -- this is one door, not a demolition.
     """
     if ctx.invoked_subcommand is None:
@@ -1342,7 +1342,7 @@ async def _model_list() -> None:
         results = await runtime.providers.discover_all()
         listing = rows(runtime.config, results)
         if not listing:
-            console.print("[yellow]no providers configured.[/] Run `ramp setup`.")
+            console.print("[yellow]no providers configured.[/] Run `waive setup`.")
             raise typer.Exit(1)
 
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
@@ -1411,7 +1411,7 @@ def model_scan(
     ] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
 ) -> None:
-    """Re-probe the network and assign the roles -- `ramp scan --auto`, from here."""
+    """Re-probe the network and assign the roles -- `waive scan --auto`, from here."""
     _run(_scan(None, None, False, False, True, True, False, yes, prune))
 
 
@@ -1491,7 +1491,7 @@ def _print_untrusted(runtime: Runtime, out: Console = console) -> None:
     more = "…" if len(report.manifest.describe()) > 3 else ""
     out.print(
         f"[yellow]project config not trusted; skipped: {skipped}{more}. "
-        f"Run `ramp trust {report.directory}` to allow it.[/]"
+        f"Run `waive trust {report.directory}` to allow it.[/]"
     )
 
 
@@ -1865,7 +1865,7 @@ def config_migrate(
     chains = {role: refs for role, refs in chains.items() if refs}
     if not chains:
         console.print("[yellow]nothing to migrate[/] — no model is configured at all")
-        console.print("[dim]`ramp scan --auto` finds what this machine can reach[/]")
+        console.print("[dim]`waive scan --auto` finds what this machine can reach[/]")
         raise typer.Exit(1)
 
     # What the file names, not what the model sets: a key present as `null` is still
@@ -2221,7 +2221,7 @@ async def _goal(
         say.print(f"[dim]{outcome.seconds:.0f}s[/]")
         if keeper is not None and keeper.baseline_row_id is not None:
             say.print(
-                f"[dim]back to where the loop started: ramp undo {keeper.baseline_row_id}[/]"
+                f"[dim]back to where the loop started: waive undo {keeper.baseline_row_id}[/]"
             )
         if not outcome.succeeded:
             raise typer.Exit(1)
@@ -2254,7 +2254,7 @@ async def _continue(prompt: str, assume_yes: bool) -> None:
         await runtime.aclose()
 
     if not prompt:
-        console.print('[dim]give it something to do, e.g. `ramp continue "now add tests"`[/]')
+        console.print('[dim]give it something to do, e.g. `waive continue "now add tests"`[/]')
         raise typer.Exit(2)
 
     await _run_agent(prompt, None, latest.id, None, None, assume_yes, False, False)
@@ -2376,11 +2376,11 @@ async def _archive_init(remote: str | None, create: bool) -> None:
         console.print(f"[dim]updated {path}[/]")
 
         console.print(
-            "\n[yellow]This archive is not encrypted.[/] It holds everything ramp has "
+            "\n[yellow]This archive is not encrypted.[/] It holds everything Waive has "
             "seen — files it read, terminal output, anything you pasted. Keep the "
             "remote private."
         )
-        console.print("[dim]next: ramp archive sync[/]")
+        console.print("[dim]next: waive archive sync[/]")
     finally:
         await runtime.aclose()
 
@@ -2418,7 +2418,7 @@ async def _gh_create_repo(root: Path) -> str:
     if code != 0:
         console.print(
             "[yellow]gh is not logged in.[/] Run [bold]gh auth login[/], then "
-            "[bold]ramp archive init[/] again — or set archive.remote by hand."
+            "[bold]waive archive init[/] again — or set archive.remote by hand."
         )
         return ""
 
@@ -2488,7 +2488,7 @@ async def _archive_sync(push: bool | None) -> None:
     runtime = await Runtime.create()
     try:
         if not runtime.config.archive.enabled:
-            console.print("[yellow]archiving is off[/] — ramp archive on")
+            console.print("[yellow]archiving is off[/] — waive archive on")
             raise typer.Exit(1)
 
         result = await runtime.archive_now(push=push)
@@ -2588,8 +2588,8 @@ def providers_list() -> None:
     config = load_config()
     if not config.providers:
         console.print(
-            "[dim]no providers configured; `ramp setup` finds them, or "
-            "`ramp providers add` if you know the address[/]"
+            "[dim]no providers configured; `waive setup` finds them, or "
+            "`waive providers add` if you know the address[/]"
         )
         return
     table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
@@ -2668,8 +2668,8 @@ async def _providers_remove(name: str, assume_yes: bool) -> None:
     console.print(f"[green]✓[/] removed {name}{updated}")
     for role in outcome.emptied:
         console.print(
-            f"  [yellow]{role} has no models left[/] — `ramp setup`, or "
-            f"`ramp providers add <name> --url <host:port> --role {role} --model <id>`"
+            f"  [yellow]{role} has no models left[/] — `waive setup`, or "
+            f"`waive providers add <name> --url <host:port> --role {role} --model <id>`"
         )
 
 
@@ -2694,7 +2694,7 @@ def providers_add(
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Never prompt")] = False,
 ) -> None:
-    """Add a provider and probe it. `ramp providers add openrouter` is the whole command
+    """Add a provider and probe it. `waive providers add openrouter` is the whole command
     when OPENROUTER_API_KEY is exported; otherwise it asks for the key once.
 
     The key never goes on the command line. It is referenced from the environment,
@@ -2812,7 +2812,7 @@ async def _providers_add(
         console.print(f"[green]✓[/] added {name} ({url}, {api}) to {path}")
     console.print(f"  key: {describe_key(ref)}" + (" · stored in the config, file mode 0600" if stored_plain else ""))
     if ref is not None and ref.startswith(ENV_REF_PREFIX) and not os.environ.get(env_name or ""):
-        console.print(f"  [yellow]export {env_name}=… before running ramp; the reference is written, the value is not[/]")
+        console.print(f"  [yellow]export {env_name}=… before running Waive; the reference is written, the value is not[/]")
 
     if role is not None and model is not None:
         config = load_config()
@@ -2833,9 +2833,9 @@ async def _providers_add(
             window = f"{info.context_window:,}" if info.context_window else "?"
             console.print(f"    {info.id}  [dim]{window}[/]")
         if len(models) > 8:
-            console.print(f"    [dim]… `ramp models` lists all {len(models)}[/]")
+            console.print(f"    [dim]… `waive models` lists all {len(models)}[/]")
         if role is None:
-            console.print(f"[dim]route a role: ramp providers add {name} --role main --model <id>, or /model {name}/<id> in the TUI[/]")
+            console.print(f"[dim]route a role: waive providers add {name} --role main --model <id>, or /model {name}/<id> in the TUI[/]")
     else:
         console.print(f"[yellow]not reachable yet:[/] {error}")
 
@@ -2862,7 +2862,7 @@ async def _probe_provider(provider: ProviderConfig) -> tuple[bool, list[ModelInf
     return False, [], error
 
 
-memory_app = typer.Typer(help="Inspect what ramp remembers between sessions.")
+memory_app = typer.Typer(help="Inspect what Waive remembers between sessions.")
 app.add_typer(memory_app, name="memory")
 
 
@@ -2896,7 +2896,7 @@ async def _memory_list() -> None:
             )
             console.print(
                 f"[yellow]over budget: the model never sees {cut}. "
-                "Raise memory.budget or `ramp memory forget` what is stale.[/]"
+                "Raise memory.budget or `waive memory forget` what is stale.[/]"
             )
     finally:
         await runtime.aclose()
@@ -2978,7 +2978,7 @@ async def _memory_distill(session: str | None, dry_run: bool, apply: bool, force
         console.print(
             f"[green]✓[/] {len(applied.facts)} fact(s) remembered, "
             f"{len(applied.proposals)} proposal(s) staged"
-            + (" -- `ramp skills proposals` to review" if applied.proposals else "")
+            + (" -- `waive skills proposals` to review" if applied.proposals else "")
         )
         return 0
     finally:
@@ -3121,7 +3121,7 @@ async def _plugin_fetch(source_spec: str, yes: bool, force: bool, *, replacing: 
             except GitError:
                 commit = ""
         installed = _plugin_store().install(root, source=source_spec, commit=commit)
-        console.print(f"[green]✓[/] {installed.name} {installed.version} installed — restart ramp to load it")
+        console.print(f"[green]✓[/] {installed.name} {installed.version} installed — restart Waive to load it")
         return 0
     finally:
         installer.discard(fetched)
@@ -3144,7 +3144,7 @@ def plugins_list() -> None:
     """Installed plugins and what each one adds."""
     plugins = _plugin_store().installed()
     if not plugins:
-        console.print("[dim]no plugins installed — ramp plugins add <source>[/]")
+        console.print("[dim]no plugins installed — waive plugins add <source>[/]")
         return
     for plugin in plugins:
         state = "" if plugin.enabled else " [yellow](disabled)[/]"
@@ -3189,7 +3189,7 @@ def _plugin_toggle(name: str, enabled: bool) -> None:
     except PluginError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
-    console.print(f"{name} {'enabled' if enabled else 'disabled'} — restart ramp to apply")
+    console.print(f"{name} {'enabled' if enabled else 'disabled'} — restart Waive to apply")
 
 
 @plugins_app.command("remove")
@@ -3282,8 +3282,8 @@ def _skill_source(skill: Any, runtime: Runtime, installed: dict[str, Any]) -> st
 
 
 def _installer() -> tuple[Any, Any]:
-    """The installer for this profile, without booting a Runtime -- `ramp skills add`
-    is config work, like `ramp cron add`."""
+    """The installer for this profile, without booting a Runtime -- `waive skills add`
+    is config work, like `waive cron add`."""
     from ramp.config.profile import ensure_profile
     from ramp.context.skill_install import Installer
 
@@ -3428,7 +3428,7 @@ def skills_proposals() -> None:
     for p in pending:
         table.add_row(p.name, p.action, p.session_id[:8], p.created_at[:16], p.reason[:60])
     console.print(table)
-    console.print("\n[dim]ramp skills review <skill> shows the diff and applies it[/]")
+    console.print("\n[dim]waive skills review <skill> shows the diff and applies it[/]")
 
 
 @skills_app.command("review")
@@ -3506,7 +3506,7 @@ def skills_remove(
             console.print(f"[yellow]no skill {name!r} in the profile[/]")
         raise typer.Exit(1)
     if entry is None and not yes:
-        console.print(f"{name} was not installed by `ramp skills add`")
+        console.print(f"{name} was not installed by `waive skills add`")
         if not typer.confirm("remove it anyway?", default=False):
             raise typer.Exit(1)
     try:
@@ -3540,7 +3540,7 @@ async def _skills_update(name: str | None, yes: bool) -> int:
     entries = installer.manifest.load()
     targets = [entries[name]] if name and name in entries else list(entries.values())
     if name and name not in entries:
-        console.print(f"[yellow]{name} was not installed by `ramp skills add`[/]")
+        console.print(f"[yellow]{name} was not installed by `waive skills add`[/]")
         return 1
     if not targets:
         console.print("[dim]nothing installed[/]")
@@ -3658,7 +3658,7 @@ async def _undo(
             else await runtime.store.latest_checkpoint(session)
         )
         if record is None:
-            console.print("[yellow]no checkpoints found[/] — ramp has not edited anything yet")
+            console.print("[yellow]no checkpoints found[/] — Waive has not edited anything yet")
             raise typer.Exit(1)
 
         result = await preview(runtime.store, record, runtime.workdir)
@@ -3738,8 +3738,8 @@ async def _checkpoints(session: str | None, limit: int) -> None:
                 label[:60],
             )
         console.print(table)
-        console.print("\n[dim]ramp undo            revert the most recent[/]")
-        console.print("[dim]ramp undo <id> -n    preview a specific one[/]")
+        console.print("\n[dim]waive undo            revert the most recent[/]")
+        console.print("[dim]waive undo <id> -n    preview a specific one[/]")
     finally:
         await runtime.aclose()
 
@@ -3758,7 +3758,7 @@ def cron_add(
     model: Annotated[str | None, typer.Option("--model", "-m")] = None,
     workdir: Annotated[Path | None, typer.Option("--dir", "-C")] = None,
     deliver: Annotated[
-        str, typer.Option("--deliver", help="log | file:/path | command:notify-send ramp")
+        str, typer.Option("--deliver", help="log | file:/path | command:notify-send waive")
     ] = "log",
     extend: Annotated[
         bool,
@@ -3915,7 +3915,7 @@ def mcp_add(
         typer.Option(
             "--env",
             help="KEY=VALUE the server gets; repeatable. Servers see only the "
-            "base environment allowlist plus these, never ramp's whole environment.",
+            "base environment allowlist plus these, never Waive's whole environment.",
         ),
     ] = None,
     url: Annotated[
@@ -3930,7 +3930,7 @@ def mcp_add(
         ),
     ] = None,
     oauth: Annotated[
-        bool, typer.Option("--oauth", help="Log in with `ramp mcp login NAME` (HTTP only)")
+        bool, typer.Option("--oauth", help="Log in with `waive mcp login NAME` (HTTP only)")
     ] = False,
     trust: Annotated[
         str | None,
@@ -3969,7 +3969,7 @@ def mcp_add(
     save_server_configs(paths.mcp_file, configs)
     console.print(f"[green]✓[/] registered {name} — it will load on the next run")
     if oauth:
-        console.print(f"  run [bold]ramp mcp login {name}[/] to authorize it")
+        console.print(f"  run [bold]waive mcp login {name}[/] to authorize it")
 
 
 def _pairs(entries: list[str] | None, flag: str) -> dict[str, str]:

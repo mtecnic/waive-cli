@@ -16,10 +16,10 @@ pattern matches. Rules are consulted before presets, and among rules the more
 specific pattern wins rather than the first or the last declared.
 
 This example ships a home config and a project config, runs one turn under both,
-reads the decisions back with `ramp audit`, and puts the tree back with `ramp undo`.
+reads the decisions back with `waive audit`, and puts the tree back with `waive undo`.
 
 Two things sit outside that resolution. A protected path -- a `.env` file, an ssh
-key, ramp's own state -- is refused for reading and writing in every mode, and no
+key, Waive's own state -- is refused for reading and writing in every mode, and no
 rule and no `--yes` lifts it; only `permission.unprotect` does. And a project's
 `.ramp.yaml` may only tighten: a mode above the home's is dropped with a warning, and
 so is any rule whose policy is `auto`. `git pull` rewrites that file silently, so
@@ -41,7 +41,7 @@ inside the project. The model is scripted to do what a real one did: edit
 `src/app.py`, then rewrite `deps.lock`.
 
 ```bash run id=rules
-ramp run --yes --quiet "add a greeting to the module and refresh the lock file"
+waive run --yes --quiet "add a greeting to the module and refresh the lock file"
 ```
 
 ```text output id=rules
@@ -57,7 +57,7 @@ it can report the refusal instead of retrying it.
 Every decision is recorded, subagents included.
 
 ```bash run id=audit
-ramp audit
+waive audit
 ```
 
 ```text output id=audit
@@ -72,20 +72,20 @@ The `reason` column is a fixed code rather than prose: `rule match`, `preset all
 `preset deny`, `user denied`, `non interactive`, `risk finding`, `hook blocked`,
 `session grant`.
 
-Before the first mutating call of a turn ramp writes a git tree object for the working
+Before the first mutating call of a turn Waive writes a git tree object for the working
 tree. It is not a commit: the branch, the index and the reflog are untouched.
 
 ```bash run id=checkpoints
-ramp checkpoints
+waive checkpoints
 ```
 
 ```text output id=checkpoints
 add a greeting to the module and refresh the lock file
-ramp undo
+waive undo
 ```
 
 ```bash run id=undo
-ramp undo --yes
+waive undo --yes
 ```
 
 ```text output id=undo
@@ -130,7 +130,7 @@ permission:
   accept_findings:
     - opaque_shell
   # Extra paths no tool may read or write, in any mode, on top of the built-in set
-  # (.env files, ssh and gpg keys, ~/.aws/credentials, ramp's own state).
+  # (.env files, ssh and gpg keys, ~/.aws/credentials, waive's own state).
   protect:
     - "**/deploy/*.pem"
   # Exemptions from the built-in set. Empty here: widening it is the one direction
@@ -138,7 +138,7 @@ permission:
   unprotect: []
 
 agent:
-  # A git snapshot before the first mutating call of a turn, so `ramp undo` can put
+  # A git snapshot before the first mutating call of a turn, so `waive undo` can put
   # the tree back. Off means no checkpoints and nothing for undo to restore.
   checkpoint_enabled: true
 ```
@@ -166,13 +166,13 @@ prompts; it is a different statement from "nobody is here", and the two are deci
 separately.
 
 ```bash doc reason=interactive
-ramp run "run the migration script"
+waive run "run the migration script"
 ```
 
 Only the refusals:
 
 ```bash doc reason=illustrative
-ramp audit --denied
+waive audit --denied
 ```
 
 `--json` prints one object per decision. Today those objects are written through the
@@ -181,13 +181,13 @@ across lines and `jq` sees a truncated object (`ramp/cli/main.py:1266`); until t
 one raw write, read the table.
 
 ```bash doc reason=illustrative
-ramp audit --json
+waive audit --json
 ```
 
 Preview one checkpoint without applying it:
 
 ```bash doc reason=illustrative
-ramp undo 1 --dry-run
+waive undo 1 --dry-run
 ```
 
 Verified by `test_a_deny_rule_refuses_what_yes_would_have_allowed`,

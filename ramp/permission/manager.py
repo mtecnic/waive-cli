@@ -324,7 +324,7 @@ class PermissionManager:
         """A tool refused a call on its own -- the plan gate, a protected path, the
         read-only shell -- without ever asking the manager.
 
-        Those refusals were invisible to `ramp audit`, which is the instrument built to
+        Those refusals were invisible to `waive audit`, which is the instrument built to
         answer "what is being refused": finding the plan-mode shell failure that had
         been killing plan mode for a fortnight took a full-text scan of `messages`.
 
@@ -518,7 +518,7 @@ class PermissionManager:
                 policy="deny",
                 reason=(
                     f"{action} {resource or ''} touches a protected path (secrets, keys, "
-                    "git internals or ramp's own config) and is refused in every mode; "
+                    "git internals or Waive's own config) and is refused in every mode; "
                     "permission.unprotect widens the set"
                 ).replace("  ", " "),
                 findings=findings,
@@ -703,7 +703,7 @@ class PermissionManager:
 class RecordingHandler:
     """Test/headless handler that answers from a fixed script.
 
-    Also used by ``ramp --yes`` to approve everything while still recording what was
+    Also used by ``waive --yes`` to approve everything while still recording what was
     asked, so the transcript shows which actions needed confirmation.
     """
 

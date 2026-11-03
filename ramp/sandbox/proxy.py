@@ -3,7 +3,7 @@
 An HTTP proxy -- `CONNECT host:port` for TLS, absolute-URI requests for plain HTTP --
 listening on a Unix socket the sandbox can reach while its own network namespace has
 no route out. Only hosts in `sandbox.network_allow` get through; every refusal is
-recorded so `ramp doctor`, the terminal tool and the user can see what was blocked.
+recorded so `waive doctor`, the terminal tool and the user can see what was blocked.
 
 Loopback and private addresses are refused unless listed by name: inside the sandbox
 `127.0.0.1` is the sandbox's own loopback, and reaching the *host's* through the proxy
@@ -27,7 +27,7 @@ log = get_logger(__name__)
 #: What a fresh allowlist holds: package registries and git hosts, so installs and
 #: clones work and little else does. Defined beside the config key it defaults.
 DEFAULT_ALLOW: tuple[str, ...] = _DEFAULT_ALLOW
-DENIED_BODY = b"ramp sandbox: this host is not in sandbox.network_allow\n"
+DENIED_BODY = b"Waive sandbox: this host is not in sandbox.network_allow\n"
 HEADER_LIMIT = 64 * 1024
 UPSTREAM_TIMEOUT = 15.0
 

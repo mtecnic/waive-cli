@@ -280,7 +280,8 @@ def ramp_segments(body: str) -> list[list[str]]:
         for tokens in _segments(line):
             while tokens and _ENV_ASSIGNMENT.match(tokens[0]):
                 tokens = tokens[1:]
-            if tokens and tokens[0] == "ramp":
+            # `waive`, and `ramp`, the old name it still answers to.
+            if tokens and tokens[0] in ("waive", "ramp"):
                 found.append(tokens[1:])
     return found
 
@@ -290,7 +291,7 @@ def argv(block: Block, **subs: str) -> list[str]:
     filled from ``subs``. Raises if a `<NAME>` is left unfilled."""
     commands = ramp_segments(block.body)
     if not commands:
-        raise ValueError(f"{block.location}: no `ramp ...` line in this block")
+        raise ValueError(f"{block.location}: no `waive ...` line in this block")
     filled: list[str] = []
     for token in commands[0]:
         def fill(match: re.Match[str]) -> str:

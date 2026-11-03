@@ -1,6 +1,6 @@
 """@file references in a prompt (absent from ARCH.md).
 
-``ramp run "explain @src/parser.py"`` should not make the agent go looking for a file
+``waive run "explain @src/parser.py"`` should not make the agent go looking for a file
 the user already named. Expanding the reference inline saves a turn and removes the
 chance of it finding the wrong file.
 

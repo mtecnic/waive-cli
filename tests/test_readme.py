@@ -124,7 +124,7 @@ def skill_frontmatter() -> list[dict[str, Any]]:
 
 
 def cli_leaves() -> list[str]:
-    """`ramp run`, `ramp archive sync`, ... every leaf command the CLI exposes."""
+    """`waive run`, `waive archive sync`, ... every leaf command the CLI exposes."""
     root: Any = typer.main.get_command(app)
     leaves = []
     for name, command in root.commands.items():
@@ -132,12 +132,12 @@ def cli_leaves() -> list[str]:
             continue
         if hasattr(command, "commands"):
             leaves += [
-                f"ramp {name} {sub}"
+                f"waive {name} {sub}"
                 for sub, child in command.commands.items()
                 if not getattr(child, "hidden", False)
             ]
         else:
-            leaves.append(f"ramp {name}")
+            leaves.append(f"waive {name}")
     return sorted(leaves)
 
 

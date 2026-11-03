@@ -14,8 +14,8 @@ error), and a turn (how many iterations, how much context). Each site says so on
 through `ramp/telemetry.py`, and every configured sink sees the same flat record.
 
 There are two readers. `telemetry.sinks: [jsonl]` appends those records to
-`~/.ramp/telemetry.jsonl` for anything that tails a file; `ramp usage` reports the
-totals ramp keeps in its own database for every completion, whether or not a sink is
+`~/.ramp/telemetry.jsonl` for anything that tails a file; `waive usage` reports the
+totals Waive keeps in its own database for every completion, whether or not a sink is
 configured. A record carries names, counts and durations -- never a prompt, a tool's
 arguments or a model's text, which is what makes the file safe to ship somewhere else.
 
@@ -27,10 +27,10 @@ arguments or a model's text, which is what makes the file safe to ship somewhere
 ## Run
 
 Do some work. Nothing about the command changes: the sink is configuration, and a
-ramp with no sinks pays a dictionary build per span and nothing else.
+Waive with no sinks pays a dictionary build per span and nothing else.
 
 ```bash run id=run
-ramp run --quiet "say hello"
+waive run --quiet "say hello"
 ```
 
 ```text output id=run
@@ -43,7 +43,7 @@ Then read the totals back. `--by` names the first column and what the rows group
 the table.
 
 ```bash run id=usage
-ramp usage --since all --by model
+waive usage --since all --by model
 ```
 
 The first column is as wide as its widest key, so the block below starts the header at
@@ -71,11 +71,11 @@ model:
 
 # Spans and events to ~/.ramp/telemetry.jsonl, one record per line, flushed as each
 # one ends. `telemetry.jsonl_path` moves the file; `otlp` needs ramp[otel] and
-# telemetry.otlp_endpoint. With no sinks, ramp measures and discards.
+# telemetry.otlp_endpoint. With no sinks, waive measures and discards.
 telemetry:
   sinks: [jsonl]
 
-# ramp's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
+# waive's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
 # that reads it. Still redacted.
 logging:
   format: json
@@ -104,7 +104,7 @@ session is found. The same eight columns, under a session id -- the header is on
 in the terminal and split here for the same reason as above:
 
 ```bash run id=by-session
-ramp usage --since 30d --by session
+waive usage --since 30d --by session
 ```
 
 ```text output id=by-session
@@ -114,14 +114,14 @@ requests  failed  prompt  completion  cache read  cache write  reasoning  time
 total
 ```
 
-`ramp usage` counts what the provider cost. `ramp friction` counts what *ramp* cost --
+`waive usage` counts what the provider cost. `waive friction` counts what *Waive* cost --
 how many tool calls failed, what refused them, which sessions ended on a failure with
 nothing answered, and how far plan mode got. Every number is rows the store already had:
 the report exists because a plan-mode failure sat in these tables for a fortnight with
 nothing that would surface it.
 
 ```bash run id=friction
-ramp friction --since all
+waive friction --since all
 ```
 
 One turn of scripted work fails nothing, and a report with nothing to report says so

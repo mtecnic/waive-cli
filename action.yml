@@ -1,5 +1,5 @@
-name: ramp
-description: Run the ramp agent in a workflow -- a task, a code review, or a CI fix -- against your own model server.
+name: waive
+description: Run the Waive agent in a workflow -- a task, a code review, or a CI fix -- against your own model server.
 author: mtecnic
 branding:
   icon: cpu
@@ -37,7 +37,7 @@ inputs:
     description: "Contents of ~/.ramp/config.yaml -- providers, roles, sandbox. Put keys in secrets and reference them as $ENV:NAME."
     default: ""
   python-version:
-    description: Python for ramp itself
+    description: Python for Waive itself
     default: "3.12"
 
 outputs:

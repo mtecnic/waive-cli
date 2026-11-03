@@ -34,7 +34,7 @@ the models, so a typo in the URL is visible immediately rather than at the first
 prompt.
 
 ```bash run id=add-lan
-ramp providers add lan --url http://192.0.2.10:8000
+waive providers add lan --url http://192.0.2.10:8000
 ```
 
 ```text output id=add-lan
@@ -43,7 +43,7 @@ ramp providers add lan --url http://192.0.2.10:8000
   key: unset
 ✓ http://192.0.2.10:8000 serves 1 model
     Qwen3.8-27B-NVFP4  262,144
-route a role: ramp providers add lan --role main --model <id>, or /model
+route a role: waive providers add lan --role main --model <id>, or /model
 lan/<id> in the TUI
 ```
 
@@ -55,7 +55,7 @@ of the chain in place. `--role` without `--model` is refused: a role has to poin
 something.
 
 ```bash run id=add-role
-ramp providers add lan2 --url http://192.0.2.11:8000 --role subagent --model qwen3.6-35b
+waive providers add lan2 --url http://192.0.2.11:8000 --role subagent --model qwen3.6-35b
 ```
 
 ```text output id=add-role
@@ -72,7 +72,7 @@ goes on the command line: what is written to the config is the reference
 `$ENV:OPENROUTER_API_KEY`, and the value stays in the environment.
 
 ```bash run id=add-hosted
-ramp providers add openrouter
+waive providers add openrouter
 ```
 
 ```text output id=add-hosted
@@ -88,10 +88,10 @@ ramp providers add openrouter
 it, never a prefix of the value. The trailing elision is the same `route a role:`
 suggestion `add-lan` printed.
 
-`ramp providers list` says where each key comes from and never what it is.
+`waive providers list` says where each key comes from and never what it is.
 
 ```bash run id=list
-ramp providers list
+waive providers list
 ```
 
 ```text output id=list
@@ -106,7 +106,7 @@ routing. A provider is only ever removed by name, and the command asks first unl
 `--yes` is given -- there is no undo for an edit to a file you hand-wrote.
 
 ```bash run id=remove
-ramp providers remove lan2 --yes
+waive providers remove lan2 --yes
 ```
 
 ```text output id=remove
@@ -124,14 +124,14 @@ All three roles are listed, not just `subagent`: `add-role` made `lan2` that rol
 primary, and every other role carried it as a fallback, because a role's chain is the
 whole reachable set behind its primary. The elided first line is the config path.
 
-`ramp scan --prune` offers the same removal for every configured endpoint that did not
+`waive scan --prune` offers the same removal for every configured endpoint that did not
 answer the scan, one confirmation for all of them. It is opt-in and defaults to no,
 because **a host that is merely switched off looks exactly like one that is gone** --
 and hosted providers are never offered at all, since a LAN scan cannot reach them and
 would otherwise propose deleting a working API key.
 
 ```bash doc reason=network
-ramp scan --prune
+waive scan --prune
 ```
 
 A box that changed address is re-pointed by naming it again. `merge_list` still refuses
@@ -140,7 +140,7 @@ against another is how every ref once landed on the wrong port -- but naming bot
 yourself is a different act.
 
 ```bash doc reason=network
-ramp providers add lan --url http://192.0.2.12:8000
+waive providers add lan --url http://192.0.2.12:8000
 ```
 
 The same listing over the hosted configuration shows all four wires and the two ways
@@ -149,7 +149,7 @@ fourth wire and references nothing: it signs each request instead of carrying a 
 
 ```bash run id=list-hosted
 cp ~/.ramp/config.hosted.yaml ~/.ramp/config.yaml
-ramp providers list
+waive providers list
 ```
 
 ```text output id=list-hosted
@@ -240,19 +240,19 @@ covered against recorded traffic in `tests/fixtures/native/`, and end to end by
 
 ## Variations
 
-`ramp discover` probes one address without touching the config, which is the quickest
+`waive discover` probes one address without touching the config, which is the quickest
 way to find out what a box is actually serving.
 
 ```bash doc reason=network
-ramp discover 192.0.2.10:8000
+waive discover 192.0.2.10:8000
 ```
 
-`ramp models` re-probes every configured provider and marks the role each ref runs.
+`waive models` re-probes every configured provider and marks the role each ref runs.
 It exits non-zero when a configured ref is not served -- a fallback naming a model
 that moved looks correct right up until it is the only thing left.
 
 ```bash doc reason=network
-ramp models
+waive models
 ```
 
 In the TUI, `/model` switches for the session; given an address it scans that host's
@@ -261,7 +261,7 @@ Nothing is written to the config: a model borrowed from someone else's box must 
 become this machine's default.
 
 ```bash doc reason=interactive
-ramp tui
+waive tui
 ```
 
 Verified by `test_a_local_endpoint_is_a_name_and_a_url`,

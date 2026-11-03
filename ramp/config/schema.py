@@ -593,7 +593,7 @@ class WebConfig(BaseModel):
     """Live web access through Sorted.
 
     `url` may name any Sorted instance. For a different engine, set `enabled` false
-    and add a search MCP server (`ramp mcp add`).
+    and add a search MCP server (`waive mcp add`).
     """
 
     enabled: bool = True

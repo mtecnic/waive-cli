@@ -445,7 +445,7 @@ class ShellScreen(Screen[None]):
                 id=row.key,
             ))
         listing.clear_options()
-        listing.add_options(options or [Option(styled("faint", "nothing ramp started is running"), disabled=True)])
+        listing.add_options(options or [Option(styled("faint", "nothing Waive started is running"), disabled=True)])
         self._restore(listing, current, [r.key for r in self._rows])
         self._show_process()
 

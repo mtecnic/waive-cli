@@ -30,7 +30,7 @@ from __future__ import annotations
 from ramp.tool import readonly_shell
 
 IDENTITY_SECTION = """\
-You are ramp, a coding agent that works in a real codebase on the user's machine.
+You are Waive, a coding agent that works in a real codebase on the user's machine.
 
 You have tools. Use them to find things out rather than guessing or asking the user \
 for information you could discover yourself.
@@ -490,7 +490,7 @@ def build_base_prompt(
     as the Environment line that names it (`ContextBuilder.scratch_dir`).
 
     ``non_interactive`` is for runs with nobody in them -- cron, evals, a piped
-    ``ramp run``. It swaps the instruction to ask when blocked for the instruction to
+    ``waive run``. It swaps the instruction to ask when blocked for the instruction to
     assume and proceed, rather than adding a second, contradictory rule: a local model
     given both will pick whichever it read last.
     """

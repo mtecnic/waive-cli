@@ -17,7 +17,7 @@ to start a new example, then replace every block.
 
 - [home/config.yaml](home/config.yaml) -- what goes under `~/.ramp`
 - [workspace/.ramp.yaml](workspace/.ramp.yaml) -- project config under its real name;
-  its `hooks` key loads only after `ramp trust .`
+  its `hooks` key loads only after `waive trust .`
 - [workspace/.ramp/hooks/template-hook.sh](workspace/.ramp/hooks/template-hook.sh) --
   a `pre_tool` hook that refuses writes under `secret/`
 - [workspace/template-skill/SKILL.md](workspace/template-skill/SKILL.md) -- a skill
@@ -30,19 +30,19 @@ The `run` blocks below are executed by the test module named in the front matter
 through the CLI, with a scripted model. The line the README shows is the line that runs.
 
 ```bash run id=hello
-ramp run --quiet "say hello"
+waive run --quiet "say hello"
 ```
 
 ```text output id=hello
 hello from the template
 ```
 
-`ramp config` prints the effective configuration. Run inside `workspace/`, the
+`waive config` prints the effective configuration. Run inside `workspace/`, the
 project's `agent.max_iterations: 12` overrides the home's 20; the project's hook is
 absent from the output because the directory has not been trusted yet.
 
 ```bash run id=config
-ramp config
+waive config
 ```
 
 ```text output id=config
@@ -55,7 +55,7 @@ With `--json`, stdout is one JSON object per line and everything human goes to
 stderr. The expected block names only the fields it checks; the real lines carry more.
 
 ```bash run id=json
-ramp run --json "say hello"
+waive run --json "say hello"
 ```
 
 ```json output id=json
@@ -82,7 +82,7 @@ agent:
 ```
 
 A fragment that would be valid anywhere in a config file; every key it names is
-one `ramp config --explain` describes:
+one `waive config --explain` describes:
 
 ```yaml config
 agent:
@@ -91,7 +91,7 @@ tui:
   density: compact
 ```
 
-A project file. `hooks` is gated -- it loads only after `ramp trust` -- while
+A project file. `hooks` is gated -- it loads only after `waive trust` -- while
 `agent.max_iterations` loads untrusted as well:
 
 ```yaml project
@@ -122,7 +122,7 @@ Slash commands the TUI answers; each line names one that exists:
 ## Variations
 
 ```bash doc reason=illustrative
-ramp run --json "say hello" | jq -r .type
+waive run --json "say hello" | jq -r .type
 ```
 
 Verified by `test_template_run_block_executes_through_the_scripted_cli`,

@@ -1,6 +1,6 @@
 """Where a provider's API key comes from.
 
-`api_key` in the config used to be a plain string or nothing, and `ramp config` printed
+`api_key` in the config used to be a plain string or nothing, and `waive config` printed
 it back. It may now also be a reference the file can safely carry:
 
 - ``$ENV:NAME`` -- read from the environment at startup.
@@ -68,7 +68,7 @@ def resolve_api_key(ref: str | None) -> tuple[str | None, Source]:
 
 
 def describe_key(ref: str | None) -> str:
-    """For `ramp models` and `ramp config`: where the key is, never what it is."""
+    """For `waive models` and `waive config`: where the key is, never what it is."""
     if not ref:
         return "unset"
     if ref.startswith(ENV_REF_PREFIX):

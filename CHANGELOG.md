@@ -7,6 +7,13 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Changed
+- **ramp is now Waive.** The command is `waive` (`waive tui`, `waive run`, …), and every
+  message, help text, the TUI title, the agent's own name in its prompt, and the name it
+  gives MCP servers and ACP clients say Waive. `ramp` still works as an alias. What is on
+  disk keeps its name so nothing breaks: `~/.ramp/`, `RAMP_*`, `.ramp.yaml`,
+  `.ramp/skills/`, `ramp-plugin.yaml` and the `ramp` Python package.
+
 ### Added
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
   `run()`, and a one-shot `ramp.sdk.run()`. Events are the `--json` dicts.

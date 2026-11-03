@@ -174,7 +174,7 @@ class AcpAgent:
                 "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
             },
             "authMethods": [],
-            "agentInfo": {"name": "ramp", "version": __version__},
+            "agentInfo": {"name": "waive", "version": __version__},
         }
 
     async def authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -292,7 +292,7 @@ class AcpAgent:
 
 
 async def serve_stdio(runtime_factory: RuntimeFactory | None = None) -> None:
-    """`ramp acp`: one client, on stdin/stdout."""
+    """`waive acp`: one client, on stdin/stdout."""
     import sys
 
     loop = asyncio.get_running_loop()
@@ -309,7 +309,7 @@ async def serve_stdio(runtime_factory: RuntimeFactory | None = None) -> None:
 
 
 async def serve_socket(path: Path, runtime_factory: RuntimeFactory | None = None) -> None:
-    """`ramp serve`: any number of clients on a Unix socket, each its own agent."""
+    """`waive serve`: any number of clients on a Unix socket, each its own agent."""
     import contextlib
     import os
 
@@ -328,7 +328,7 @@ async def serve_socket(path: Path, runtime_factory: RuntimeFactory | None = None
 
     server = await asyncio.start_unix_server(client, path=str(path), limit=16 * 1024 * 1024)
     os.chmod(path, 0o600)
-    log.info("ramp serve listening on %s", path)
+    log.info("waive serve listening on %s", path)
     async with server:
         await server.serve_forever()
 

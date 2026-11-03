@@ -32,7 +32,7 @@ from ramp.util.log import get_logger
 log = get_logger(__name__)
 
 README = """\
-# ramp archive
+# waive archive
 
 Conversations exported by [ramp](https://github.com/mtecnic/ramp), one JSONL file per
 session under `sessions/<profile>/<year>/<month>/`.

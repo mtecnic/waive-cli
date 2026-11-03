@@ -8,7 +8,7 @@ tested-by: tests/examples/test_headless_and_json.py
 
 ## What
 
-`ramp run` is the whole agent without an interface. With `--json` its event stream
+`waive run` is the whole agent without an interface. With `--json` its event stream
 becomes newline-delimited JSON on stdout and everything human goes to stderr, so a
 script reads one object per line and never scrapes rich text. The last line is always a
 `summary` carrying an explicit `exit_code`, which is the number to branch on -- an
@@ -19,7 +19,7 @@ condition already holds there is nothing to do) and after every attempt; a faili
 attempt hands the command's real output back to the model, because an agent cannot fix
 what it cannot see. `--attempts` bounds it.
 
-The condition runs through a shell with the PATH ramp inherited, so it is written
+The condition runs through a shell with the PATH Waive inherited, so it is written
 `python3` here and not `python`: on a machine with no `python` on PATH the condition
 cannot pass, every attempt is spent, and the run ends at the budget with no sign that
 the command was the problem.
@@ -32,7 +32,7 @@ the stored prompt and only turns into an `image_url` content part at the send si
 - [workspace/check.py](workspace/check.py) -- the `--until` condition: exit 0 once
   `greeting.txt` says hello
 - [workspace/summarise.sh](workspace/summarise.sh) -- one task, one line, via `jq`.
-  `jq` is not a ramp dependency, so the script is not executed by the tests; the `ramp`
+  `jq` is not a Waive dependency, so the script is not executed by the tests; the `waive`
   command inside it is checked against the CLI tree like every other line here.
 - [workspace/shot.png](workspace/shot.png) -- a 73-byte 1x1 PNG to attach
 
@@ -42,7 +42,7 @@ Every line is one object with a stable `type`. The block below names only the fi
 checks; the real lines carry more -- session ids, token counts, durations.
 
 ```bash run id=json
-ramp run --json "say hello"
+waive run --json "say hello"
 ```
 
 ```json output id=json
@@ -56,7 +56,7 @@ With `--until`, the loop keeps going while the command fails. Here the first att
 changes nothing, `check.py` still exits 1, and the second attempt writes the file:
 
 ```bash run id=until
-ramp run --yes --until "python3 check.py" "write hello into greeting.txt"
+waive run --yes --until "python3 check.py" "write hello into greeting.txt"
 ```
 
 ```text output id=until
@@ -71,7 +71,7 @@ changed: greeting.txt
 still failing, so a CI step fails for a legible reason:
 
 ```bash run id=attempts
-ramp run --yes --attempts 1 --until "python3 check.py" "write hello into greeting.txt"
+waive run --yes --attempts 1 --until "python3 check.py" "write hello into greeting.txt"
 ```
 
 ```text output id=attempts
@@ -82,7 +82,7 @@ ramp run --yes --attempts 1 --until "python3 check.py" "write hello into greetin
 `@shot.png` attaches the file. The run prints what it attached before it starts:
 
 ```bash run id=image
-ramp run "describe @shot.png"
+waive run "describe @shot.png"
 ```
 
 ```text output id=image
@@ -100,7 +100,7 @@ The condition:
 
 ```python file=workspace/check.py
 #!/usr/bin/env python3
-"""The condition `ramp run --until` retries against: greeting.txt must say hello.
+"""The condition `waive run --until` retries against: greeting.txt must say hello.
 
 Exit 0 means done, and `--until` checks it before the first attempt as well as after
 each one -- asking a model to fix working code is how working code stops working.
@@ -143,28 +143,28 @@ screen-scrape: `jq` selects the one line that carries the outcome and the exit c
 #   ./summarise.sh "add a docstring to check.py"
 set -eu
 
-# One line, because the ramp command has to survive being read back out of this file
+# One line, because the waive command has to survive being read back out of this file
 # by tests/examples/corpus.py: a jq filter wrapped across lines leaves the shell
 # tokeniser inside an unterminated quote.
 FILTER='select(.type == "summary") | "\(.outcome) exit=\(.exit_code)"'
 
-ramp run --json --yes "$1" | jq -r "$FILTER"
+waive run --json --yes "$1" | jq -r "$FILTER"
 ```
 
 ## Variations
 
-`jq` is not a dependency of ramp, so the wrapper is not run by the tests:
+`jq` is not a dependency of Waive, so the wrapper is not run by the tests:
 
 ```bash doc reason=illustrative
 sh summarise.sh "add a docstring to check.py"
 ```
 
-`ramp watch` re-runs the agent whenever the files matching a glob change. `{files}` in
+`waive watch` re-runs the agent whenever the files matching a glob change. `{files}` in
 the prompt is replaced with what changed. It does not terminate, so it is documented
 rather than run:
 
 ```bash doc reason=long-running
-ramp watch '**/*.py' --prompt 'the tests for {files} may need updating' --yes
+waive watch '**/*.py' --prompt 'the tests for {files} may need updating' --yes
 ```
 
 Verified by `test_the_json_stream_is_one_object_per_line_ending_in_a_summary`,

@@ -97,7 +97,7 @@ class ProviderRegistry:
     def add(self, provider: ProviderConfig) -> Endpoint | None:
         """Register a provider. One whose key cannot be resolved is recorded as
         unavailable with the reason, and only a request that reaches it fails:
-        `ramp sessions` has no business needing OpenRouter's key."""
+        `waive sessions` has no business needing OpenRouter's key."""
         try:
             api_key, _source = resolve_api_key(provider.api_key)
         except ConfigError as exc:
@@ -128,7 +128,7 @@ class ProviderRegistry:
 
         For pointing a session at a box that is not configured -- a model someone just
         started, or one borrowed for a single task. The staged scan is the same one
-        `ramp scan` uses, narrowed to a single host, so a bare address costs a handful
+        `waive scan` uses, narrowed to a single host, so a bare address costs a handful
         of TCP probes and one HTTP request per survivor.
         """
         report = await self._discovery.scan(hosts=[host], ports=ports, deep=False, bench=False)
@@ -253,7 +253,7 @@ class ProviderRegistry:
         simply reports ``None`` and stays out of the rotation.
 
         A result carrying prefill figures wins over one without, because only
-        ``ramp scan --bench`` measures prefill and its results live in the shared
+        ``waive scan --bench`` measures prefill and its results live in the shared
         scan cache -- an ordinary runtime discovery of the same endpoint is fresher
         but blind to speed, and freshness is not what rotation needs.
         """
@@ -349,8 +349,8 @@ class ProviderRegistry:
                 LLMErrorKind.PROVIDER_ERROR,
                 # Not `model.default`: that key is inert the moment `roles:` exists, so
                 # the error told a new user to set something that may do nothing.
-                "no providers configured -- run `ramp setup`, or "
-                "`ramp providers add <name> --url <host:port>` if you know the address",
+                "no providers configured -- run `waive setup`, or "
+                "`waive providers add <name> --url <host:port>` if you know the address",
             )
         name, endpoint = next(iter(self._endpoints.items()))
         models = await self.models_for(name)
@@ -459,12 +459,12 @@ class ProviderRegistry:
             if fits < advertised:
                 return fits, (
                     f"its KV cache holds {pool:,} tokens, shared by up to {sharers} of "
-                    "ramp's requests at once"
+                    "Waive's requests at once"
                 )
             return advertised, ""
         if advertised > UNMEASURED_CAP:
             return UNMEASURED_CAP, (
-                "the server does not report its KV cache size, so ramp stays at "
+                "the server does not report its KV cache size, so Waive stays at "
                 f"{UNMEASURED_CAP:,}; a per-provider context_window raises it"
             )
         return advertised, ""

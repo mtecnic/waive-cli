@@ -285,7 +285,7 @@ class MCPClient:
             elif method == "sampling/createMessage" and self.sampler is not None:
                 reply["result"] = await self.sampler(self, params if isinstance(params, dict) else {})
             else:
-                reply["error"] = {"code": METHOD_NOT_FOUND, "message": f"ramp does not handle {method}"}
+                reply["error"] = {"code": METHOD_NOT_FOUND, "message": f"Waive does not handle {method}"}
         except Exception as exc:
             reply["error"] = {"code": INTERNAL_ERROR, "message": str(exc)[:500]}
         transport = self._transport

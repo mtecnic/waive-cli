@@ -1,7 +1,7 @@
-"""`ramp doctor`: everything a first run depends on, checked in one place.
+"""`waive doctor`: everything a first run depends on, checked in one place.
 
 Each piece already existed somewhere -- reachability in the session's readiness line,
-superseded keys in `ramp config`, a missing program at the point of use, an unknown
+superseded keys in `waive config`, a missing program at the point of use, an unknown
 window in the log -- so a new user met them one at a time, usually as a failed task.
 This asks them all at once, before the first task, and says what to do about each.
 
@@ -63,8 +63,8 @@ def check_platform() -> list[Check]:
     elif system == "Darwin":
         checks.append(Check(
             "warn", "platform",
-            "macOS works. `ramp scan` reads arp and ifconfig when iproute2 is missing; "
-            "add servers with `ramp providers add` if a host is absent.",
+            "macOS works. `waive scan` reads arp and ifconfig when iproute2 is missing; "
+            "add servers with `waive providers add` if a host is absent.",
         ))
     else:
         checks.append(Check("ok", "platform", system))
@@ -94,10 +94,10 @@ def check_config(runtime: Runtime) -> list[Check]:
     path = global_config_path(runtime.home)
     checks = [
         Check("ok" if path.is_file() else "warn", "config",
-              str(path) if path.is_file() else f"no {path} yet -- `ramp setup` writes one")
+              str(path) if path.is_file() else f"no {path} yet -- `waive setup` writes one")
     ]
     for complaint in runtime.config.model.inert_legacy_keys():
-        checks.append(Check("warn", "config", f"{complaint} (`ramp config migrate` rewrites it)"))
+        checks.append(Check("warn", "config", f"{complaint} (`waive config migrate` rewrites it)"))
     if runtime.project_trust is not None:
         checks.append(Check("ok", "project", f"project config {runtime.project_trust.summary()}"))
     checks.append(Check("ok", "log", str(runtime.home / "ramp.log")))
@@ -182,8 +182,8 @@ async def diagnose(runtime: Runtime, *, probe: bool = True) -> list[Check]:
     if not runtime.config.providers:
         checks.append(Check(
             "fail", "providers",
-            "none configured -- `ramp setup` finds servers on this network, or "
-            "`ramp providers add <name> --url <host:port>` adds one",
+            "none configured -- `waive setup` finds servers on this network, or "
+            "`waive providers add <name> --url <host:port>` adds one",
         ))
         return checks
 
@@ -201,7 +201,7 @@ async def diagnose(runtime: Runtime, *, probe: bool = True) -> list[Check]:
         elif result is not None and result.auth_required:
             checks.append(Check(
                 "fail", provider.name,
-                f"{provider.url} wants a key; `ramp providers add {provider.name} --url "
+                f"{provider.url} wants a key; `waive providers add {provider.name} --url "
                 f"{provider.url} --key-env <VAR>`",
             ))
         else:

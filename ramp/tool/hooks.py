@@ -3,7 +3,7 @@
 Lets a project say "run the formatter after every edit", "never let the agent run
 `git push`", "load today's notes when a session starts" or "do not stop until the
 tests pass" without changing ramp. Configured in ``.ramp.yaml`` (which needs
-``ramp trust``) or the user's config:
+``waive trust``) or the user's config:
 
     hooks:
       - event: post_tool
@@ -278,7 +278,7 @@ def load_claude_hooks(paths: list[Path], tool_names: list[str]) -> list[Hook]:
             event = CLAUDE_EVENTS.get(name)
             if event is None or not isinstance(entries, list):
                 if event is None:
-                    log.info("%s: Claude Code hook event %s has no ramp equivalent", path, name)
+                    log.info("%s: Claude Code hook event %s has no Waive equivalent", path, name)
                 continue
             for entry in entries:
                 if not isinstance(entry, dict):

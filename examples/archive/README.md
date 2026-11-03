@@ -8,14 +8,14 @@ tested-by: tests/examples/test_archive.py
 
 ## What
 
-`ramp archive` mirrors conversations into a git repository you own: one append-only
+`waive archive` mirrors conversations into a git repository you own: one append-only
 JSONL file per session, under `sessions/<profile>/<YYYY>/<MM>/`. Append-only and
 partitioned by date for a reason -- rewriting each file every sync would rewrite every
 git blob and grow the repository superlinearly, and a working directory is unbounded,
 is not a safe filename, and moves.
 
 It is off by default and stays local until both `archive.remote` and `archive.push`
-are set. That is not caution for its own sake: the archive holds everything ramp saw --
+are set. That is not caution for its own sake: the archive holds everything Waive saw --
 files it read, terminal output, anything you pasted -- and it is not encrypted. The
 secret scan warns about credential-shaped strings and writes its report into the
 profile directory rather than into the repository, because a file naming where every
@@ -48,7 +48,7 @@ archive:
   branch: main
 
   # The default is true: export when a session opens and again when it closes. It is
-  # off here so that `ramp archive sync` in the README has something left to do.
+  # off here so that `waive archive sync` in the README has something left to do.
   auto: false
 
   # Report credential-shaped strings in what is being archived. A sieve, not a
@@ -62,7 +62,7 @@ Anything that talks to a model leaves a session behind. This one is the material
 rest of the example archives:
 
 ```bash run id=chat
-ramp run --quiet "Summarise the changes on this branch."
+waive run --quiet "Summarise the changes on this branch."
 ```
 
 ```text output id=chat
@@ -73,7 +73,7 @@ The scan reads what is *waiting* to be archived, before it is written anywhere. 
 prints a masked excerpt per finding and never blocks the commit:
 
 ```bash run id=scan
-ramp archive scan
+waive archive scan
 ```
 
 ```text output id=scan
@@ -84,20 +84,20 @@ ramp archive scan
 cursor moves second: the other order loses messages permanently and silently.
 
 ```bash run id=sync
-ramp archive sync
+waive archive sync
 ```
 
 ```text output id=sync
 ✓ 1 session · 2 messages · commit
 ```
 
-Two messages out of one `ramp run`: the prompt and the answer. The commit's short hash
+Two messages out of one `waive run`: the prompt and the answer. The commit's short hash
 follows `commit` on the same line. The `output` blocks here are the command's real
 lines, checked in order; a line of `…` stands for a line the block does not check, and
 a line stops early where the value moves -- a hash, a path.
 
 ```bash run id=status
-ramp archive status
+waive archive status
 ```
 
 ```text output id=status
@@ -134,19 +134,19 @@ hash of the commit `sync` has just made.
 
 ## Variations
 
-`ramp archive init` creates the repository, and with `--create` (the default) asks
-`gh` to make a private GitHub repo for it. ramp never handles the credential -- `gh`
+`waive archive init` creates the repository, and with `--create` (the default) asks
+`gh` to make a private GitHub repo for it. Waive never handles the credential -- `gh`
 owns it -- so this needs the network and a logged-in `gh`:
 
 ```bash doc reason=network
-ramp archive init --remote https://github.com/you/ramp-archive.git --no-create
+waive archive init --remote https://github.com/you/ramp-archive.git --no-create
 ```
 
 `detail simple` keeps the conversation and drops the reasoning traces, tool calls and
-token counts. `ramp archive off` stops the mirroring without deleting anything.
+token counts. `waive archive off` stops the mirroring without deleting anything.
 
 ```bash doc reason=illustrative
-ramp archive detail simple
+waive archive detail simple
 ```
 
 Verified by `test_a_conversation_is_archived_as_one_jsonl_file`,

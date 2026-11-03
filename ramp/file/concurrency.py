@@ -99,6 +99,6 @@ class FileStateCache:
         if current.digest != recorded.digest:
             raise StaleContentError(
                 str(path),
-                "it was modified after ramp last read it. Read it again before editing, "
+                "it was modified after Waive last read it. Read it again before editing, "
                 "so the edit applies to the current content.",
             )

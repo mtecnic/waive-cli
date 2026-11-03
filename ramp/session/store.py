@@ -126,7 +126,7 @@ CREATE INDEX IF NOT EXISTS idx_inbox_pending
 
 -- Every permission decision, written before it is returned (like the inbox row
 -- before a tool runs). `session_id` is the user-visible session; a subagent's own
--- session goes in `subagent_session_id`, so `ramp audit <id>` shows everything the
+-- session goes in `subagent_session_id`, so `waive audit <id>` shows everything the
 -- user's session caused. A new table, not columns -- see compaction_runs below.
 CREATE TABLE IF NOT EXISTS permission_events (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,7 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_inbox_kind
     ON durable_inbox(kind, status, id DESC);
 
 -- Git tree snapshots taken before a turn's first mutating tool call. Persisted
--- rather than held in memory so `ramp undo` still works in a later process.
+-- rather than held in memory so `waive undo` still works in a later process.
 CREATE TABLE IF NOT EXISTS checkpoints (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -179,7 +179,7 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_session
 -- rather than as a column for the reason above: a new column lands on a fresh database
 -- and silently does nothing on an existing one.
 -- One row per provider completion: what the window held, what came back, from whom,
--- how long. `ramp usage` rolls these up; the telemetry sinks see the same record as
+-- how long. `waive usage` rolls these up; the telemetry sinks see the same record as
 -- an event. Errors are rows too (`outcome` != 'ok'), so a failing endpoint shows up in
 -- the rollup rather than vanishing from it.
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
 
--- Which sessions have been distilled into memory (ramp memory distill), so a session
+-- Which sessions have been distilled into memory (waive memory distill), so a session
 -- is never distilled twice and a resumed one is distilled only for what it added. A
 -- row with `error` set still counts as attempted.
 CREATE TABLE IF NOT EXISTS session_digests (
@@ -235,7 +235,7 @@ CREATE TABLE IF NOT EXISTS message_provider_state (
 -- `messages_fts` is maintained by triggers on that column, so rewriting it in place
 -- would re-index the stub and make the original unfindable -- breaking the very
 -- `session_search` recovery the stub points at. It would also destroy the original
--- before `ramp archive` had synced it, and `to_archive()` is meant to be lossless.
+-- before `waive archive` had synced it, and `to_archive()` is meant to be lossless.
 -- Keeping both means a stub is reversible: delete the row and the message is whole.
 CREATE TABLE IF NOT EXISTS message_stubs (
     message_id      INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,

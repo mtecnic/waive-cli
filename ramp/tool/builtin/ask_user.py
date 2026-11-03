@@ -3,7 +3,7 @@
 The system prompt has always said "if you are genuinely blocked, stop and ask one
 specific question"; this tool is the mechanism that instruction was missing (capability
 gap #7). The registry offers it only when an `AskHandler` is wired (`requires_handler`),
-so an unattended run -- cron, a piped `ramp run`, a subagent -- never sees a tool that
+so an unattended run -- cron, a piped `waive run`, a subagent -- never sees a tool that
 would block on a human, and those runs already carry the "assume and proceed" prompt
 instead.
 

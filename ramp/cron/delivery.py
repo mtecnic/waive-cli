@@ -34,7 +34,7 @@ class DeliveryTarget:
 
     @classmethod
     def parse(cls, raw: str) -> DeliveryTarget:
-        """``log``, ``file:/path``, or ``command:notify-send ramp``."""
+        """``log``, ``file:/path``, or ``command:notify-send waive``."""
         mode, _, destination = raw.partition(":")
         try:
             return cls(mode=DeliveryMode(mode.strip()), destination=destination.strip())

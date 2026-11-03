@@ -1,6 +1,6 @@
 # Examples
 
-Worked, tested configurations of ramp: one directory per topic, each a README with
+Worked, tested configurations of Waive: one directory per topic, each a README with
 the commands to run and the files they need. Every command line and every
 configuration block in these READMEs is executed or validated by `tests/examples/`,
 so a README that drifts from the code fails the suite rather than the reader.
@@ -16,18 +16,18 @@ the tree and not run; `R` says why (`network`, `interactive`, `long-running`,
 `live-model`, `illustrative`), and a README may not have more `doc` blocks than
 `run` blocks. `yaml file=home/config.yaml` must equal the shipped file byte for byte.
 `yaml config` is a fragment validated against the config schema, every key of which
-`ramp config --explain` must describe. `yaml project` is a `.ramp.yaml`, validated both
+`waive config --explain` must describe. `yaml project` is a `.ramp.yaml`, validated both
 trusted and untrusted. `yaml mcp` is an `mcp_servers.yaml` that must round-trip through
-ramp's loader. `text tui` lists slash commands, each of which must exist. A block with
+Waive's loader. `text tui` lists slash commands, each of which must exist. A block with
 no role, two roles, an unknown attribute, or a `doc` without a reason fails with the
 file and line.
 
 Roles: `run`, `doc`, `file=`, `config`, `project`, `mcp`, `output`, `tui`.
 
 The model is scripted in the tests -- recorded SSE bytes served through
-`httpx.MockTransport`, below ramp's own parser -- so the suite is hermetic. Four of
+`httpx.MockTransport`, below Waive's own parser -- so the suite is hermetic. Four of
 the README lines are re-run against a live endpoint by `tests/examples/test_live.py`
-when `RAMP_TEST_ENDPOINT` points at one: a plain `ramp run`, the `--json` line from
+when `RAMP_TEST_ENDPOINT` points at one: a plain `waive run`, the `--json` line from
 `headless-and-json`, `until` from `goal-loops`, and `plan` from `plan-mode`.
 
 ## Conventions
@@ -39,8 +39,8 @@ when `RAMP_TEST_ENDPOINT` points at one: a plain `ramp run`, the `--json` line f
 - Addresses are documentation addresses only: `192.0.2.x`, `198.51.100.x`,
   `203.0.113.x`, `127.0.0.1`, `*.invalid`, `localhost`. Never a private LAN address.
 - Scripts an example ships -- hooks, MCP servers, benchmarks -- are POSIX `sh` or
-  plain Python with no third-party dependency and no `import ramp`. They are a user's
-  files, and ramp's structural gates do not scan `examples/`.
+  plain Python with no third-party dependency and no `import waive`. They are a user's
+  files, and Waive's structural gates do not scan `examples/`.
 - Each README opens with front matter (`title`, `tags`, `needs`, `tested-by`) and ends
   with "Verified by" naming the test functions that run it.
 
@@ -49,11 +49,11 @@ when `RAMP_TEST_ENDPOINT` points at one: a plain `ramp run`, the `--json` line f
 | Tag | Covers |
 |---|---|
 | `getting-started` | the first run and the basics |
-| `headless` | `ramp run`, `--json`, piping |
+| `headless` | `waive run`, `--json`, piping |
 | `tui` | the interactive interface |
 | `providers` | endpoints, roles, fallbacks, hosted APIs |
 | `security` | permissions, protected paths, trust, audit |
-| `project` | `.ramp.yaml`, `ramp init`, project skills |
+| `project` | `.ramp.yaml`, `waive init`, project skills |
 | `automation` | goal loops, cron, watch, archive |
 | `extensibility` | skills, hooks, MCP |
 | `multi-agent` | delegation and worktrees |
@@ -77,10 +77,10 @@ when `RAMP_TEST_ENDPOINT` points at one: a plain `ramp run`, the `--json` line f
 | [headless-and-json](headless-and-json/) | headless, automation, loops | NDJSON on stdout, --until retrying against a real command, and an attached image |
 | [hooks](hooks/) | extensibility, automation | Five scripts on five lifecycle events, one of which refuses a tool call |
 | [mcp](mcp/) | extensibility | Register a stdio or HTTP MCP server and call its tools from a turn |
-| [memory-and-distill](memory-and-distill/) | project, extensibility | What ramp carries between sessions, and what a finished session leaves behind |
+| [memory-and-distill](memory-and-distill/) | project, extensibility | What Waive carries between sessions, and what a finished session leaves behind |
 | [permissions](permissions/) | security, headless | Modes, rules, protected paths, the audit trail, and undo after a scripted edit |
 | [plan-mode](plan-mode/) | security, headless | Investigate without writing, then approve the plan with one flag |
-| [project-config](project-config/) | project, security | What .ramp.yaml may do before ramp trust, and what it may never do |
+| [project-config](project-config/) | project, security | What .ramp.yaml may do before waive trust, and what it may never do |
 | [providers](providers/) | providers | Local endpoints, hosted wires, role chains, and keys referenced but never written |
 | [skills](skills/) | extensibility, project | Install a skill from a path, and review the edit a session proposed |
 | [telemetry-and-usage](telemetry-and-usage/) | observability | Spans and events to a JSONL file, and token totals per model |

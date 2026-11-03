@@ -8,9 +8,9 @@ tested-by: tests/examples/test_cron.py
 
 ## What
 
-A scheduled job is a prompt, a schedule and a working directory. `ramp cron add`
-stores it, `ramp cron run` runs whatever is due, and `ramp cron list` shows what is
-waiting. There is no daemon: `ramp cron run` is a one-shot command, meant for a systemd
+A scheduled job is a prompt, a schedule and a working directory. `waive cron add`
+stores it, `waive cron run` runs whatever is due, and `waive cron list` shows what is
+waiting. There is no daemon: `waive cron run` is a one-shot command, meant for a systemd
 timer, a launchd plist or a line in the system crontab -- and `--watch` is the version
 that stays running and polls, for a machine that is already up.
 
@@ -26,7 +26,7 @@ which is what `--deliver` is for -- by default a per-job log file under the prof
   the job store: one JSON file per profile, written atomically because a torn write
   here loses the schedule itself rather than a cache
 
-Copy it to `~/.ramp/profiles/default/cron/jobs.json`, or just run `ramp cron add` and
+Copy it to `~/.ramp/profiles/default/cron/jobs.json`, or just run `waive cron add` and
 let it be written for you.
 
 ```json file=home/profiles/default/cron/jobs.json
@@ -58,7 +58,7 @@ in, which is why the stored `daily` reads `0 9 * * *`. An expression that is nei
 is refused with exit 2 rather than stored and never fired.
 
 ```bash run id=add
-ramp cron add nightly "Update the dependency lockfile and report what changed." -s daily
+waive cron add nightly "Update the dependency lockfile and report what changed." -s daily
 ```
 
 ```text output id=add
@@ -75,7 +75,7 @@ The job is added with the current directory as its working directory; `-C` sets 
 different one.
 
 ```bash run id=list
-ramp cron list
+waive cron list
 ```
 
 ```text output id=list
@@ -93,7 +93,7 @@ prompt actually does before leaving it unattended. The job's own working directo
 used, not the one you are standing in.
 
 ```bash run id=now
-ramp cron run nightly
+waive cron run nightly
 ```
 
 ```text output id=now
@@ -105,7 +105,7 @@ nobody watching -- so the only output is what the job produced.
 
 ## What to expect
 
-- **`ramp cron run` with no argument runs what is due and exits**, printing one line
+- **`waive cron run` with no argument runs what is due and exits**, printing one line
   per job; `nothing due` when there is none. That is the line to put in a timer.
 - **A job does not fire twice in one window.** `CronJob.is_due` compares the last run
   against the schedule's previous fire time, so a tick at 09:00:30 does not re-run a
@@ -116,7 +116,7 @@ nobody watching -- so the only output is what the job produced.
 - **The output is delivered.** With the default `log` target it is appended to
   `~/.ramp/profiles/<profile>/cron/logs/<job>.log` with a timestamp and `ok` or
   `FAILED`. Delivery failure is logged and never loses the run.
-- `ramp cron remove <id-or-name>` removes a job; the name works as well as the id.
+- `waive cron remove <id-or-name>` removes a job; the name works as well as the id.
 
 ## Variations
 
@@ -124,14 +124,14 @@ nobody watching -- so the only output is what the job produced.
 It is not run by the suite because it never returns on its own:
 
 ```bash doc reason=long-running
-ramp cron run --watch
+waive cron run --watch
 ```
 
 `--deliver` sends the result somewhere other than the log: `file:/path` overwrites a
 file with the latest result, `command:...` pipes it into a command's stdin.
 
 ```bash doc reason=illustrative
-ramp cron add digest "Summarise today's commits." -s 2h --deliver file:/tmp/ramp-digest.md
+waive cron add digest "Summarise today's commits." -s 2h --deliver file:/tmp/ramp-digest.md
 ```
 
 Verified by `test_add_stores_the_job_and_normalises_the_schedule`,

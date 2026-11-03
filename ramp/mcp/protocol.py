@@ -103,7 +103,7 @@ class MCPToolSpec:
 
 
 def initialize_params(
-    client_name: str = "ramp",
+    client_name: str = "waive",
     version: str = "0.1.0",
     protocol_version: str | None = None,
     capabilities: dict[str, Any] | None = None,
@@ -183,7 +183,7 @@ def extract_text(result: dict[str, Any]) -> str:
         if kind == "text" and isinstance(item.get("text"), str):
             parts.append(item["text"])
         elif kind == "image":
-            parts.append("[image returned; ramp cannot display it]")
+            parts.append("[image returned; Waive cannot display it]")
         elif kind == "resource":
             resource = item.get("resource")
             uri = resource.get("uri") if isinstance(resource, dict) else None

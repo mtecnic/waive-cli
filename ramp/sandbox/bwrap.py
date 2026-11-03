@@ -75,7 +75,7 @@ class Bubblewrap(HostProcesses):
         return Launch(args, env=launch_env)
 
     def describe(self) -> str:
-        network = "network: allowlisted hosts only, through ramp's proxy" if self.proxy_socket else "network open"
+        network = "network: allowlisted hosts only, through Waive's proxy" if self.proxy_socket else "network open"
         return f"bwrap ({shutil.which(self.binary) or self.binary}): writes confined to the workspace, scratch, temp and tool caches; secrets hidden; {network}"
 
 

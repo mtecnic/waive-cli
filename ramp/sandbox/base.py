@@ -58,7 +58,7 @@ class Sandbox(Protocol):
         ...
 
     def describe(self) -> str:
-        """One line for `ramp doctor` and the session's status."""
+        """One line for `waive doctor` and the session's status."""
         ...
 
 

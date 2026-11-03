@@ -1,6 +1,6 @@
 """Whether this session can actually reach what it is configured to use.
 
-`ramp models` and `ramp scan` have always checked this. A session never did: it logged
+`waive models` and `waive scan` have always checked this. A session never did: it logged
 `runtime ready: ... providers=lan,lan2,lan23,lan39,lan33,lan42,lan42-8080` -- the
 *configured* names, three of which had been unreachable for a fortnight -- and said
 nothing to the user either way. Measured on this machine: 64 "provider is down"

@@ -135,7 +135,7 @@ def interrupted_message(calls: list[str]) -> Message:
     return Message(
         role=Role.USER,
         content=(
-            f"{PREFIX} ramp stopped while these tool calls were running. Each may have "
+            f"{PREFIX} Waive stopped while these tool calls were running. Each may have "
             "finished, partly run or not run at all, and none will be repeated "
             f"automatically:\n{listed}\nCheck their effects (read the files, `git "
             "status`, the process list) before relying on them or running them again."

@@ -1,6 +1,6 @@
 """Choosing which model runs which role, one question at a time.
 
-`ramp scan --auto` used to rank what it found, print the tree it had decided on, and ask
+`waive scan --auto` used to rank what it found, print the tree it had decided on, and ask
 one yes/no question. The ranking is sound -- it puts `main` on the largest window and
 `subagent` on a box `main` is not using, because the measured throughput knee belongs to
 one server -- but accept-all-or-edit-YAML is the wrong shape for the moment it happens.

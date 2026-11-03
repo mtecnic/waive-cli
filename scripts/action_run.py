@@ -1,4 +1,4 @@
-"""The GitHub Action's one step: build the ramp command from the inputs, run it, and
+"""The GitHub Action's one step: build the waive command from the inputs, run it, and
 turn its final JSON line into step outputs. Standard library only."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ def command_line(env: dict[str, str]) -> tuple[list[str], str | None]:
     model = ["-m", env["MODEL"]] if env.get("MODEL") else []
     until = ["--until", env["UNTIL"]] if env.get("UNTIL") else []
     if command == "review":
-        argv = ["ramp", "review", "--json", "--fail-on", env.get("FAIL_ON") or "never", *model]
+        argv = ["waive", "review", "--json", "--fail-on", env.get("FAIL_ON") or "never", *model]
         if env.get("BASE"):
             argv += ["--base", env["BASE"]]
         if env.get("POST", "false").lower() == "true":
@@ -25,12 +25,12 @@ def command_line(env: dict[str, str]) -> tuple[list[str], str | None]:
     if command == "fix-ci":
         if not env.get("LOG_FILE"):
             raise SystemExit("fix-ci needs the log-file input")
-        return ["ramp", "fix-ci", "--json", "--log", env["LOG_FILE"], "--mode", env.get("MODE") or "auto", *model, *until], None
+        return ["waive", "fix-ci", "--json", "--log", env["LOG_FILE"], "--mode", env.get("MODE") or "auto", *model, *until], None
     if command != "run":
         raise SystemExit(f"unknown command {command!r}: run, review or fix-ci")
     if not env.get("PROMPT"):
         raise SystemExit("run needs the prompt input")
-    return ["ramp", "run", "--json", "--mode", env.get("MODE") or "auto", *model, *until], env["PROMPT"]
+    return ["waive", "run", "--json", "--mode", env.get("MODE") or "auto", *model, *until], env["PROMPT"]
 
 
 def outputs(command: str, stdout: str) -> dict[str, str]:

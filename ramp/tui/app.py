@@ -470,7 +470,7 @@ class RampApp(App[None]):
     # --- lifecycle ------------------------------------------------------------------
 
     async def on_mount(self) -> None:
-        self.title = "ramp"
+        self.title = "waive"
         self.sub_title = str(self.runtime.workdir)
 
         self.runtime.set_confirm_handler(self._confirm)
@@ -493,7 +493,7 @@ class RampApp(App[None]):
         report = self.runtime.project_trust
         assert report is not None
         listing = report.manifest.describe()
-        shown = listing[:8] + ([f"…and {len(listing) - 8} more (ramp trust --show)"] if len(listing) > 8 else [])
+        shown = listing[:8] + ([f"…and {len(listing) - 8} more (waive trust --show)"] if len(listing) > 8 else [])
         answer = await self._choose(
             f"This project's .ramp.yaml wants to run things ({report.directory.name}). Trust it?",
             TRUST_CHOICES,
@@ -777,10 +777,10 @@ class RampApp(App[None]):
         Measured in a real pty (scratch harness, not a unit test -- job control needs a
         controlling terminal, which ``run_test`` has no way to give it):
 
-        - ``ramp tui`` from the installed console script: stops, shell comes back, ``fg``
+        - ``waive tui`` from the installed console script: stops, shell comes back, ``fg``
           redraws with the prompt focused. Works with either signal, since ramp is the
           whole job.
-        - ``uv run ramp tui``: with the single-process signal the wrapper keeps running,
+        - ``uv run waive tui``: with the single-process signal the wrapper keeps running,
           bash never counts the job as stopped, and the terminal is simply dead. With
           the group signal both stop and the shell is usable again -- but ``fg`` resumes
           only the wrapper. Resuming the child is uv's to do, so suspend is best used
@@ -792,7 +792,7 @@ class RampApp(App[None]):
         driver = self._driver
         if driver is None or not driver.can_suspend:
             await self.write(
-                "this terminal cannot suspend ramp — ctrl+d quits instead", "warning"
+                "this terminal cannot suspend Waive — ctrl+d quits instead", "warning"
             )
             return
 

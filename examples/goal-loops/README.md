@@ -8,17 +8,17 @@ tested-by: tests/examples/test_goal_loops.py
 
 ## What
 
-`ramp run` answers once. `ramp goal` keeps taking turns until something says it is
+`waive run` answers once. `waive goal` keeps taking turns until something says it is
 finished, and the whole question is what that something is. Two of the three answers
 are objective and are what this example shows: `--until` runs a command and stops when
 it exits 0; `--metric` runs a command that prints a number, measures after every turn,
 and keeps the turn only when the number improved -- reverting the working tree when it
-did not. Without either, ramp spends a turn of its own asking the model to judge, which
+did not. Without either, Waive spends a turn of its own asking the model to judge, which
 is the weakest of the three and the reason the other two exist.
 
 `--metric` needs a git repository: reverting a turn is a checkpoint restore, and
-`ramp goal` refuses with `--metric needs a git repository` outside one. The baseline is
-snapshotted before turn 1 and its row id is printed at the end, so `ramp undo <id>`
+`waive goal` refuses with `--metric needs a git repository` outside one. The baseline is
+snapshotted before turn 1 and its row id is printed at the end, so `waive undo <id>`
 puts the tree back where the loop started.
 
 ## Files
@@ -31,7 +31,7 @@ puts the tree back where the loop started.
   starting at `10`
 
 Copy `workspace/` into your project. `<DIR>` in the commands below is that directory;
-run `ramp goal` from inside the project and drop `-C` entirely.
+run `waive goal` from inside the project and drop `-C` entirely.
 
 ## Run
 
@@ -44,7 +44,7 @@ just `…` stands for output the block does not check, and a line that stops ear
 where the value moves -- a duration, a generated id, today's date.
 
 ```bash run id=until
-ramp goal "write hello into greeting.txt" -C <DIR> --until "python3 until/check.py"
+waive goal "write hello into greeting.txt" -C <DIR> --until "python3 until/check.py"
 ```
 
 ```text output id=until
@@ -77,7 +77,7 @@ middle turn is not an improvement, so both of its files go: `data.txt` is restor
 `extra.txt` is deleted.
 
 ```bash run id=metric
-ramp goal "lower the number in metric/data.txt" -C <DIR> \
+waive goal "lower the number in metric/data.txt" -C <DIR> \
     --metric "python3 metric/bench.py" --minimize --target 3
 ```
 
@@ -106,11 +106,11 @@ changed: metric/data.txt, extra.txt
 
 goal met after 3 turns · changed 2: metric/data.txt, extra.txt · best 3 at turn
 3 (baseline 10, -70.0%) · 2 kept, 1 reverted · target reached
-back to where the loop started: ramp undo 1
+back to where the loop started: waive undo 1
 ```
 
 The summary wraps at 80 columns, which is where `best 3 at turn` and `3 (baseline 10,
--70.0%)` come apart. `ramp undo 1` is the baseline snapshot taken before turn 1.
+-70.0%)` come apart. `waive undo 1` is the baseline snapshot taken before turn 1.
 
 ## What to expect
 
@@ -138,14 +138,14 @@ Any command works as the condition, including the test suite. This one needs a m
 that can actually fix the failures, so it is not run by the suite:
 
 ```bash doc reason=live-model
-ramp goal "make the failing tests pass" --until "pytest -q" --turns 10
+waive goal "make the failing tests pass" --until "pytest -q" --turns 10
 ```
 
 `--metric` without `--target`: the loop runs its turn budget and stops early after
 `--plateau` turns that did not improve the number.
 
 ```bash doc reason=illustrative
-ramp goal "speed up the parser" --metric "python3 bench.py" --minimize --plateau 5
+waive goal "speed up the parser" --metric "python3 bench.py" --minimize --plateau 5
 ```
 
 Verified by `test_until_stops_when_the_command_passes`,

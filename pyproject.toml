@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ramp"
 dynamic = ["version"]
-description = "Local-first agent harness for coding and systems work"
+description = "Waive: a local-first coding agent for the models you run yourself"
 readme = "README.md"
 urls = { Repository = "https://github.com/mtecnic/ramp" }
 requires-python = ">=3.11,<3.14"
@@ -72,6 +72,8 @@ otel = [
 ]
 
 [project.scripts]
+waive = "ramp.cli.main:app"
+# The old name, kept so scripts and muscle memory keep working.
 ramp = "ramp.cli.main:app"
 
 # The version is read from ramp/__init__.py at build time: one source, and the
