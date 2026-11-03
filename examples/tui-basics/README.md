@@ -108,7 +108,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /init [notes] | /init write Draft a project instruction file for this repo
 /last                  Reprint the last run of tool output in full
 /memory [add|forget]   Show, add or forget facts
-/mode [name]           How much waive may do without asking (shift+tab cycles)
+/mode [name]           How much Waive may do without asking (shift+tab cycles)
 /model [ref | host[:port]] Scan, choose and assign models — everything in one screen
 /plan [off|done]       Toggle plan mode (investigate only)
 /processes [log|kill <id>] Background processes the agent started

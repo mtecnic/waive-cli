@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An MCP server over stdio: two arithmetic tools, one JSON-RPC message per line.
 
-Standard library only and no `import waive` -- this is a file you own. waive spawns it
+Standard library only and no `import ramp` -- this is a file you own. Waive spawns it
 with the command and arguments you registered:
 
     waive mcp add calc python3 calc_server.py

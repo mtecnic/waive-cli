@@ -1,4 +1,4 @@
-"""The GitHub Action's one step: build the waive command from the inputs, run it, and
+"""The GitHub Action's one step: build the `waive` command from the inputs, run it, and
 turn its final JSON line into step outputs. Standard library only."""
 
 from __future__ import annotations

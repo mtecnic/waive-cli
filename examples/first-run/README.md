@@ -86,7 +86,7 @@ waive run --quiet "say hello"
 ```
 
 ```text output id=hello
-Hello. waive is wired up.
+Hello. Waive is wired up.
 ```
 
 ## What to expect

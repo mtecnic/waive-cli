@@ -91,7 +91,7 @@ def test_the_first_prompt_is_answered_by_the_assigned_role(
 ) -> None:  # type: ignore[no-untyped-def]
     ws = tmp_path / "first-run-workspace"
     ws.mkdir()
-    provider = scripted_cli("first-run", text_turn("Hello. ramp is wired up."), workspace=ws)
+    provider = scripted_cli("first-run", text_turn("Hello. Waive is wired up."), workspace=ws)
     monkeypatch.chdir(ws)
 
     result = CliRunner().invoke(app, argv(block("first-run", "hello")))

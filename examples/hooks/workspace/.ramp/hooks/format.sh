@@ -1,7 +1,7 @@
 #!/bin/sh
-# A waive post_tool hook: strip trailing whitespace from the file just written.
+# A Waive post_tool hook: strip trailing whitespace from the file just written.
 #
-# waive substitutes {path} with the call's `path` argument, shell-quoted, so this
+# Waive substitutes {path} with the call's `path` argument, shell-quoted, so this
 # script takes it as $1 rather than parsing the JSON payload on stdin. post_tool
 # cannot block -- the write has already landed -- so a formatter belongs here and a
 # refusal belongs in pre_tool.

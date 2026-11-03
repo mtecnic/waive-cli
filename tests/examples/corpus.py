@@ -269,7 +269,7 @@ def _segments(line: str) -> list[list[str]]:
 
 
 def ramp_segments(body: str) -> list[list[str]]:
-    """Every `waive ...` command in a bash block as its tokens after "ramp".
+    """Every `waive ...` command in a bash block as its tokens after the command name.
 
     Leading `KEY=VAL` assignments are dropped, so `RAMP_HOME=/x waive run` is a ramp
     command; a segment whose first token is anything else (`jq`, `echo`, `cat`) is
@@ -287,7 +287,7 @@ def ramp_segments(body: str) -> list[list[str]]:
 
 
 def argv(block: Block, **subs: str) -> list[str]:
-    """The first `waive ...` line of a run block as tokens after "ramp", placeholders
+    """The first `waive ...` line of a run block as tokens after the command name, placeholders
     filled from ``subs``. Raises if a `<NAME>` is left unfilled."""
     commands = ramp_segments(block.body)
     if not commands:

@@ -1,5 +1,5 @@
 # A project config. `permission` is not a gated key: this file takes effect whether
-# or not the directory has been trusted, because it can only make waive ask more
+# or not the directory has been trusted, because it can only make Waive ask more
 # often, never less.
 permission:
   # Lower than the home's `dev`. Raising it here would be logged and ignored.

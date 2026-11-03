@@ -1,7 +1,7 @@
 #!/bin/sh
-# A ramp pre_tool hook: refuse any write under the checker's paths.
+# A Waive pre_tool hook: refuse any write under the checker's paths.
 #
-# ramp sends the call as JSON on stdin: {"event","tool_name","arguments",...}. Exit 2
+# Waive sends the call as JSON on stdin: {"event","tool_name","arguments",...}. Exit 2
 # blocks the call and the model reads the reason. Paths are matched as text in the
 # arguments, so a `terminal` command redirecting into tests/ is caught and a program
 # that writes there from inside is not -- name that gap in the design's failure modes.

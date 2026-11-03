@@ -1,5 +1,5 @@
 #!/bin/sh
-# A waive session_end hook: append one line per finished session.
+# A Waive session_end hook: append one line per finished session.
 #
 # session_end cannot block -- the session is already over -- so a non-zero exit here
 # is logged and nothing else. RAMP_SESSION_ID and RAMP_HOOK_EVENT are in the

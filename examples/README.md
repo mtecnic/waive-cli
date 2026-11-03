@@ -39,7 +39,7 @@ when `RAMP_TEST_ENDPOINT` points at one: a plain `waive run`, the `--json` line 
 - Addresses are documentation addresses only: `192.0.2.x`, `198.51.100.x`,
   `203.0.113.x`, `127.0.0.1`, `*.invalid`, `localhost`. Never a private LAN address.
 - Scripts an example ships -- hooks, MCP servers, benchmarks -- are POSIX `sh` or
-  plain Python with no third-party dependency and no `import waive`. They are a user's
+  plain Python with no third-party dependency and no `import ramp`. They are a user's
   files, and Waive's structural gates do not scan `examples/`.
 - Each README opens with front matter (`title`, `tags`, `needs`, `tested-by`) and ends
   with "Verified by" naming the test functions that run it.

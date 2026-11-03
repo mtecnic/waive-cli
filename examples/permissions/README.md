@@ -130,7 +130,7 @@ permission:
   accept_findings:
     - opaque_shell
   # Extra paths no tool may read or write, in any mode, on top of the built-in set
-  # (.env files, ssh and gpg keys, ~/.aws/credentials, waive's own state).
+  # (.env files, ssh and gpg keys, ~/.aws/credentials, Waive's own state).
   protect:
     - "**/deploy/*.pem"
   # Exemptions from the built-in set. Empty here: widening it is the one direction

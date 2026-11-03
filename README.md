@@ -784,7 +784,7 @@ that exists — and each file's untracked `*.local.md` companion straight after 
 file may take a share of the window (12,000 to 60,000 characters); anything cut is
 reported on the session card and the headless session line, never dropped silently.
 
-**Hooks** are commands waive runs at nine points: `session_start`, `user_prompt`,
+**Hooks** are commands Waive runs at nine points: `session_start`, `user_prompt`,
 `pre_tool`, `post_tool`, `notification` (Waive is about to ask you something),
 `subagent_stop`, `pre_compact`, `turn_complete` and `session_end`. Each gets a JSON
 payload on stdin, with Claude Code's field names (`hook_event_name`, `tool_input`)

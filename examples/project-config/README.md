@@ -128,7 +128,7 @@ skills:
   paths:
     - team-skills
 
-# Not gated: it changes how waive behaves, not what runs. It loads in an untrusted
+# Not gated: it changes how Waive behaves, not what runs. It loads in an untrusted
 # directory like any other setting.
 agent:
   max_iterations: 12

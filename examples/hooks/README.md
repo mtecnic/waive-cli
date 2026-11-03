@@ -8,12 +8,12 @@ tested-by: tests/examples/test_hooks.py
 
 ## What
 
-A hook is a shell command waive runs at a point in a session's life, without any change
+A hook is a shell command Waive runs at a point in a session's life, without any change
 to Waive. The events, in the order a session meets them, are `session_start`,
 `user_prompt`, `pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and
 `session_end`.
 
-The contract is small enough to state whole. waive runs the command line under
+The contract is small enough to state whole. Waive runs the command line under
 `/bin/bash -c` in the workdir with the call as JSON on stdin -- `event`, `session_id`,
 `cwd`, and per event `tool_name`/`arguments`/`result`, `prompt`,
 `text`/`iterations`/`files_changed`, `trigger` -- and with `RAMP_HOOK_EVENT` and
@@ -96,7 +96,7 @@ providers:
 model:
   default: lan/example-model
 
-# Five hooks, one per event worth an example. waive runs a hook's command line under
+# Five hooks, one per event worth an example. Waive runs a hook's command line under
 # /bin/bash -c in the workdir, with the call as JSON on stdin and {tool} {path} {args}
 # {result} substituted in, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt
 # turn or a turn_complete; on any other event a non-zero exit is reported and the turn
@@ -133,7 +133,7 @@ hooks:
 
 terminal:
   # A hook, like the agent's shell and every MCP server, gets a vetted environment
-  # rather than waive's own -- a keyring password has no business reaching a formatter.
+  # rather than Waive's own -- a keyring password has no business reaching a formatter.
   # These three are the names this example's hooks read.
   env_passthrough:
     - TEST_CMD

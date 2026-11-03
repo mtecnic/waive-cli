@@ -312,7 +312,7 @@ class TestOAuth:
 
         assert auth.registrations == [
             {
-                "client_name": "ramp",
+                "client_name": "waive",
                 "redirect_uris": [grant_redirect(said[0])],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
