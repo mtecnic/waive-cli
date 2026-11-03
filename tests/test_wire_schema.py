@@ -1,4 +1,4 @@
-"""The `--json` / `ramp serve` wire format is a contract, not whatever the dataclasses
+"""The `--json` / `waive serve` wire format is a contract, not whatever the dataclasses
 happen to hold today."""
 
 from __future__ import annotations

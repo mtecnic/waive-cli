@@ -677,7 +677,7 @@ def _resolve_mode(
 
     if plan:
         # Bare --plan gets plan mode's own preset, same as the dial. Left at the
-        # config's preset, a headless `ramp run --plan` inherited `dev`, where the
+        # config's preset, a headless `waive run --plan` inherited `dev`, where the
         # network asks -- and with nobody to answer, "ask" is "deny", so an unattended
         # plan silently lost the web.
         landing = "auto" if auto else "safe" if safe else None
@@ -778,7 +778,7 @@ async def _discover(address: str, refresh: bool) -> None:
         table.add_row(info.id, f"{info.context_window:,}" if info.context_window else "[dim]?[/]")
     console.print(table)
     # The command, not the YAML. This printed a snippet to copy into the file by hand
-    # while `ramp providers add` existed and does the probe and the write itself -- so
+    # while `waive providers add` existed and does the probe and the write itself -- so
     # the shortest path ran through a text editor for no reason. Not a `--save` flag
     # here: that would be a second writer for what `providers add` already does.
     console.print(f"\n[dim]save it:  waive providers add local --url {result.address}[/]")
@@ -824,7 +824,7 @@ def setup_command(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before writing")] = False,
 ) -> None:
     """Find the models on this network and assign the roles -- run this first."""
-    # An alias for `ramp scan --auto`, which already *is* the onboarding flow: the
+    # An alias for `waive scan --auto`, which already *is* the onboarding flow: the
     # wizard in `cli/wizard.py` ranks what it found, makes that ranking the default at
     # every prompt, and writes the provider list and the role tree. Nothing new happens
     # here, deliberately -- the same coroutine with the same arguments, so there is one
@@ -3866,8 +3866,8 @@ async def _cron_run(job_id: str | None, watch: bool) -> None:
             # A scheduled job answers to its log and to `outcome.output`, not to a
             # console nobody is watching. Rendering to `console` here streamed the
             # answer as the turn ran and the caller below printed it again, so every
-            # `ramp cron run <name>` said everything twice. `quiet` is not the lever:
-            # it means "no narration" and `ramp run --quiet` still prints the answer.
+            # `waive cron run <name>` said everything twice. `quiet` is not the lever:
+            # it means "no narration" and `waive run --quiet` still prints the answer.
             renderer = HeadlessRenderer(console=Console(file=io.StringIO()), quiet=True)
             text = await renderer.run(actor, job.prompt)
             await actor.stop()

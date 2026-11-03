@@ -19,7 +19,7 @@ archive:
   branch: main
 
   # The default is true: export when a session opens and again when it closes. It is
-  # off here so that `ramp archive sync` in the README has something left to do.
+  # off here so that `waive archive sync` in the README has something left to do.
   auto: false
 
   # Report credential-shaped strings in what is being archived. A sieve, not a

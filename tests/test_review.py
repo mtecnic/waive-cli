@@ -1,4 +1,4 @@
-"""`ramp review`: the diff, the model's findings, validation, and posting via gh."""
+"""`waive review`: the diff, the model's findings, validation, and posting via gh."""
 
 from __future__ import annotations
 

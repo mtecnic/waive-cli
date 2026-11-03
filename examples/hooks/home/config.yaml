@@ -7,7 +7,7 @@ providers:
 model:
   default: lan/example-model
 
-# Five hooks, one per event worth an example. ramp runs a hook's command line under
+# Five hooks, one per event worth an example. waive runs a hook's command line under
 # /bin/bash -c in the workdir, with the call as JSON on stdin and {tool} {path} {args}
 # {result} substituted in, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt
 # turn or a turn_complete; on any other event a non-zero exit is reported and the turn
@@ -44,7 +44,7 @@ hooks:
 
 terminal:
   # A hook, like the agent's shell and every MCP server, gets a vetted environment
-  # rather than ramp's own -- a keyring password has no business reaching a formatter.
+  # rather than waive's own -- a keyring password has no business reaching a formatter.
   # These three are the names this example's hooks read.
   env_passthrough:
     - TEST_CMD

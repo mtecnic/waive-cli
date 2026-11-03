@@ -9,7 +9,7 @@ machine is a `uv tool install --editable` pointing at the source tree, so **code
 take effect immediately and dependency changes do not**. Adding playwright to
 `pyproject.toml` and running `uv sync` populated the development venv, while the tool
 environment kept the dependency set it was installed with. The agent installed
-playwright into two other interpreters before working out that waive runs under a third:
+playwright into two other interpreters before working out that Waive runs under a third:
 "Both Pythons have playwright now, yet the tool still fails — it must use its own
 interpreter."
 

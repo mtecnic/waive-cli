@@ -34,7 +34,7 @@ def write_then_done(path: str, content: str, *, done: str = "done") -> tuple[byt
 
 def plan_reply() -> tuple[bytes]:
     """A planning turn that answers in text: a markdown plan with checkbox steps,
-    the shape `ramp run --plan` writes to PLAN.md when the model never calls
+    the shape `waive run --plan` writes to PLAN.md when the model never calls
     `exit_plan`."""
     return (text_turn(f"# {PLAN_TITLE}\n\n{PLAN_BODY}"),)
 
@@ -80,6 +80,6 @@ def browser_open(url: str) -> tuple[bytes, bytes]:
 
 
 def init_reply(body: str = "# Agents\n\nRun `pytest -q` before you finish.\n") -> tuple[bytes]:
-    """`ramp init`'s draft: the file inside a fence. ramp takes the *last* fenced
+    """`waive init`'s draft: the file inside a fence. ramp takes the *last* fenced
     block of the reply (`ramp.context.init_prompt.extract`)."""
     return (text_turn(f"Here is a first draft:\n\n```markdown\n{body.rstrip()}\n```\n"),)

@@ -274,7 +274,7 @@ class TestSessionAnnouncement:
     async def test_it_names_the_model_a_roles_config_actually_runs(
         self, runtime: Runtime
     ) -> None:
-        """`SessionReady.model` read `model.default`, which `ramp scan --auto` never writes.
+        """`SessionReady.model` read `model.default`, which `waive scan --auto` never writes.
 
         A config with only a `roles:` tree -- what every scan and every `providers add
         --role` produces -- left this field empty, so the announce card said nothing
@@ -297,7 +297,7 @@ class TestSessionAnnouncement:
     async def test_the_stored_session_records_the_same_model(
         self, runtime: Runtime
     ) -> None:
-        """`ramp sessions`' column and the announce card must not disagree."""
+        """`waive sessions`' column and the announce card must not disagree."""
         runtime.config.model.default = "lan/stale-name"
         runtime.config.model.roles = {"main": ["lan/actually-running"]}
 
@@ -364,7 +364,7 @@ class TestSessionAnnouncement:
     async def test_a_subagent_session_records_which_model_ran_it(
         self, runtime: Runtime
     ) -> None:
-        """Subagents are most of the rows in `ramp sessions`, and every one was blank."""
+        """Subagents are most of the rows in `waive sessions`, and every one was blank."""
         runtime.config.model.roles = {
             "main": ["lan/big"],
             "subagent": ["lan2/small"],
@@ -656,7 +656,7 @@ class TestSuspend:
 
 
 class TestSettingsThatClaimToDoSomethingDoIt:
-    """Five keys were declared in the schema, documented in `ramp config --explain`, and
+    """Five keys were declared in the schema, documented in `waive config --explain`, and
     read by nothing. Three of them govern text the model reads, so the config was not
     merely inert -- it described a prompt it did not control."""
 

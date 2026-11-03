@@ -1,6 +1,6 @@
 """What a session can actually reach, said once, out loud.
 
-`ramp models` and `ramp scan` have always checked this. A session never did: it logged
+`waive models` and `waive scan` have always checked this. A session never did: it logged
 `runtime ready: ... providers=lan,lan2,lan23,lan39,lan33,lan42,lan42-8080` -- the
 configured names, three of which had been unreachable for a fortnight -- and told the
 user nothing either way. Measured on this machine in September: 64 "provider is down"
@@ -206,7 +206,7 @@ class TestAStaleCacheDoesNotResurrectADeadBox:
         assert registry.discovery_snapshot("lan") is None
 
     def test_a_live_success_still_borrows_the_measured_speed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        """The trade this method exists for is intact: only `ramp scan --bench` measures
+        """The trade this method exists for is intact: only `waive scan --bench` measures
         prefill, and an ordinary runtime discovery is fresher but blind to speed."""
         registry = self._registry(tmp_path)
         benched = result(URLS["lan"], "big-model")

@@ -3,8 +3,8 @@
 Every count in it was wrong before this file existed. The README said 18 built-in
 tools when the registry discovered 20; it said 30 packaged skills in one paragraph and
 45 in another; it said "~2,100 tests" against a suite that collected 3,130; and six
-commands that ship -- `ramp check`, `ramp init`, `ramp watch`, `ramp goal`,
-`ramp undo`, `ramp checkpoints` -- were not in the command reference at all. None of
+commands that ship -- `waive check`, `waive init`, `waive watch`, `waive goal`,
+`waive undo`, `waive checkpoints` -- were not in the command reference at all. None of
 those was a typo: each was true when it was written and nothing re-read it afterwards.
 
 So the numbers are derived here and compared with the prose. A tool added to

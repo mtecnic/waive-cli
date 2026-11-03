@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The condition `ramp run --until` retries against: greeting.txt must say hello.
+"""The condition `waive run --until` retries against: greeting.txt must say hello.
 
 Exit 0 means done, and `--until` checks it before the first attempt as well as after
 each one -- asking a model to fix working code is how working code stops working.

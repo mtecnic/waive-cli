@@ -257,7 +257,7 @@ class TestSomeoneDropsInAScreenshot:
     async def test_the_transcript_keeps_a_path_not_a_blob(
         self, session
     ) -> None:  # type: ignore[no-untyped-def]
-        """What `ramp sessions` and `session_search` are left holding afterwards."""
+        """What `waive sessions` and `session_search` are left holding afterwards."""
         store, build, workspace, _ = session
         (workspace / "shot.png").write_bytes(RED_PNG)
 

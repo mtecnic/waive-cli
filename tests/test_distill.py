@@ -202,7 +202,7 @@ class TestProposals:
         assert store.discard("other") and not store.discard("other")
 
     def test_a_directory_skill_is_patched_in_place(self, tmp_path: Path) -> None:
-        """`ramp skills add` installs `<name>/SKILL.md` beside the scripts it ships.
+        """`waive skills add` installs `<name>/SKILL.md` beside the scripts it ships.
         Applying a proposal wrote the flat `<name>.md` regardless, so the directory
         kept the old text, the loader saw one name twice, and the reviewed patch was
         not the file the model would read."""

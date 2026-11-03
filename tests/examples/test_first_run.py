@@ -27,7 +27,7 @@ SHIPPED_CONFIG = EXAMPLES / "first-run" / "home" / "config.yaml"
 
 
 class FirstRunDiscovery:
-    """What `ramp scan` would have found: one vLLM box on 192.0.2.10:8000."""
+    """What `waive scan` would have found: one vLLM box on 192.0.2.10:8000."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.scans: list[dict[str, Any]] = []
@@ -57,10 +57,10 @@ class FirstRunDiscovery:
 def test_setup_writes_the_very_same_file(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`ramp setup` is an alias, and this is what makes that claim checkable.
+    """`waive setup` is an alias, and this is what makes that claim checkable.
 
-    The README tells a first-time reader to run `ramp setup` and then explains
-    `ramp scan --auto --yes`, so the two had better produce the same configuration. An
+    The README tells a first-time reader to run `waive setup` and then explains
+    `waive scan --auto --yes`, so the two had better produce the same configuration. An
     alias that drifted would leave the page describing a flow nobody runs.
     """
     monkeypatch.setattr("ramp.cli.main.AutoDiscovery", FirstRunDiscovery)
@@ -82,7 +82,7 @@ def test_scan_auto_writes_the_configuration_this_example_ships(
     assert result.exit_code == 0, result.output
     assert_output(output("first-run", "scan"), result.output)
     assert (isolated_home / "config.yaml").read_bytes() == SHIPPED_CONFIG.read_bytes(), (
-        "home/config.yaml is no longer what `ramp scan --auto --yes` writes"
+        "home/config.yaml is no longer what `waive scan --auto --yes` writes"
     )
 
 

@@ -10,5 +10,5 @@ model:
 memory:
   # Characters, not tokens -- roughly 250 tokens per thousand characters. Past the
   # budget the *newest* lines are the ones the model stops seeing, and
-  # `ramp memory list` says which.
+  # `waive memory list` says which.
   budget: 2000

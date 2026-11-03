@@ -448,7 +448,7 @@ class TestTheModelKnowsWhereItIs:
 class TestTheArchiveSeesAnOpenSession:
     """157 of 198 sessions were archived. The ten-hour one was not: sync ran at session
     start and at clean shutdown, and nothing in between. `archive.interval_seconds` was
-    declared, documented in `ramp config`, and read by nothing at all."""
+    declared, documented in `waive config`, and read by nothing at all."""
 
     async def test_the_setting_is_now_wired(self, workspace: Path, isolated_home: Path) -> None:
         import asyncio

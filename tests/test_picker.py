@@ -196,7 +196,7 @@ class TestTheSlashCommand:
         """The detail line is the human-facing half of the ranking in provider/assign.
 
         It lives beside the ranking, not beside the picker, because there are now two
-        surfaces asking the same question -- `/models` and `ramp scan --auto` -- and the
+        surfaces asking the same question -- `/models` and `waive scan --auto` -- and the
         TUI's private copy had already gone stale on `mechanical`, still describing it as
         wanting speed after the ranking was fixed to require it hold main's window.
         """

@@ -72,7 +72,7 @@ class MCPServerConfig:
     url: str | None = None
     #: Static request headers for an HTTP server; a value may be `$ENV:NAME`.
     headers: dict[str, str] = field(default_factory=dict)
-    #: `oauth`: a grant obtained with `ramp mcp login`, refreshed as needed.
+    #: `oauth`: a grant obtained with `waive mcp login`, refreshed as needed.
     auth: Literal["oauth"] | None = None
     #: Unset means the default for the transport: `full` for a process you started,
     #: `untrusted` for an endpoint on the network.
@@ -182,7 +182,7 @@ class MCPClient:
             # cancels a connect still in flight -- and the server it spawned is not in
             # any registry yet, so nothing else will ever stop it. Left running, its
             # transport was finalised after the loop closed and printed `RuntimeError:
-            # Event loop is closed` under every short-lived command (`ramp sessions`).
+            # Event loop is closed` under every short-lived command (`waive sessions`).
             await self.disconnect()
             raise
 

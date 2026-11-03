@@ -944,7 +944,7 @@ class AgentLoop:
         notes: list[tuple[str, str]] = []
         if not resolved.context_window_measured:
             notes.append((
-                f"{resolved.ref}: the server does not report its context window, so waive "
+                f"{resolved.ref}: the server does not report its context window, so Waive "
                 f"is assuming {resolved.context_window:,} tokens. Set `context_window` on "
                 f"provider {resolved.provider!r} to the size the server really loads.",
                 "warning",
@@ -1411,7 +1411,7 @@ class AgentLoop:
         if all(c.name in READ_ONLY_TOOLS for c in calls):
             return False
 
-        # The approval boundary earns a name `ramp undo` can find: during planning
+        # The approval boundary earns a name `waive undo` can find: during planning
         # the workspace is untouched, so the checkpoint before exit_plan IS the
         # pre-execution state.
         label = f"before {calls[0].name}"

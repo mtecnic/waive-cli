@@ -47,7 +47,7 @@ def test_mcp_add_writes_the_shipped_registry(
 def test_mcp_list_starts_the_server_and_names_its_tools(
     example_workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """`ramp mcp list` is the one `ramp mcp` subcommand that spawns each server (a
+    """`waive mcp list` is the one `waive mcp` subcommand that spawns each server (a
     session start does too): the tool names it prints came back over stdio from
     `calc_server.py`, not from the config file."""
     ws = example_workspace("mcp")
@@ -80,7 +80,7 @@ def test_an_http_server_is_saved_with_its_oauth_flag(
 def test_a_published_server_is_registered_by_its_launcher(
     example_workspace, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """`ramp mcp add` writes the entry and contacts nothing.
+    """`waive mcp add` writes the entry and contacts nothing.
 
     `uvx` fetches `mcp-server-fetch` from PyPI when a session first spawns it. That the
     command succeeds here is the evidence: this suite is hermetic and `uvx` need not be

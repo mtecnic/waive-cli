@@ -86,7 +86,7 @@ def test_revoking_forgets_the_grant(project: Path, isolated_home: Path) -> None:
 
 
 def test_both_shipped_skills_parse_from_the_directories_the_grant_names(project: Path) -> None:
-    """`ramp trust --show` prints two `skills from:` lines; this is the other half of
+    """`waive trust --show` prints two `skills from:` lines; this is the other half of
     that claim -- that each directory holds a file ramp actually reads as a skill.
 
     Asserted here because nothing else does: the corpus guard globs `SKILL.md`, and

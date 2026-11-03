@@ -1,10 +1,10 @@
 """examples/memory-and-distill: what ramp carries between sessions, and where it
 comes from.
 
-`ramp memory add/list/forget` need no model at all. `ramp memory distill` needs a
+`waive memory add/list/forget` need no model at all. `waive memory distill` needs a
 completion asked *without* streaming, so the whole module runs on
 `scripted_completer`, which answers both shapes off one queue: a streamed request
-(`ramp run`, `ramp continue`) becomes a text turn through the real SSE parser, a
+(`waive run`, `waive continue`) becomes a text turn through the real SSE parser, a
 plain one is served as `choices[0].message.content`. That is what lets a single
 fixture carry a topic whose README mixes the two.
 
@@ -80,7 +80,7 @@ def memory_and_distill_workspace(  # type: ignore[no-untyped-def]
 ) -> Callable[..., tuple[Path, list[dict[str, Any]]]]:
     """`make(*answers)` -> the workspace and the request payloads the model saw.
 
-    The process is left standing in the workspace, so the README's bare `ramp ...`
+    The process is left standing in the workspace, so the README's bare `waive ...`
     lines run exactly as written -- none of them passes `-C`.
     """
 

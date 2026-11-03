@@ -415,7 +415,7 @@ class TestAnErrorSaysWhatToDoNext:
 
     async def test_a_404_says_the_model_may_not_be_served(self) -> None:
         message = str(await self.error_from(lambda r: httpx.Response(404, json={"error": {"message": "The model `qwen` does not exist."}})))
-        assert "may not serve 'qwen'" in message and "ramp models --all" in message
+        assert "may not serve 'qwen'" in message and "waive models --all" in message
 
     async def test_the_stream_path_explains_too(self) -> None:
         def refuse(request: httpx.Request) -> httpx.Response:

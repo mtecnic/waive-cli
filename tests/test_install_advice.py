@@ -2,9 +2,9 @@
 
 `ModuleNotFoundError: No module named 'playwright'` is true and useless. Which command
 fixes it depends on how ramp was installed, and getting that wrong cost a real debugging
-session: `ramp` on the reporting machine is a `uv tool install --editable`, so code
+session: `waive` on the reporting machine is a `uv tool install --editable`, so code
 changes took effect immediately and dependency changes did not. playwright ended up
-installed in two interpreters that were not the one ramp runs under.
+installed in two interpreters that were not the one waive runs under.
 """
 
 from __future__ import annotations

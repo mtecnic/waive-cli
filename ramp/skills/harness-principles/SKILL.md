@@ -17,7 +17,7 @@ writer's control.** Everything below is that sentence applied.
 ## The role split
 
 - **Orchestrator** is code: it opens stages, runs gates, retries, and decides when work
-  is done. In ramp that is `ramp goal --until CHECK` (or `--metric`), a `turn_complete`
+  is done. In Waive that is `waive goal --until CHECK` (or `--metric`), a `turn_complete`
   hook, and the permission mode. Never the model's own judgement of "finished".
 - **Writer** is the model: it proposes a design and writes product code inside the
   stage the orchestrator opened.
@@ -77,7 +77,7 @@ Two mechanisms, use both:
 - **A `pre_tool` hook** refusing writes under the check paths. `scripts/guard-paths.sh`
   here is ready to use; it reads the tool's arguments from stdin and exits 2, which
   blocks the call, when the path is under `acceptance/`, `tests/`, or `design/` after
-  approval. Put it in `.ramp.yaml` (the project must be `ramp trust`ed) or the user's
+  approval. Put it in `.ramp.yaml` (the project must be `waive trust`ed) or the user's
   config:
 
   ```yaml

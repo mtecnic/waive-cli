@@ -466,8 +466,8 @@ class TestHealthOutlivesTheChain:
 
 class TestASessionRecordsWhatWillRunIt:
     """`model.default` is the key `roles:` superseded. Consulting it alone meant a
-    config written by `ramp scan --auto` -- roles, no default -- created sessions with
-    no model recorded: `ramp sessions` printed an empty column and `ramp run --json`
+    config written by `waive scan --auto` -- roles, no default -- created sessions with
+    no model recorded: `waive sessions` printed an empty column and `waive run --json`
     opened its stream with `"model": ""`, while every turn ran on the chain's head."""
 
     async def test_the_role_chain_head_is_recorded_when_there_is_no_default(

@@ -121,7 +121,7 @@ def build(root: Path, notes: str = "") -> str:
     lines += [
         "",
         "Print the complete file in a single fenced ```markdown block and nothing else "
-        "after it. **Do not write it to disk** -- the user reviews it first and waive "
+        "after it. **Do not write it to disk** -- the user reviews it first and Waive "
         "saves it.",
     ]
     return "\n".join(lines)

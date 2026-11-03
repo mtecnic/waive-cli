@@ -650,7 +650,7 @@ class TestWatchingSubagentsWork:
 class TestUndo:
     """A subagent's worktree is deleted the moment it finishes, so any checkpoint
     rooted there is a row pointing at a directory that no longer exists -- and
-    `ramp undo` with no arguments takes the newest checkpoint in the store."""
+    `waive undo` with no arguments takes the newest checkpoint in the store."""
 
     async def test_a_writing_subagent_leaves_no_checkpoint_of_its_own(
         self, runtime: Runtime, repo: Path

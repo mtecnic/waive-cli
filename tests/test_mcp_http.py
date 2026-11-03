@@ -131,7 +131,7 @@ class TestStreamableHttp:
         with pytest.raises(ToolError) as info:
             await client.connect()
         assert info.value.kind is ToolErrorKind.PERMISSION_DENIED
-        assert "ramp mcp login remote" in info.value.detail
+        assert "waive mcp login remote" in info.value.detail
         assert not client.connected
 
     async def test_a_401_is_retried_once_with_a_fresh_token(self) -> None:
@@ -341,9 +341,9 @@ class TestOAuth:
         assert await source() == "at-1" and auth.tokens_issued == 1
 
         store.save(Grant(server="remote", resource="r", token_endpoint="https://auth.invalid/oauth/token", client_id="c", access_token="stale", refresh_token="bad", expires_at=0))
-        with pytest.raises(ToolError, match="ramp mcp login remote"):
+        with pytest.raises(ToolError, match="waive mcp login remote"):
             await source()
-        with pytest.raises(ToolError, match="ramp mcp login nope"):
+        with pytest.raises(ToolError, match="waive mcp login nope"):
             await GrantSource("nope", store, client=http)()
 
     async def test_an_oauth_server_end_to_end_through_the_manager(self, tmp_path: Path) -> None:

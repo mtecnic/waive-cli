@@ -1,4 +1,4 @@
-"""`ramp run --json`: the session's event stream as newline-delimited JSON.
+"""`waive run --json`: the session's event stream as newline-delimited JSON.
 
 Nothing machine-readable existed: CI, scripts and any future editor integration had
 to scrape rich text. Every line is one object with a stable `type`; the final

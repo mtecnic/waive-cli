@@ -274,8 +274,8 @@ def test_gated_project_keys_are_explained_with_ramp_trust(directory: Path) -> No
     gated = _gated_keys_in(raw)
     if gated:
         readme = (directory / "README.md").read_text(encoding="utf-8")
-        assert "ramp trust" in readme, (
-            f"{project.relative_to(ROOT)} sets gated {gated}; the README must say `ramp trust`"
+        assert "waive trust" in readme, (
+            f"{project.relative_to(ROOT)} sets gated {gated}; the README must say `waive trust`"
         )
 
 
@@ -493,16 +493,16 @@ class TestHelpers:
 
     def test_argv_strips_prompts_joins_continuations_and_fills_placeholders(self) -> None:
         b = Block("x", EXAMPLES / "x" / "README.md", 1, "bash", {"run": "", "id": "a"},
-                  "# a comment\n$ RAMP_HOME=/tmp/h ramp goal \"lower it\" \\\n    -C <DIR> --metric 'python bench.py' | tee log\n")
+                  "# a comment\n$ RAMP_HOME=/tmp/h waive goal \"lower it\" \\\n    -C <DIR> --metric 'python bench.py' | tee log\n")
         assert argv(b, DIR="/work") == ["goal", "lower it", "-C", "/work", "--metric", "python bench.py"]
         with pytest.raises(KeyError, match="<DIR>"):
             argv(b)
 
     def test_ramp_segments_finds_every_ramp_command_on_a_line(self) -> None:
-        assert ramp_segments("ramp models && ramp tools; echo done || ramp check .\n") == [
+        assert ramp_segments("waive models && waive tools; echo done || waive check .\n") == [
             ["models"], ["tools"], ["check", "."],
         ]
-        assert ramp_segments("echo 'fix it' | ramp run --json 2>&1\n") == [["run", "--json", "2>"]]
+        assert ramp_segments("echo 'fix it' | waive run --json 2>&1\n") == [["run", "--json", "2>"]]
 
     def test_block_prefers_the_run_block_when_run_and_output_share_an_id(self) -> None:
         assert block("_template", "hello").role == "run"

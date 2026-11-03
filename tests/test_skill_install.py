@@ -1,4 +1,4 @@
-"""`ramp skills add`: resolution, fetch, discovery, scan, install, remove, update.
+"""`waive skills add`: resolution, fetch, discovery, scan, install, remove, update.
 
 Hermetic. A local bare repository stands in for GitHub through the installer's
 `github_base` seam, so `owner/repo/skills/foo#main` goes through the real `git clone`;

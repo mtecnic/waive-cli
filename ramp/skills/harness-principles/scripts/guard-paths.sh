@@ -6,7 +6,7 @@
 # arguments, so a `terminal` command redirecting into tests/ is caught and a program
 # that writes there from inside is not -- name that gap in the design's failure modes.
 #
-# Usage in .ramp.yaml (after `ramp trust`) or ~/.ramp/config.yaml:
+# Usage in .ramp.yaml (after `waive trust`) or ~/.ramp/config.yaml:
 #   hooks:
 #     - event: pre_tool
 #       tools: [write_file, patch, terminal]

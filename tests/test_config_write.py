@@ -29,7 +29,7 @@ from ramp.config.write import (
 )
 
 SAMPLE = """\
-# ramp configuration -- hand written
+# waive configuration -- hand written
 permission:
   # safe = ask before editing | dev = auto-edit | auto = no prompts
   mode: dev
@@ -75,7 +75,7 @@ class TestSetBlock:
 
     def test_an_empty_chain_is_a_list_not_null(self, config_file: Path) -> None:
         """A bare `subagent:` is YAML null and `roles.subagent` must be a list, so the
-        file `ramp providers add --role` wrote on a fresh home did not load at all."""
+        file `waive providers add --role` wrote on a fresh home did not load at all."""
         set_block(config_file, "model", "roles", {"main": ["lan/qwen"], "subagent": []})
         loaded = yaml.safe_load(config_file.read_text())
 
@@ -96,7 +96,7 @@ class TestSetBlock:
             assert line in after.splitlines(), line
 
     def test_rewriting_replaces_rather_than_appends(self, config_file: Path) -> None:
-        """Otherwise a second `ramp scan --auto` leaves two `roles:` keys."""
+        """Otherwise a second `waive scan --auto` leaves two `roles:` keys."""
         set_block(config_file, "model", "roles", TREE)
         set_block(config_file, "model", "roles", {"main": ["lan/only"]})
         text = config_file.read_text()
@@ -196,7 +196,7 @@ class TestMergeList:
 
 class TestTheyComposeWithSetScalar:
     def test_all_three_writers_on_one_file(self, config_file: Path) -> None:
-        """What `ramp scan --auto` followed by `/archive on` actually does."""
+        """What `waive scan --auto` followed by `/archive on` actually does."""
         merge_list(config_file, "providers", [{"name": "lan39", "url": "http://10.0.0.39:8000"}])
         set_block(config_file, "model", "roles", TREE)
         set_scalar(config_file, "archive", "enabled", True)
@@ -426,7 +426,7 @@ class TestRemoveListEntry:
     """`merge_list` could only append, so a dead provider was permanent.
 
     A real config accumulated three endpoints whose hosts were gone, and the only
-    remedy was hand-editing YAML: `ramp scan --save` appends, `providers add` refuses a
+    remedy was hand-editing YAML: `waive scan --save` appends, `providers add` refuses a
     name that already maps elsewhere, and nothing anywhere could delete.
     """
 
@@ -537,8 +537,8 @@ class TestMergeListStillGuardsTheScanPath:
     def test_merge_list_still_refuses_to_repoint_a_name(self, tmp_path: Path) -> None:
         """The guard a real bug produced, and the reason it must survive the CLI change.
 
-        `ramp providers add NAME --url NEW` now re-points, because that command names
-        both halves and is someone saying "the box moved". `ramp scan --save` calls
+        `waive providers add NAME --url NEW` now re-points, because that command names
+        both halves and is someone saying "the box moved". `waive scan --save` calls
         `merge_list` directly with whatever it discovered, and a scan silently moving a
         name it did not choose is how every role ref once resolved to the wrong port.
         Only the explicit path changed; this one still refuses.

@@ -1,4 +1,4 @@
-"""The GitHub Action (`action.yml` + `scripts/action_run.py`) and `ramp fix-ci`."""
+"""The GitHub Action (`action.yml` + `scripts/action_run.py`) and `waive fix-ci`."""
 
 from __future__ import annotations
 

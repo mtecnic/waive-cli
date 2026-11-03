@@ -42,8 +42,8 @@ def chdir_workspace(
     """Build an example's workspace, queue its turns, and run from inside it.
 
     This unit's one copy, imported by its other three modules rather than repeated in
-    each. The `chdir` is not incidental: `ramp audit`, `ramp checkpoints`, `ramp undo`,
-    `ramp trust` and `ramp config` have no `--dir`, so a test that stays in pytest's
+    each. The `chdir` is not incidental: `waive audit`, `waive checkpoints`, `waive undo`,
+    `waive trust` and `waive config` have no `--dir`, so a test that stays in pytest's
     working directory reads a different project than the README does. Filed as
     `helper_requests[chdir_workspace]` for promotion into `tests/examples/conftest.py`
     if another unit wants it.

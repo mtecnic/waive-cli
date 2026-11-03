@@ -1,6 +1,6 @@
 """ramp is Waive on the surface: the command, the messages, the agent's own name.
 
-The names on disk -- `~/.ramp`, `RAMP_*`, `.ramp.yaml`, the `ramp` package -- stay, so
+The names on disk -- `~/.ramp`, `RAMP_*`, `.ramp.yaml`, the `waive` package -- stay, so
 existing installs keep working; this pins the surface, not them."""
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def test_the_agent_calls_itself_waive() -> None:
 
 
 def test_no_message_tells_the_user_to_type_ramp() -> None:
-    """Every `ramp <subcommand>` in a string the program can show now says `waive`."""
+    """Every `waive <subcommand>` in a string the program can show now says `waive`."""
     subs = "|".join(re.escape(n) for n in get_command(app).commands)  # type: ignore[attr-defined]
     stale = re.compile(rf"(?<![\w./-])ramp (?:{subs})\b")
     found: list[str] = []

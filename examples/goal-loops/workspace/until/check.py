@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The stopping condition for `ramp goal --until`: exit 0 once greeting.txt says hello.
+"""The stopping condition for `waive goal --until`: exit 0 once greeting.txt says hello.
 
 `--until` runs this command after every turn, from the workspace root, through the
 shell. Exit 0 means the goal is met and the loop stops; any other status is fed back

@@ -2,9 +2,9 @@
 
 Three places used to answer "nothing is configured" three different ways, and one of
 them named `model.default` -- a key that goes inert the moment `roles:` exists, so a new
-user was pointed at a setting that may do nothing. `ramp init` sounds like setup and is
+user was pointed at a setting that may do nothing. `waive init` sounds like setup and is
 not: it writes a project instruction file *by asking the model*, so it needs a working
-model already. The flow that does the job, `ramp scan --auto`, could not be guessed.
+model already. The flow that does the job, `waive scan --auto`, could not be guessed.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ YES_AT = list(inspect.signature(_scan).parameters).index("yes")
 class TestSetupIsScanAuto:
     """A thin alias, and the point is that it stays thin.
 
-    Anything that made `ramp setup` behave differently from the command it aliases would
+    Anything that made `waive setup` behave differently from the command it aliases would
     be a second onboarding path to keep in step, which is what `scripts/duplication.py`
     exists to prevent.
     """
@@ -50,7 +50,7 @@ class TestSetupIsScanAuto:
 
         assert len(recorded) == 2
         assert recorded[0] == recorded[1], (
-            "`ramp setup` must be `ramp scan --auto`, not a second flow beside it"
+            "`waive setup` must be `waive scan --auto`, not a second flow beside it"
         )
 
     def test_it_asks_before_writing_unless_told_not_to(
@@ -76,7 +76,7 @@ class TestTheEmptyStateHasOneAnswer:
         result = CliRunner().invoke(app, [])
 
         assert result.exit_code == 0
-        assert "ramp setup" in result.output
+        assert "waive setup" in result.output
 
     def test_bare_ramp_is_quiet_once_a_provider_exists(self, isolated_home: Path) -> None:
         (isolated_home / "config.yaml").write_text(
@@ -89,7 +89,7 @@ class TestTheEmptyStateHasOneAnswer:
         assert "no providers configured" not in result.output
 
     def test_a_broken_config_still_leaves_help_working(self, isolated_home: Path) -> None:
-        """`ramp --help` is what someone reaches for when something is already wrong."""
+        """`waive --help` is what someone reaches for when something is already wrong."""
         (isolated_home / "config.yaml").write_text("model: [this is not\n", encoding="utf-8")
 
         result = CliRunner().invoke(app, [])
@@ -109,7 +109,7 @@ class TestTheEmptyStateHasOneAnswer:
             asyncio.run(registry.resolve())
 
         message = str(caught.value)
-        assert "ramp setup" in message
+        assert "waive setup" in message
         assert "model.default" not in message
 
 
@@ -144,7 +144,7 @@ class TestDiscoverHandsBackACommand:
         result = CliRunner().invoke(app, ["discover", "192.0.2.10:8000"])
 
         assert result.exit_code == 0, result.output
-        assert "ramp providers add" in result.output
+        assert "waive providers add" in result.output
         assert "192.0.2.10:8000" in result.output
 
     def test_it_no_longer_prints_yaml_to_paste(self, probed: None) -> None:
@@ -160,10 +160,10 @@ class TestDiscoverHandsBackACommand:
 
 
 class TestTheCliMirrorsTheManager:
-    """`ramp model` is the CLI's single door to the same four operations.
+    """`waive model` is the CLI's single door to the same four operations.
 
-    The existing verbs still work -- `ramp models`, `ramp providers add/remove`,
-    `ramp scan`, `ramp setup` are what the examples and any script already use, so this
+    The existing verbs still work -- `waive models`, `waive providers add/remove`,
+    `waive scan`, `waive setup` are what the examples and any script already use, so this
     is one door added rather than five removed. All of them reach the same functions in
     `ramp/provider/admin.py`.
     """

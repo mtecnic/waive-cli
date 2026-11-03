@@ -79,7 +79,7 @@ class ProviderRegistry:
         self._discovered: dict[str, DiscoveryResult] = {}
         #: Configured providers that cannot be used, by name, with the reason.
         self.unavailable: dict[str, str] = {}
-        # `ramp scan` caches under the global home while a runtime's discovery caches
+        # `waive scan` caches under the global home while a runtime's discovery caches
         # per profile -- two stores describing one network. Bench figures (prefill
         # speed above all) land only in the scan's store, so `discovery_snapshot`
         # consults it as a fallback when the composition root says where it is.

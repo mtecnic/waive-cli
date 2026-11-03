@@ -33,7 +33,7 @@ def _cron_store(home: Path):  # type: ignore[no-untyped-def]
 @pytest.fixture
 def cron_example(scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     """`install(*bodies)` -> the workspace, with the example's job store in place and
-    the process standing in the workspace, which is what `ramp cron add` records."""
+    the process standing in the workspace, which is what `waive cron add` records."""
 
     def install(*bodies: bytes) -> Path:
         ws = example_workspace(EXAMPLE)

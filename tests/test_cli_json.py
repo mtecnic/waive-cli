@@ -3,7 +3,7 @@
 Both of these commands advertise "one JSON object per line" and both printed through
 Rich's `Console`, which soft-wraps at 80 columns whenever stdout is not a terminal --
 which is exactly when a `--json` flag is used. A wrapped line is not a parse error a
-human notices; it is a `jq` pipeline that fails on someone else's machine. `ramp usage
+human notices; it is a `jq` pipeline that fails on someone else's machine. `waive usage
 --json` had a second, louder fault: it asked a `slots=True` dataclass for its
 `__dict__` and exited 1 with an AttributeError.
 
