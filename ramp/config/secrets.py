@@ -51,7 +51,7 @@ def resolve_api_key(ref: str | None) -> tuple[str | None, Source]:
     if ref.startswith(KEYRING_REF_PREFIX):
         service, _, username = ref[len(KEYRING_REF_PREFIX):].partition("/")
         try:
-            import keyring  # type: ignore[import-not-found]
+            import keyring  # type: ignore[import-not-found,unused-ignore]
         except ImportError as exc:
             raise ConfigError(
                 "api_key uses $KEYRING: but the keyring package is not installed; "
