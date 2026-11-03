@@ -1,6 +1,6 @@
 """ramp is Waive on the surface: the command, the messages, the agent's own name.
 
-The names on disk -- `~/.ramp`, `RAMP_*`, `.ramp.yaml`, the `waive` package -- stay, so
+The names on disk -- `~/.ramp`, `RAMP_*`, `.ramp.yaml`, the `ramp` package -- stay, so
 existing installs keep working; this pins the surface, not them."""
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def test_both_entry_points_exist() -> None:
     import tomllib
 
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
-    assert scripts["waive"] == scripts["ramp"] == "ramp.cli.main:app"
+    assert scripts["waive"] == scripts["ramp"] == "ramp.cli.main:entry"
 
 
 def test_the_agent_calls_itself_waive() -> None:
@@ -60,7 +60,9 @@ def test_the_docs_say_waive() -> None:
 
 def test_the_old_command_still_runs() -> None:
     done = subprocess.run(
-        [sys.executable, "-c", "import sys; from ramp.cli.main import app; sys.argv=['ramp','--version']; app()"],
+        [sys.executable, "-c", "import sys; from ramp.cli.main import entry; sys.argv=['ramp','--help']; entry()"],
         capture_output=True, text=True, check=False,
     )
-    assert "0." in done.stdout
+    assert done.returncode == 0, done.stderr
+    # Invoked as `ramp`, it still introduces itself as waive.
+    assert "Usage: waive" in done.stdout

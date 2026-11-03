@@ -4085,5 +4085,14 @@ def mcp_remove(name: Annotated[str, typer.Argument()]) -> None:
     console.print(f"[green]✓[/] removed {name}")
 
 
+def entry() -> None:
+    """The console script behind both `waive` and the `ramp` alias.
+
+    Click names the program after argv[0], so the alias would print `Usage: ramp`
+    and every help screen would teach the old name. Fixing the name here means both
+    commands show `waive`."""
+    app(prog_name="waive")
+
+
 if __name__ == "__main__":
-    app()
+    entry()

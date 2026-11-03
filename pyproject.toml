@@ -72,9 +72,9 @@ otel = [
 ]
 
 [project.scripts]
-waive = "ramp.cli.main:app"
+waive = "ramp.cli.main:entry"
 # The old name, kept so scripts and muscle memory keep working.
-ramp = "ramp.cli.main:app"
+ramp = "ramp.cli.main:entry"
 
 # The version is read from ramp/__init__.py at build time: one source, and the
 # editable dev install reports the right value after a bump (importlib.metadata would
