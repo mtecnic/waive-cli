@@ -2,9 +2,9 @@
 
 # Waive CLI
 
-**A coding agent for the models you run yourself.**
+**A local-first agentic coding harness.**
 
-### An agentic coding harness in the spirit of Claude Code, for vLLM, llama.cpp and the rest of your own hardware.
+### One runtime for the models you run yourself: a terminal agent, a headless runner, a Python SDK and an editor server, on vLLM, llama.cpp or any hosted API.
 
 [![CI](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/mtecnic/waive-cli)](https://github.com/mtecnic/waive-cli/releases)
@@ -22,9 +22,10 @@
 
 Waive lives in your terminal. It reads your code, edits it, runs your tests, fans work out
 to parallel subagents in their own git worktrees, and checkpoints your tree so a bad turn
-is one `waive undo` away. The difference is where the thinking happens: on a vLLM or
-llama.cpp box on your desk or your LAN. **No API bill, no code leaving the building, no
-rate limit but your GPU.**
+is one `waive undo` away. The same runtime runs headless (`waive run --json`), embedded
+(`ramp.sdk`), inside your editor (`waive acp`) or in CI. The difference is where the
+thinking happens: on a vLLM or llama.cpp box on your desk or your LAN. **On your own
+hardware: no API bill, no code leaving the building, no rate limit but your GPU.**
 
 ```bash
 waive setup    # find every model server on your network and give each one a job

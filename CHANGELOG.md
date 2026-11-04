@@ -15,6 +15,8 @@ behind each entry and the reference it was modelled on.
   `.ramp/skills/`, `ramp-plugin.yaml` and the `ramp` Python package.
   The repository is now `github.com/mtecnic/waive-cli`; old `mtecnic/ramp` URLs redirect,
   but a workflow should move to `uses: mtecnic/waive-cli@<sha>`.
+- The README leads with what Waive is, a local-first agentic coding harness, and names its
+  surfaces up front: the terminal agent, the headless runner, the SDK and the editor server.
 
 ### Added
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and

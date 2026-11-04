@@ -53,7 +53,7 @@ from ramp.util.log import configure_logging, install_crash_logging
 
 app = typer.Typer(
     name="waive",
-    help="Waive: a local-first coding agent for the models you run yourself.",
+    help="Waive: a local-first agentic coding harness for the models you run yourself.",
     no_args_is_help=False,
     add_completion=False,
 )

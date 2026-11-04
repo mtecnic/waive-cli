@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ramp"
 dynamic = ["version"]
-description = "Waive: a local-first coding agent for the models you run yourself"
+description = "Waive: a local-first agentic coding harness for the models you run yourself"
 readme = "README.md"
 urls = { Repository = "https://github.com/mtecnic/waive-cli" }
 requires-python = ">=3.11,<3.14"
