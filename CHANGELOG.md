@@ -13,6 +13,8 @@ behind each entry and the reference it was modelled on.
   gives MCP servers and ACP clients say Waive. `ramp` still works as an alias. What is on
   disk keeps its name so nothing breaks: `~/.ramp/`, `RAMP_*`, `.ramp.yaml`,
   `.ramp/skills/`, `ramp-plugin.yaml` and the `ramp` Python package.
+  The repository is now `github.com/mtecnic/waive-cli`; old `mtecnic/ramp` URLs redirect,
+  but a workflow should move to `uses: mtecnic/waive-cli@<sha>`.
 
 ### Added
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
@@ -906,6 +908,6 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries.
 
-[Unreleased]: https://github.com/mtecnic/ramp/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/mtecnic/ramp/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/mtecnic/ramp/releases/tag/v0.2.0
+[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mtecnic/waive-cli/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/mtecnic/waive-cli/releases/tag/v0.2.0

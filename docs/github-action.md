@@ -10,7 +10,7 @@ provider (`waive providers add openrouter`) works from GitHub's runners.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: mtecnic/ramp@<commit-sha>
+- uses: mtecnic/waive-cli@<commit-sha>
   id: waive
   with:
     prompt: "Update the changelog for the last three commits"
@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: mtecnic/ramp@<commit-sha>
+      - uses: mtecnic/waive-cli@<commit-sha>
         with:
           command: review
           base: origin/${{ github.base_ref }}
@@ -58,7 +58,7 @@ review with an inline comment per finding that names a line.
   continue-on-error: true
   id: tests
 - if: steps.tests.outcome == 'failure'
-  uses: mtecnic/ramp@<commit-sha>
+  uses: mtecnic/waive-cli@<commit-sha>
   with:
     command: fix-ci
     log-file: test.log

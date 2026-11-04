@@ -7,7 +7,7 @@ name = "ramp"
 dynamic = ["version"]
 description = "Waive: a local-first coding agent for the models you run yourself"
 readme = "README.md"
-urls = { Repository = "https://github.com/mtecnic/ramp" }
+urls = { Repository = "https://github.com/mtecnic/waive-cli" }
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 authors = [{ name = "Nic Wienandt", email = "85180457+mtecnic@users.noreply.github.com" }]

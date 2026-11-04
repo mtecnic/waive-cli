@@ -10,7 +10,7 @@ authors:
   - family-names: Wienandt
     given-names: Nic
     alias: mtecnic
-repository-code: "https://github.com/mtecnic/ramp"
+repository-code: "https://github.com/mtecnic/waive-cli"
 license: MIT
 version: 0.3.0
 date-released: 2026-09-30

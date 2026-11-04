@@ -6,10 +6,10 @@
 
 ### An agentic coding harness in the spirit of Claude Code, for vLLM, llama.cpp and the rest of your own hardware.
 
-[![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/mtecnic/ramp)](https://github.com/mtecnic/ramp/releases)
+[![CI](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/mtecnic/waive-cli)](https://github.com/mtecnic/waive-cli/releases)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
-[![Licence](https://img.shields.io/github/license/mtecnic/ramp)](LICENSE)
+[![Licence](https://img.shields.io/github/license/mtecnic/waive-cli)](LICENSE)
 ![vLLM](https://img.shields.io/badge/vLLM-ready-6f42c1)
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
