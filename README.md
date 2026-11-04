@@ -1,6 +1,6 @@
 <div align="center">
 
-# Waive
+# Waive CLI
 
 **A coding agent for the models you run yourself.**
 
