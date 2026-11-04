@@ -1,9 +1,9 @@
 cff-version: 1.2.0
 message: "If you use Waive, please cite it as below."
 type: software
-title: "Waive: a local-first agent harness for coding and systems work"
+title: "Waive: a local-first agentic coding harness"
 abstract: >-
-  Waive (formerly ramp) is a local-first agent harness for coding and systems work. Everything speaks
+  Waive (formerly ramp) is a local-first agentic coding harness. Everything speaks
   the OpenAI-compatible API, so a local vLLM or llama.cpp box and a hosted provider
   travel the same code path, and adding a provider is a URL.
 authors:
