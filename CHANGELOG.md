@@ -17,6 +17,8 @@ behind each entry and the reference it was modelled on.
   but a workflow should move to `uses: mtecnic/waive-cli@<sha>`.
 - The README leads with what Waive is, a local-first agentic coding harness, and names its
   surfaces up front: the terminal agent, the headless runner, the SDK and the editor server.
+- The TUI's opening card draws a WAIVE wordmark, with "A local-first agentic coding
+  harness" beside it in place of the old backronym.
 
 ### Added
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
