@@ -1,60 +1,60 @@
 <div align="center">
 
-# ramp
+# Waive
 
-**Real Agents Maximizing Productivity**
+**A coding agent for the models you run yourself.**
 
-### An agentic coding harness in the spirit of Claude Code, for the models you run yourself.
+### An agentic coding harness in the spirit of Claude Code, for vLLM, llama.cpp and the rest of your own hardware.
 
-[![CI](https://github.com/mtecnic/ramp/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/ramp/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/mtecnic/ramp)](https://github.com/mtecnic/ramp/releases)
+[![CI](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/mtecnic/waive-cli/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/mtecnic/waive-cli)](https://github.com/mtecnic/waive-cli/releases)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
-[![Licence](https://img.shields.io/github/license/mtecnic/ramp)](LICENSE)
+[![Licence](https://img.shields.io/github/license/mtecnic/waive-cli)](LICENSE)
 ![vLLM](https://img.shields.io/badge/vLLM-ready-6f42c1)
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
 
-[Quick start](#quick-start) · [Run a model](#run-a-model) · [Why ramp](#why-ramp) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
+[Quick start](#quick-start) · [Run a model](#run-a-model) · [Why Waive](#why-waive) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
 </div>
 
 ---
 
-ramp lives in your terminal. It reads your code, edits it, runs your tests, fans work out
+Waive lives in your terminal. It reads your code, edits it, runs your tests, fans work out
 to parallel subagents in their own git worktrees, and checkpoints your tree so a bad turn
-is one `ramp undo` away. The difference is where the thinking happens: on a vLLM or
+is one `waive undo` away. The difference is where the thinking happens: on a vLLM or
 llama.cpp box on your desk or your LAN. **No API bill, no code leaving the building, no
 rate limit but your GPU.**
 
 ```bash
-ramp setup    # find every model server on your network and give each one a job
-ramp tui      # start working
+waive setup    # find every model server on your network and give each one a job
+waive tui      # start working
 ```
 
 <!-- Screenshot recipe, when one is added: build a RampApp under app.run_test() as
      tests/test_visibility.py does, call app.save_screenshot to an SVG under docs/, and
      read the SVG's text rows back in a test so a stale image fails rather than lies. -->
 
-## Why ramp
+## Why Waive
 
 | | |
 |---|---|
-| 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `ramp setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
-| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks (Claude Code's `settings.json` ones too); MCP servers; skills; plugins. Or drive it from Zed, JetBrains or VS Code over the Agent Client Protocol (`ramp acp`), from Python (`ramp.sdk`), or from a GitHub Action. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
+| 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `waive setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
+| ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks (Claude Code's `settings.json` ones too); MCP servers; skills; plugins. Or drive it from Zed, JetBrains or VS Code over the Agent Client Protocol (`waive acp`), from Python (`ramp.sdk`), or from a GitHub Action. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
 | 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. Readers can run on a different box from the main model, and each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. |
-| ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, ramp snapshots your git tree, and `ramp undo` puts the files back. |
-| 📏 **Honest about context** | Local windows are finite and ramp treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
+| ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, Waive snapshots your git tree, and `waive undo` puts the files back. |
+| 📏 **Honest about context** | Local windows are finite and Waive treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
-| 🤖 **Works while you don't** | `ramp run --json` for scripts and CI, `ramp review` and `ramp fix-ci` for pull requests, `ramp goal --until` to keep going until a command passes, `ramp goal --metric` to climb a benchmark, `ramp cron` and `ramp watch` for unattended work. |
-| 🛡️ **Safe by construction** | The model's shell runs in a bubblewrap, Seatbelt or container sandbox, every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `ramp trust` it — and can never switch a protection off. |
+| 🤖 **Works while you don't** | `waive run --json` for scripts and CI, `waive review` and `waive fix-ci` for pull requests, `waive goal --until` to keep going until a command passes, `waive goal --metric` to climb a benchmark, `waive cron` and `waive watch` for unattended work. |
+| 🛡️ **Safe by construction** | The model's shell runs in a bubblewrap, Seatbelt or container sandbox, every tool call is journaled before it runs, secrets files are unreadable in every mode, writes outside the workspace are refused, and a cloned repo's config cannot run hooks, add providers or load skills until you `waive trust` it — and can never switch a protection off. |
 
 ## Who this is for
 
 People running OpenAI-compatible servers on a desk or a LAN — vLLM, llama.cpp, Ollama,
 LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 is the
 comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
-ramp is built and tested; macOS works; Windows runs under WSL. The event stream
-(`ramp run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
+Waive is built and tested; macOS works; Windows runs under WSL. The event stream
+(`waive run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
 the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding. A GitHub
 Action (`action.yml`, [docs/github-action.md](docs/github-action.md)) runs tasks,
 reviews pull requests and fixes failing runs.
@@ -62,19 +62,19 @@ reviews pull requests and fixes failing runs.
 ## Quick start
 
 ```bash
-./scripts/install.sh                      # builds .venv, puts `ramp` on your PATH
+./scripts/install.sh                      # builds .venv, puts `waive` on your PATH
 ./scripts/install.sh --browser            # + chromium for the browser tool (~150 MB, once)
 
-ramp setup                                # find every server here, assign the roles
-ramp run "add a --verbose flag and a test for it"
-ramp run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
-ramp tui                                  # interactive
-ramp providers add openrouter             # or openai, anthropic, gemini, deepseek, groq, mistral, together
+waive setup                                # find every server here, assign the roles
+waive run "add a --verbose flag and a test for it"
+waive run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
+waive tui                                  # interactive
+waive providers add openrouter             # or openai, anthropic, gemini, deepseek, groq, mistral, together
 ```
 
 **Requirements:** Python 3.11+, **git** (checkpoints, subagent worktrees and the archive
 all use it) and **ripgrep** (for `search_files`). The installer stops without git and
-warns without ripgrep, printing the command that installs it. ramp does the same at the
+warns without ripgrep, printing the command that installs it. Waive does the same at the
 point of use: when a package, a program or a shell command is missing, it names the
 command that fixes *this* environment, so the agent can act on it instead of guessing.
 
@@ -89,7 +89,7 @@ terminal, silently falling back to pip when nobody is there to ask.
 |---|---|
 | `--browser` | Also install chromium for the `browser` tool |
 | `--dev` | Test tooling, plus the chromium the browser tests drive |
-| `--scan` | Run `ramp scan --auto --yes` when the install finishes |
+| `--scan` | Run `waive scan --auto --yes` when the install finishes |
 | `--pip` | Skip uv entirely |
 | `--yes`, `-y` | Answer yes to every question |
 | `--uninstall` | Remove the link, `.venv` and any `uv tool` install; `~/.ramp` is left alone |
@@ -97,9 +97,9 @@ terminal, silently falling back to pip when nobody is there to ask.
 </details>
 
 > [!TIP]
-> `ramp setup` is `ramp scan --auto`: it probes, benchmarks, proposes roles and writes
+> `waive setup` is `waive scan --auto`: it probes, benchmarks, proposes roles and writes
 > nothing until you accept. Add `--no-bench` to skip the timing, or `--yes` to accept
-> without the prompt. Then `ramp doctor` checks the rest — git and ripgrep, every
+> without the prompt. Then `waive doctor` checks the rest — git and ripgrep, every
 > provider, each role's context window, and one tiny tool call to the main model — and
 > says what to do about anything it finds.
 
@@ -107,10 +107,10 @@ Worked examples: [first-run](examples/first-run/), [providers](examples/provider
 
 ## Run a model
 
-ramp talks to any OpenAI-compatible server. Two things decide whether it works well: the
+Waive talks to any OpenAI-compatible server. Two things decide whether it works well: the
 server must do **tool calling**, and the model needs a **big enough window** — about 10k
 tokens go to the system prompt and tool definitions before you type anything, so
-**65,536 or more** is the comfortable minimum and 32k is workable. `ramp doctor` checks
+**65,536 or more** is the comfortable minimum and 32k is workable. `waive doctor` checks
 both.
 
 **vLLM** reports its window and needs tool calling switched on:
@@ -127,12 +127,12 @@ llama-server -m model.gguf -c 65536 --jinja --host 0.0.0.0 --port 8080
 ```
 
 **Ollama and LM Studio** do tool calling but don't report the window they have loaded,
-so tell ramp what it is — and on Ollama raise it first, because the default is far too
+so tell Waive what it is — and on Ollama raise it first, because the default is far too
 small for an agent:
 
 ```bash
 OLLAMA_CONTEXT_LENGTH=65536 ollama serve
-ramp providers add local --url http://localhost:11434/v1
+waive providers add local --url http://localhost:11434/v1
 ```
 
 ```yaml
@@ -145,9 +145,9 @@ providers:
 LM Studio is the same, with `--url http://localhost:1234/v1` and the context length set
 when you load the model. A URL ending in `/v1` is fine either way.
 
-**Platforms:** Linux is where ramp is built and tested. macOS works; `ramp scan` reads
+**Platforms:** Linux is where Waive is built and tested. macOS works; `waive scan` reads
 `arp` and `ifconfig` when iproute2 is missing, and still finds fewer hosts than Linux,
-so add servers with `ramp providers add`. On Windows, use WSL — the shell tool needs a
+so add servers with `waive providers add`. On Windows, use WSL — the shell tool needs a
 POSIX terminal.
 
 ## What's in the box
@@ -155,7 +155,7 @@ POSIX terminal.
 - **Edits code with 22 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
   `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
-  `web_fetch`, `browser`, `code_intel`, `ask_user`, `mcp_resources`. `ramp tools` lists the 18 offered
+  `web_fetch`, `browser`, `code_intel`, `ask_user`, `mcp_resources`. `waive tools` lists the 18 offered
   without a session attached; `delegate` is withheld from subagents, `ask_user` from
   unattended runs, `exit_plan` appears in plan mode, and `mcp_resources` only when a
   connected MCP server offers resources or prompts. MCP servers add theirs on top,
@@ -168,11 +168,11 @@ POSIX terminal.
   rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
   under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
   is asked about.
-- **Takes plugins.** `ramp plugins add owner/repo` installs a repository that brings
+- **Takes plugins.** `waive plugins add owner/repo` installs a repository that brings
   skills, hooks and MCP servers together (`ramp-plugin.yaml`). Every skill, hook command
   and server command goes through the skill guard first, a high finding stops the
   install, and what it would add is shown before you say yes. Plugins are pinned to the
-  commit they came from, listed in `ramp doctor`, and can be disabled without removing.
+  commit they came from, listed in `waive doctor`, and can be disabled without removing.
 - **Tries several times and keeps the best.** `delegate` with `write: true`, one goal,
   `attempts: N` and a `check` command runs N writer subagents on it in their own
   worktrees -- across the subagent model pool -- runs the check in each, and applies
@@ -189,7 +189,7 @@ POSIX terminal.
   prompt attaches an image. Vision turns disable thinking, because a reasoning model
   shown a screenshot spends its budget deliberating and returns nothing.
   ([headless-and-json](examples/headless-and-json/))
-- **Finds the models on your network.** `ramp scan` seeds from the kernel's neighbour
+- **Finds the models on your network.** `waive scan` seeds from the kernel's neighbour
   table, the cache and your configured providers, opens TCP connections to what
   answered, and asks only the survivors for `/v1/models`. ([first-run](examples/first-run/))
 - **Drives a browser.** Playwright Chromium, addressed by role and name: the tool
@@ -202,34 +202,34 @@ POSIX terminal.
   and the second comes back as a named skip the parent has to answer for. A subagent that
   runs past `agent.delegate_timeout` (300 s) is stopped and asked, once, for what it
   found, and any files it wrote to scratch are named. ([delegation](examples/delegation/))
-- **Plans before it acts.** `ramp run --plan` and `/plan` withhold every mutating tool;
+- **Plans before it acts.** `waive run --plan` and `/plan` withhold every mutating tool;
   the model investigates, writes a plan, and `--execute` hands it off.
   ([plan-mode](examples/plan-mode/))
 - **Remembers across sessions.** Full-text search over every message, durable facts
-  through `memory`, `ramp memory distill` to ask what a finished session taught, and an
+  through `memory`, `waive memory distill` to ask what a finished session taught, and an
   append-only JSONL archive in a git repo you own.
   ([memory-and-distill](examples/memory-and-distill/), [archive](examples/archive/))
 - **Reads procedures instead of being told them.** 41 packaged skills, plus the profile's
   own, `skills.paths`, `~/.claude/skills`, `~/.agents/skills`, `~/.openclaw/skills`, and
   a trusted project's `.ramp/skills`. Only the index is in the system prompt; a body is
-  fetched when a task matches it. `ramp skills add` fetches a skill, scans it, shows what
+  fetched when a task matches it. `waive skills add` fetches a skill, scans it, shows what
   it contains and what the scan found, and installs it when you say so; skill edits a
-  session proposes wait for `ramp skills review`, which shows the diff.
+  session proposes wait for `waive skills review`, which shows the diff.
   ([skills](examples/skills/))
 - **Is hard to lose work with.** Inside a git work tree, a checkpoint is taken before the
-  first tool call of a turn that is not a pure read, and `ramp undo` rolls the files back
+  first tool call of a turn that is not a pure read, and `waive undo` rolls the files back
   to it (ignored files and shell side effects are outside its reach). The tool inbox is
   written before the side effect rather than after. ([permissions](examples/permissions/))
 - **Counts context honestly.** `POST /tokenize` for the count and `max_model_len` for
   the window, both from the server; a `~` in the UI marks any number that was estimated
   instead. `/context` shows where the window is going. ([tui-basics](examples/tui-basics/))
-- **Works toward a number.** `ramp goal --metric` runs your measurement after each turn
+- **Works toward a number.** `waive goal --metric` runs your measurement after each turn
   and keeps the turn only when the number improved. ([goal-loops](examples/goal-loops/))
-- **Runs unattended.** `ramp cron` for a schedule, `ramp watch` for file changes; both
+- **Runs unattended.** `waive cron` for a schedule, `waive watch` for file changes; both
   take prompts that must be self-contained, because nobody is there to answer a
   question. ([cron](examples/cron/))
-- **Tells you what happened.** `ramp usage` for tokens per model, `ramp audit` for every
-  permission decision, `ramp friction` for what the harness refused, broke or dead-ended
+- **Tells you what happened.** `waive usage` for tokens per model, `waive audit` for every
+  permission decision, `waive friction` for what the harness refused, broke or dead-ended
   on. ([telemetry-and-usage](examples/telemetry-and-usage/))
 
 ## How a request flows
@@ -302,7 +302,7 @@ the OpenAI-compatible API, so adding one is a URL.
   optionally a `profile:`) or a bearer key from `AWS_BEARER_TOKEN_BEDROCK`. The region
   comes from the provider, then `AWS_REGION`, then the AWS profile.
 - **Keys** may be written plain, as `$ENV:NAME`, or as `$KEYRING:service/user` (with the
-  `ramp[keyring]` extra). `ramp providers list` prints where a key comes from and never
+  `ramp[keyring]` extra). `waive providers list` prints where a key comes from and never
   the value, and a key that cannot be resolved marks only that provider unavailable.
 
 ```mermaid
@@ -354,22 +354,22 @@ Worked examples: [providers](examples/providers/), [first-run](examples/first-ru
 
 ## In your editor
 
-`ramp acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) on
-stdio, so an editor that hosts ACP agents runs ramp as its agent: prompts from the
+`waive acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) on
+stdio, so an editor that hosts ACP agents runs Waive as its agent: prompts from the
 editor's panel, streamed answers and thinking, each tool call with its kind and the
 file it touches, the todo list as a plan, permission questions as the editor's own
 dialog, and stored sessions loaded with their history. In Zed:
 
 ```json
-{ "agent_servers": { "ramp": { "command": "ramp", "args": ["acp"] } } }
+{ "agent_servers": { "waive": { "command": "waive", "args": ["acp"] } } }
 ```
 
-`ramp serve --socket PATH` is the same protocol on a Unix socket, for a long-lived
+`waive serve --socket PATH` is the same protocol on a Unix socket, for a long-lived
 agent several clients can reach.
 
-## Embedding ramp
+## Embedding Waive
 
-`ramp.sdk` runs the same agent loop from Python. Events are the dicts `ramp run --json`
+`ramp.sdk` runs the same agent loop from Python. Events are the dicts `waive run --json`
 prints, so one parser serves the CLI and the library:
 
 ```python
@@ -393,7 +393,7 @@ function of the request. `ramp.sdk.run(prompt, workdir)` is the one-shot form, a
 versioned (`schema_version` on the opening line) and every field is listed in
 [docs/EVENTS.md](docs/EVENTS.md); a test fails when the two disagree. The browser tool
 is an extra (`pip install 'ramp[browser]'`, or `./scripts/install.sh --browser`), so
-embedding ramp does not pull in Playwright.
+embedding Waive does not pull in Playwright.
 
 ## Working toward a number
 
@@ -413,16 +413,16 @@ flowchart TD
 ```
 
 ```bash
-ramp goal "make the failing tests pass" --until "pytest -q" --turns 12
-ramp goal "shrink the p50" --metric "python bench.py" --minimize --target 120 --plateau 4
+waive goal "make the failing tests pass" --until "pytest -q" --turns 12
+waive goal "shrink the p50" --metric "python bench.py" --minimize --target 120 --plateau 4
 ```
 
-`--until CMD` makes the stopping condition objective: without it, ramp spends a turn of
+`--until CMD` makes the stopping condition objective: without it, Waive spends a turn of
 its own asking the model whether the work is done, because a model asked to declare
 itself finished mid-answer says "done" about unfinished work.
 
 `--metric CMD` needs exactly one of `--minimize` or `--maximize`. The command must exit
-0; ramp reads the last `metric=<n>` it prints, or failing that the last number. A turn
+0; Waive reads the last `metric=<n>` it prints, or failing that the last number. A turn
 is kept only when it is strictly better, and otherwise the tree is reverted to the best
 one seen. A turn that edits a file the metric command names is reverted without being
 measured, and with `--metric`, `--until` becomes a gate every kept turn must pass.
@@ -458,10 +458,10 @@ turns the answer into a question. In `auto` only these do:
 | Finding | Typical trigger |
 |---|---|
 | `catastrophic` | `rm -rf .` / `~` / `/` / a repo or its `.git`, `rm -rf "$DIR"`, `find . -delete`, `git clean -fdx`, a force-push, delete or mirror of `main`/`master`/`release/*`, `gh repo delete`, `terraform destroy`, `kubectl delete ns`, `mkfs`, `dd of=/dev/…` |
-| `protected_path` (ask tier) | a secret-looking path ramp could not pin, such as `cat "$DIR/.env"` |
+| `protected_path` (ask tier) | a secret-looking path Waive could not pin, such as `cat "$DIR/.env"` |
 
 Everything else runs unattended in `auto` and is recorded with its findings in
-`ramp audit`:
+`waive audit`:
 
 | Finding | Typical trigger |
 |---|---|
@@ -469,7 +469,7 @@ Everything else runs unattended in `auto` and is recorded with its findings in
 | `publishes` | `git push`, `npm publish`, `docker push`, `curl -X POST` to another machine |
 | `fetches_and_executes` | `curl … \| bash`, `bash <(curl …)` |
 | `env_injection` | `sudo`, `LD_PRELOAD=…`, `env -i` |
-| `opaque_shell` | a command ramp cannot read: `eval "$x"`, one that does not parse |
+| `opaque_shell` | a command Waive cannot read: `eval "$x"`, one that does not parse |
 
 A send to your own machine is not publishing: `curl` or `wget` whose every URL is
 loopback (`127.0.0.1`, `localhost`, `::1`) is not flagged. A command that touches a
@@ -484,7 +484,7 @@ every question already waiting that `auto` would not ask, including the one on s
 `permission.reviewer: veto` adds a second look on your own hardware: every flagged
 command `auto` would run unasked goes to a reviewer model (`permission.reviewer_model`,
 else the mechanical role) with the task it serves, and a `DENY` refuses it with the
-reason, which the model reads. `advise` only records its opinion in `ramp audit`, and a
+reason, which the model reads. `advise` only records its opinion in `waive audit`, and a
 catastrophic question shows the reviewer's view either way. A reviewer that cannot
 answer within 30 s gives no opinion and the decision stands.
 
@@ -506,7 +506,7 @@ a workspace (never plan mode, and never over `--auto`, `--safe` or `--plan`).
 `/approve` lists what is standing and `/approve clear` drops it; `/approve bash publishes`
 pre-approves a finding for the session. To stop being asked about one for good, name it
 in `permission.accept_findings` in your own config — a project's config cannot.
-`ramp audit` shows every question and answer, under the mode it was asked in.
+`waive audit` shows every question and answer, under the mode it was asked in.
 
 - **Rules are `action` + `path_pattern` + `policy`,** and the most specific rule wins,
   not the first or last written. A rule can allow or deny a class of calls without
@@ -520,11 +520,11 @@ in `permission.accept_findings` in your own config — a project's config cannot
   read-only, so a command cannot plant code that runs later as you. Processes and the
   network are shared with the host, so background servers, `kill <pid>` and installs
   keep working. `sandbox.network: allowlist` (bubblewrap) closes the network too:
-  each command gets its own network namespace and reaches out only through ramp's
+  each command gets its own network namespace and reaches out only through Waive's
   proxy, to the hosts in `sandbox.network_allow` (package registries and git hosts by
   default; `*.example.com` and `*` work). A refused host tells the model which setting
   to ask you about; a background server is then reachable only from the command that
-  started it. `ramp doctor` and the
+  started it. `waive doctor` and the
   session's first status line say which sandbox is active, or that there is none —
   then the line is a warning in `auto`. Install bubblewrap
   (`apt install bubblewrap`) to get one on Linux. `sandbox.backend: none` turns it off;
@@ -536,7 +536,7 @@ in `permission.accept_findings` in your own config — a project's config cannot
 - **Protected paths come in two tiers.** Secrets files — `.env`, keys, credentials — are
   never read or written by any tool in any mode, and the shell classifier honours the
   same registry, so `read_file .env` and `cat .env` give one answer. Guarded files —
-  `.git/config` and hooks, ramp's own config and database, shell startup files — may be
+  `.git/config` and hooks, Waive's own config and database, shell startup files — may be
   read but never written. Symlinks are resolved first. Only `permission.unprotect` in
   your own config lifts either — a project's config cannot.
 - **A project `.ramp.yaml` may only lower the mode,** never raise it, its `policy: auto`
@@ -544,13 +544,13 @@ in `permission.accept_findings` in your own config — a project's config cannot
   `permission.accept_findings`, `terminal.env_passthrough` and turning off redaction are
   ignored in a project file, trusted or not. Its executable keys — hooks, skill paths
   and `.ramp/skills`, providers, archive, the web URL, the telemetry endpoint, plan
-  notes, profile — do nothing until `ramp trust` has been run in that directory, and
+  notes, profile — do nothing until `waive trust` has been run in that directory, and
   changing them asks again. Cloning a repository must not be code execution.
 - **Nothing leaves the machine unasked.** Model traffic goes where you point it; the one
   shipped default that reaches a third party — web search — asks before its first query.
 - **Child processes get an allowlisted environment,** never `os.environ`
   (`terminal.env_passthrough` widens it). Harness-owned spawns (git, ripgrep) keep the
-  full environment on purpose: their arguments are ramp's, not the model's.
+  full environment on purpose: their arguments are Waive's, not the model's.
 - **Tool output is redacted before it is stored,** so a credential a command prints does
   not reach the model or the database (`security.redact_tool_results`, on by default).
 - **Shell-risk findings are harness-owned labels** from a closed set, never command
@@ -565,7 +565,7 @@ in `permission.accept_findings` in your own config — a project's config cannot
   in the transcript and the model decides what to do about it.
 - **A listener a command leaves behind is reported, not killed** — its process, pid and
   address, attributed by session, with a `kill` hint (Linux).
-- `ramp audit` prints every permission decision a session caused, subagents included;
+- `waive audit` prints every permission decision a session caused, subagents included;
   `--denied` narrows it to refusals.
 - **The archive is not encrypted.** It mirrors conversations verbatim — after the
   redaction above — into a git repository you own; every sync scans for
@@ -577,113 +577,113 @@ Worked examples: [permissions](examples/permissions/), [hooks](examples/hooks/),
 ## Command reference
 
 ```bash
-ramp run "add a --verbose flag and a test for it"
-ramp run --plan "how does compaction decide what to drop"
-ramp continue "and now write the changelog entry"
-ramp tui
-ramp scan --auto
-ramp models --all
-ramp check ramp/session/budget.py
-ramp undo --dry-run
-ramp usage --since 7d --by model
-ramp config --explain
+waive run "add a --verbose flag and a test for it"
+waive run --plan "how does compaction decide what to drop"
+waive continue "and now write the changelog entry"
+waive tui
+waive scan --auto
+waive models --all
+waive check ramp/session/budget.py
+waive undo --dry-run
+waive usage --since 7d --by model
+waive config --explain
 ```
 
-The CLI is 25 top-level commands and 9 groups, 65 leaves in all. `ramp --version` prints
+The CLI is 25 top-level commands and 9 groups, 65 leaves in all. `waive --version` prints
 the version.
 
 | Command | What it does | Example |
 |---|---|---|
-| `ramp run` | Run the agent on a task, headless | `ramp run --json "fix the build"` |
-| `ramp tui` | Launch the interactive terminal UI | `ramp tui --plan` |
-| `ramp continue` | Resume the most recent session | `ramp continue "now add a test"` |
-| `ramp goal` | Work toward a goal across many turns | `ramp goal "make CI green" --turns 20` |
-| `ramp review` | Review the current branch, read-only; print or post it | `ramp review --base origin/main --post` |
-| `ramp fix-ci` | Fix a failing CI run from its log | `ramp fix-ci --log test.log --until "pytest -q"` |
-| `ramp acp` | Speak the Agent Client Protocol on stdio, for an editor | Zed: `"agent_servers": {"ramp": {"command": "ramp", "args": ["acp"]}}` |
-| `ramp serve` | A long-lived ramp on a Unix socket (same protocol) | `ramp serve --socket /tmp/ramp.sock` |
-| `ramp watch` | Run the agent whenever files change | `ramp watch "src/**/*.py" --prompt "keep the docs in step"` |
-| `ramp check` | Run the static diagnostics the agent uses | `ramp check ramp/agent/loop.py` |
-| `ramp init` | Write a project instruction file | `ramp init --yes` |
-| `ramp setup` | Find the models here and assign the roles — run this first | `ramp setup` |
-| `ramp doctor` | Check everything a first run depends on, and say what to do about each | `ramp doctor` |
-| `ramp scan` | Find OpenAI-compatible servers on this network | `ramp scan --auto --save`, `ramp scan --prune` |
-| `ramp discover` | Probe one endpoint and list its models | `ramp discover 192.0.2.10:8000` |
-| `ramp models` | List models and which role each one runs | `ramp models --all` |
-| `ramp tools` | List the tools available to the agent | `ramp tools` |
-| `ramp sessions` | List or search previous sessions | `ramp sessions --search budget` |
-| `ramp checkpoints` | List checkpoints ramp has taken | `ramp checkpoints --limit 5` |
-| `ramp undo` | Roll the tree back to a checkpoint | `ramp undo --dry-run` |
-| `ramp audit` | Every permission decision a session caused | `ramp audit --denied` |
-| `ramp usage` | Tokens and requests per model, day or session | `ramp usage --since 7d --by model` |
-| `ramp friction` | What the harness refused, broke or dead-ended on | `ramp friction --since 7d` |
-| `ramp profiles` | List the profiles that exist | `ramp profiles` |
-| `ramp trust` | Allow a project's `.ramp.yaml` to act | `ramp trust --show` |
+| `waive run` | Run the agent on a task, headless | `waive run --json "fix the build"` |
+| `waive tui` | Launch the interactive terminal UI | `waive tui --plan` |
+| `waive continue` | Resume the most recent session | `waive continue "now add a test"` |
+| `waive goal` | Work toward a goal across many turns | `waive goal "make CI green" --turns 20` |
+| `waive review` | Review the current branch, read-only; print or post it | `waive review --base origin/main --post` |
+| `waive fix-ci` | Fix a failing CI run from its log | `waive fix-ci --log test.log --until "pytest -q"` |
+| `waive acp` | Speak the Agent Client Protocol on stdio, for an editor | Zed: `"agent_servers": {"waive": {"command": "waive", "args": ["acp"]}}` |
+| `waive serve` | A long-lived Waive on a Unix socket (same protocol) | `waive serve --socket /tmp/ramp.sock` |
+| `waive watch` | Run the agent whenever files change | `waive watch "src/**/*.py" --prompt "keep the docs in step"` |
+| `waive check` | Run the static diagnostics the agent uses | `waive check ramp/agent/loop.py` |
+| `waive init` | Write a project instruction file | `waive init --yes` |
+| `waive setup` | Find the models here and assign the roles — run this first | `waive setup` |
+| `waive doctor` | Check everything a first run depends on, and say what to do about each | `waive doctor` |
+| `waive scan` | Find OpenAI-compatible servers on this network | `waive scan --auto --save`, `waive scan --prune` |
+| `waive discover` | Probe one endpoint and list its models | `waive discover 192.0.2.10:8000` |
+| `waive models` | List models and which role each one runs | `waive models --all` |
+| `waive tools` | List the tools available to the agent | `waive tools` |
+| `waive sessions` | List or search previous sessions | `waive sessions --search budget` |
+| `waive checkpoints` | List checkpoints Waive has taken | `waive checkpoints --limit 5` |
+| `waive undo` | Roll the tree back to a checkpoint | `waive undo --dry-run` |
+| `waive audit` | Every permission decision a session caused | `waive audit --denied` |
+| `waive usage` | Tokens and requests per model, day or session | `waive usage --since 7d --by model` |
+| `waive friction` | What the harness refused, broke or dead-ended on | `waive friction --since 7d` |
+| `waive profiles` | List the profiles that exist | `waive profiles` |
+| `waive trust` | Allow a project's `.ramp.yaml` to act | `waive trust --show` |
 
 <details>
 <summary><b>Command groups</b> — model, config, providers, mcp, skills, memory, cron, archive</summary>
 
 | Command | What it does |
 |---|---|
-| **`ramp model`** | |
-| `ramp model` | Every model this machine can reach, and the role each one holds |
-| `ramp model set` | Make a model a role's primary, saved to the config |
-| `ramp model drop` | Remove a provider, and drop it from any role that pointed at it |
-| `ramp model scan` | Re-probe the network and assign the roles |
-| **`ramp config`** | |
-| `ramp config` | Show the effective configuration; `--explain` describes every setting |
-| `ramp config migrate` | Write an explicit `roles:` tree and remove the keys it supersedes |
-| **`ramp providers`** | |
-| `ramp providers list` | Every provider, with where its key comes from and never the key |
-| `ramp providers add` | Add a provider and probe it; a preset name is the whole command |
-| `ramp providers remove` | Remove a provider, and drop it from any role that pointed at it |
-| **`ramp mcp`** | |
-| `ramp mcp add` | Register a tool server: a command to run, or a URL to reach |
-| `ramp mcp list` | List registered servers and probe each one |
-| `ramp mcp login` | Authorize an `--oauth` HTTP server through its registration flow |
-| `ramp mcp logout` | Forget a server's OAuth grant |
-| `ramp mcp remove` | Unregister a server |
-| **`ramp skills`** | |
-| `ramp skills list` | List available skills, optionally filtered by task |
-| `ramp skills add` | Fetch a skill, scan it, show it, install it when you say so |
-| `ramp plugins add` | Fetch a plugin (skills, hooks, MCP servers), scan all of it, install when you say so |
-| `ramp plugins list` | Installed plugins and what each adds |
-| `ramp plugins update` | Fetch a plugin again; show the new findings before replacing it |
-| `ramp plugins disable` | Keep a plugin installed but load none of it |
-| `ramp plugins enable` | Load a disabled plugin again |
-| `ramp plugins remove` | Uninstall a plugin |
-| `ramp skills update` | Re-fetch installed skills and replace the changed ones |
-| `ramp skills remove` | Remove a skill from the profile |
-| `ramp skills proposals` | Skill edits a session proposed, waiting for review |
-| `ramp skills review` | Show a proposal's diff and apply it |
-| `ramp skills discard` | Drop a proposal without applying it |
-| **`ramp memory`** | |
-| `ramp memory list` | Everything ramp carries into each conversation |
-| `ramp memory add` | Record a durable fact yourself |
-| `ramp memory forget` | Remove a remembered fact |
-| `ramp memory distill` | Ask the mechanical model what a finished session taught |
-| **`ramp cron`** | |
-| `ramp cron add` | Schedule a job; the prompt must be self-contained |
-| `ramp cron list` | List scheduled jobs |
-| `ramp cron run` | Run due jobs once, a specific job now, or poll continuously |
-| `ramp cron remove` | Remove a scheduled job |
-| **`ramp archive`** | |
-| `ramp archive init` | Set up the archive repository |
-| `ramp archive on` | Turn archiving on |
-| `ramp archive off` | Turn archiving off |
-| `ramp archive detail` | Choose how much of each conversation is kept |
-| `ramp archive sync` | Export pending conversations and commit them |
-| `ramp archive status` | Where the archive is, and what is waiting for it |
-| `ramp archive scan` | Look for credential-shaped strings in what is pending |
+| **`waive model`** | |
+| `waive model` | Every model this machine can reach, and the role each one holds |
+| `waive model set` | Make a model a role's primary, saved to the config |
+| `waive model drop` | Remove a provider, and drop it from any role that pointed at it |
+| `waive model scan` | Re-probe the network and assign the roles |
+| **`waive config`** | |
+| `waive config` | Show the effective configuration; `--explain` describes every setting |
+| `waive config migrate` | Write an explicit `roles:` tree and remove the keys it supersedes |
+| **`waive providers`** | |
+| `waive providers list` | Every provider, with where its key comes from and never the key |
+| `waive providers add` | Add a provider and probe it; a preset name is the whole command |
+| `waive providers remove` | Remove a provider, and drop it from any role that pointed at it |
+| **`waive mcp`** | |
+| `waive mcp add` | Register a tool server: a command to run, or a URL to reach |
+| `waive mcp list` | List registered servers and probe each one |
+| `waive mcp login` | Authorize an `--oauth` HTTP server through its registration flow |
+| `waive mcp logout` | Forget a server's OAuth grant |
+| `waive mcp remove` | Unregister a server |
+| **`waive skills`** | |
+| `waive skills list` | List available skills, optionally filtered by task |
+| `waive skills add` | Fetch a skill, scan it, show it, install it when you say so |
+| `waive plugins add` | Fetch a plugin (skills, hooks, MCP servers), scan all of it, install when you say so |
+| `waive plugins list` | Installed plugins and what each adds |
+| `waive plugins update` | Fetch a plugin again; show the new findings before replacing it |
+| `waive plugins disable` | Keep a plugin installed but load none of it |
+| `waive plugins enable` | Load a disabled plugin again |
+| `waive plugins remove` | Uninstall a plugin |
+| `waive skills update` | Re-fetch installed skills and replace the changed ones |
+| `waive skills remove` | Remove a skill from the profile |
+| `waive skills proposals` | Skill edits a session proposed, waiting for review |
+| `waive skills review` | Show a proposal's diff and apply it |
+| `waive skills discard` | Drop a proposal without applying it |
+| **`waive memory`** | |
+| `waive memory list` | Everything Waive carries into each conversation |
+| `waive memory add` | Record a durable fact yourself |
+| `waive memory forget` | Remove a remembered fact |
+| `waive memory distill` | Ask the mechanical model what a finished session taught |
+| **`waive cron`** | |
+| `waive cron add` | Schedule a job; the prompt must be self-contained |
+| `waive cron list` | List scheduled jobs |
+| `waive cron run` | Run due jobs once, a specific job now, or poll continuously |
+| `waive cron remove` | Remove a scheduled job |
+| **`waive archive`** | |
+| `waive archive init` | Set up the archive repository |
+| `waive archive on` | Turn archiving on |
+| `waive archive off` | Turn archiving off |
+| `waive archive detail` | Choose how much of each conversation is kept |
+| `waive archive sync` | Export pending conversations and commit them |
+| `waive archive status` | Where the archive is, and what is waiting for it |
+| `waive archive scan` | Look for credential-shaped strings in what is pending |
 
 </details>
 
-**`ramp run` in scripts.** The prompt can come from stdin. `--json` streams one JSON
+**`waive run` in scripts.** The prompt can come from stdin. `--json` streams one JSON
 object per line and closes with a `summary` object; the exit code is `0` on success, `1`
 on error, `2` on a usage mistake, `3` when the iteration limit was hit and `130` when it
 was cancelled. `--quiet` prints only the answer, `--tools` narrows the toolsets,
 `--reasoning` sets how often it thinks, and `--extend` lets a long task earn more
-iterations past the per-turn ceiling. `ramp continue` resumes the newest session in the
+iterations past the per-turn ceiling. `waive continue` resumes the newest session in the
 current profile.
 
 <details open>
@@ -697,7 +697,7 @@ current profile.
 | `/effort` | `/effort [default\|low\|medium\|high]` | How hard the model thinks when it thinks |
 | `/plan` | `/plan [off\|done]` | Toggle plan mode (investigate only) |
 | `/steps` | `/steps [<n> [save]]` | How many steps one turn may take |
-| `/mode` | `/mode [name]` | How much ramp may do without asking (shift+tab cycles) |
+| `/mode` | `/mode [name]` | How much Waive may do without asking (shift+tab cycles) |
 | `/approve` | `/approve [action [finding...]\|clear]` | Standing approvals for this session |
 | `/undo` | `/undo [yes]` | Revert to the last checkpoint |
 | `/diff` | `/diff` | Changes since the last checkpoint |
@@ -739,11 +739,19 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 
 ## Configuration
 
+> [!NOTE]
+> **Names on disk.** Waive was called ramp, and the names it reads and writes keep that
+> name so existing installs and repositories keep working: the home directory
+> `~/.ramp/` (or `$RAMP_HOME`), the `RAMP_*` environment variables, a project's
+> `.ramp.yaml` and `.ramp/skills/`, a plugin's `ramp-plugin.yaml`, and the Python package
+> `ramp` (`from ramp.sdk import Session`, `pip install 'ramp[browser]'`). The `ramp`
+> command still works and is the same program as `waive`.
+
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
-(`RAMP_MODEL__REASONING=low`). `ramp config` prints the effective result,
-`ramp config --explain` describes all 96 keys — they fall into 21 groups — and
-`ramp config --path` prints where the global file lives.
+(`RAMP_MODEL__REASONING=low`). `waive config` prints the effective result,
+`waive config --explain` describes all 96 keys — they fall into 21 groups — and
+`waive config --path` prints where the global file lives.
 
 ```yaml
 model:
@@ -770,17 +778,17 @@ archive:
   detail: simple
 ```
 
-**Project instructions.** ramp reads `AGENTS.md`, `CLAUDE.md`, `RAMP.md`,
+**Project instructions.** Waive reads `AGENTS.md`, `CLAUDE.md`, `RAMP.md`,
 `.cursorrules` and `.github/copilot-instructions.md` from the workspace root — every one
 that exists — and each file's untracked `*.local.md` companion straight after it. A
 file may take a share of the window (12,000 to 60,000 characters); anything cut is
 reported on the session card and the headless session line, never dropped silently.
 
-**Hooks** are commands ramp runs at nine points: `session_start`, `user_prompt`,
-`pre_tool`, `post_tool`, `notification` (ramp is about to ask you something),
+**Hooks** are commands Waive runs at nine points: `session_start`, `user_prompt`,
+`pre_tool`, `post_tool`, `notification` (Waive is about to ask you something),
 `subagent_stop`, `pre_compact`, `turn_complete` and `session_end`. Each gets a JSON
 payload on stdin, with Claude Code's field names (`hook_event_name`, `tool_input`)
-beside ramp's and `CLAUDE_PROJECT_DIR` in the environment. Exit 2 from `pre_tool`,
+beside Waive's and `CLAUDE_PROJECT_DIR` in the environment. Exit 2 from `pre_tool`,
 `user_prompt` or `turn_complete` blocks the thing about to happen, and what the hook
 printed (or a JSON `reason`) becomes the reason the model is shown. A `pre_tool` hook
 runs before the permission check and may print `{"decision": "allow" | "deny" | "ask"}`
@@ -788,24 +796,24 @@ and `{"updated_input": {...}}` (or Claude Code's `hookSpecificOutput`): `allow` 
 the question but never a protected path's refusal, `ask` asks even in `auto`, and a
 rewritten call is what gets permission-checked. A `user_prompt` hook that prints
 `{"context": "..."}` adds that text to the prompt. Hooks declared in a project
-`.ramp.yaml` wait for `ramp trust`. `compat.claude_hooks: user` also runs the hooks in
-your `~/.claude/settings.json` (matchers like `Bash|Edit` map onto ramp's tools);
+`.ramp.yaml` wait for `waive trust`. `compat.claude_hooks: user` also runs the hooks in
+your `~/.claude/settings.json` (matchers like `Bash|Edit` map onto Waive's tools);
 `user+project` adds a project's `.claude/settings*.json`, and only your own config can
 say so.
 
 **Telemetry** is a seam, not a service: `telemetry.sinks` takes `jsonl`, `log` and
 `otlp`, and empty means measured and discarded. Records carry numbers and names —
 tokens, durations, model refs, tool names, and a failure's *kind* — never message text.
-`ramp usage` does not depend on it: it reads token counts from the session store.
+`waive usage` does not depend on it: it reads token counts from the session store.
 
 **Web access** goes through a Sorted instance at `web.url`. The one configured out of the
-box is a public service run by ramp's author — not on your machine — so `web_search`
+box is a public service run by Waive's author — not on your machine — so `web_search`
 works without an account, and the **first query asks**, in every mode, naming the host,
 because a search query can name what you are working on. "Always this" saves `web.consent: allow`; point `web.url`
 at your own instance and nothing is asked. For a different engine, set
 `web.enabled: false` and register a search MCP server instead.
 
-**Plan mode** (`ramp run --plan`, `ramp tui --plan`, `/plan`) withholds every mutating
+**Plan mode** (`waive run --plan`, `waive tui --plan`, `/plan`) withholds every mutating
 tool. The model investigates, writes a plan, and calls `exit_plan`; `--execute` then
 runs it. `--auto`, `--safe` (the `manual` mode) or `--mode` alongside `--plan` imply
 `--execute` and set what it may do while it does.
@@ -817,7 +825,7 @@ Worked examples: [providers](examples/providers/), [hooks](examples/hooks/),
 ## Design choices
 
 > [!NOTE]
-> Most of ramp exists because a specific run went wrong. The budget module exists
+> Most of Waive exists because a specific run went wrong. The budget module exists
 > because one afternoon produced 273 context overflows in 52 minutes; `max_tokens` is
 > derived from the window because 5,949 recorded tool calls showed what responses
 > actually need. Each choice below was decided against something that happened.
@@ -850,9 +858,9 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
 advertised window — but on a local box the advertised window is not the limit; the KV
-cache is, shared by every request running at once. ramp reads it: vLLM reports
+cache is, shared by every request running at once. Waive reads it: vLLM reports
 `kv_cache_size_tokens` on `/metrics`, llama.cpp its context pool on `/props` and
-`/slots`. The window is the advertised one, or the pool divided among ramp's own
+`/slots`. The window is the advertised one, or the pool divided among Waive's own
 requests that can land on that box — main, the summariser, subagents — whichever is
 smaller, and the session says so when it is smaller. A box that reports neither stays
 at 65,536, once the fixed cap for every local box: on one whose cache holds 2,129,742
@@ -877,7 +885,7 @@ the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 window above feeds it. A quarter of that, capped at 65,536 and at the model's own
 output limit when its provider reports one, and the same number the budget reserves — an accounting that reserves one figure
 while the request asks for another is fiction. It used to be floored at 16,384, which on
-an 8,192-token window reserved more than the window; below 64k ramp now says so instead.
+an 8,192-token window reserved more than the window; below 64k Waive now says so instead.
 *Evidence:* across 5,949 recorded tool calls the largest `write_file` carried 38,762
 characters of arguments and the largest stored reasoning 86,066, and both come out of
 one completion budget. `session/budget.py`, `agent/loop.py`.
@@ -941,7 +949,7 @@ A project's hooks do not run until the directory is trusted. *Evidence:*
 **MCP servers are stdio or streamable HTTP,** with OAuth (RFC 9728 discovery, RFC 8414
 metadata, RFC 7591 dynamic registration, RFC 8707 resource indicators, PKCE) and a
 per-server trust setting that decides whether its tools may run unasked. Beyond tools,
-ramp answers a server's own requests -- `roots/list` (the workspace), `ping`, and
+Waive answers a server's own requests -- `roots/list` (the workspace), `ping`, and
 `sampling/createMessage` (the mechanical model, as an `mcp_sampling` permission: AUTO
 allows it, the other modes ask) -- follows `tools/list_changed` and `nextCursor`, and
 exposes resources and prompts through the `mcp_resources` tool, which appears only when
@@ -966,7 +974,7 @@ lists the rules each shipped bug left behind.
 > **Measured here.** The daily drivers are LAN vLLM boxes — the primary a Qwen3.8-27B
 > with a 262,144-token window — and a llama.cpp host. The scan timings above, the
 > `max_tokens` study across 5,949 recorded tool calls, and the 273-overflow session are
-> all from this hardware. The JSONL telemetry sink and `ramp usage` run daily.
+> all from this hardware. The JSONL telemetry sink and `waive usage` run daily.
 
 > [!WARNING]
 > **Not yet verified.** The OTLP sink has never met a collector. MCP OAuth has only been
@@ -976,7 +984,7 @@ lists the rules each shipped bug left behind.
 > keys (`RAMP_TEST_ANTHROPIC_KEY`, `RAMP_TEST_GEMINI_KEY`, `RAMP_TEST_BEDROCK_MODEL`)
 > and are opt-in. Python 3.13 is allowed by `requires-python` but CI runs 3.11 and 3.12.
 >
-> Also proven only against stand-ins so far: `ramp acp` against a scripted ACP client,
+> Also proven only against stand-ins so far: `waive acp` against a scripted ACP client,
 > not a real editor; the container sandbox against a fake `docker`, and the Seatbelt
 > profile by its text, never on a Mac; the LSP client against a fake language server;
 > the GitHub Action by its command mapping, never on a GitHub runner; MCP sampling,
@@ -996,10 +1004,10 @@ the tests execute, so a flag that changes fails the suite rather than rotting in
 |---|---|---|
 | [first-run](examples/first-run/) | Scanning a network and accepting the roles it proposes | getting-started, providers |
 | [providers](examples/providers/) | Local and hosted providers, role chains, key references | providers |
-| [headless-and-json](examples/headless-and-json/) | `ramp run --json`, exit codes, images in a prompt | headless, automation, loops |
+| [headless-and-json](examples/headless-and-json/) | `waive run --json`, exit codes, images in a prompt | headless, automation, loops |
 | [tui-basics](examples/tui-basics/) | The interactive UI and every slash command | tui |
 | [permissions](examples/permissions/) | Modes, rules, approvals, checkpoints and undo | security, headless |
-| [project-config](examples/project-config/) | `.ramp.yaml`, gated keys and `ramp trust` | project, security |
+| [project-config](examples/project-config/) | `.ramp.yaml`, gated keys and `waive trust` | project, security |
 | [hooks](examples/hooks/) | Five hooks: formatting, gating, context, notification | extensibility, automation |
 | [skills](examples/skills/) | Writing a skill, installing one, reviewing proposals | extensibility, project |
 | [memory-and-distill](examples/memory-and-distill/) | Durable facts and what a finished session taught | project, extensibility |
@@ -1015,7 +1023,7 @@ the tests execute, so a flag that changes fails the suite rather than rotting in
 
 ## Sources and credits
 
-ramp is an independent implementation, not a fork: its source was written here, against
+Waive is an independent implementation, not a fork: its source was written here, against
 [ARCH.md](ARCH.md), and what it took from the projects below is design — studied,
 measured against this hardware, and rebuilt. Four things are carried over rather than
 rebuilt, and each is labelled where it sits: the recorded provider traffic under
@@ -1026,7 +1034,7 @@ converter; and 31 of the 41 packaged skills are other people's work, shipped wit
 author, licence and source in each file's frontmatter. One prompt — the memory
 distillation review — borrows its wording nearly verbatim from Hermes Agent's
 `background_review.py`. Nothing else in the tree is copied, and a test checks that
-every packaged skill without a `source:` line is one of ramp's own. Each upstream's
+every packaged skill without a `source:` line is one of Waive's own. Each upstream's
 copyright and licence text travels with the package in
 [`ramp/THIRD_PARTY_NOTICES.md`](ramp/THIRD_PARTY_NOTICES.md).
 
@@ -1034,9 +1042,9 @@ copyright and licence text travels with the package in
 
 ### Reference designs
 
-Design was studied in these projects and rebuilt here; their code is not in ramp's source.
+Design was studied in these projects and rebuilt here; their code is not in Waive's source.
 What is carried over as-is — skills, recorded traffic, test vectors — is listed in the two
-sections below. ramp is not affiliated with or endorsed by any of these projects or their
+sections below. Waive is not affiliated with or endorsed by any of these projects or their
 owners, and their names are their owners' trademarks.
 
 - [Hermes Agent](https://hermes-agent.nousresearch.com) (Nous Research, MIT, [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)) — the narrow-waist tool set, skills, memory, cron, delegation and the prompt-cache discipline. Seven modules name the file they follow: the protected-path deny set in `ramp/permission/protected.py` after `agent/file_safety.py`; the child-process environment allowlist in `ramp/util/env.py` after `tools/env_passthrough.py`; the memory distillation wording in `ramp/agent/distill.py` after `agent/background_review.py`; the skill-guard pattern families in `ramp/context/skill_guard.py` after `tools/skills_guard.py`; the shell-risk classifier in `ramp/tool/shell_risk.py` after `tools/approval.py`; the archive redaction rules in `ramp/archive/redact.py` after `agent/redact.py`; and the skills-hub install sequence in `ramp/context/skill_install.py` after `tools/skills_hub_install.py`.
@@ -1050,7 +1058,7 @@ owners, and their names are their owners' trademarks.
 
 - **opencode recordings** — the 14 recorded response bodies under `tests/fixtures/native/` (the other files there are the matching requests and `SOURCE.txt`) are byte-for-byte from [`packages/llm/test/fixtures/recordings/`](https://github.com/anomalyco/opencode/tree/dev/packages/llm/test/fixtures/recordings) in opencode (MIT, Copyright (c) 2025 opencode), recorded 2026-04-28 by that project against the real Anthropic, Gemini and Bedrock APIs. `tests/fixtures/native/SOURCE.txt` names every file and the cassette and interaction it came from.
 - **AWS SigV4 test vectors** — the credentials, timestamp and expected signatures in `tests/test_wire_bedrock.py` are from AWS's own signing suite, [`tests/aws-signing-test-suite/v4`](https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4) in awslabs/aws-c-auth (Apache-2.0).
-- **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Sorted is by ramp's author, who contributes the converter under ramp's MIT licence.
+- **`ramp/file/documents.py`** — adapted from the document converter in [Sorted](https://waive.online/sorted), minus the half that renders HTML for a browser canvas. Sorted is by Waive's author, who contributes the converter under Waive's MIT licence.
 
 ### Skills in the box
 
@@ -1095,13 +1103,13 @@ owners, and their names are their owners' trademarks.
 
 </details>
 
-The other 10 — `background-services`, `checking-deliverables`, `checkpoints-and-undo`, `delegating-work`, `external-side-effects`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are ramp's own.
+The other 10 — `background-services`, `checking-deliverables`, `checkpoints-and-undo`, `delegating-work`, `external-side-effects`, `harness-principles`, `python-testing`, `recalling-past-work`, `structuring-commits`, `writing-skills` — are Waive's own.
 
 ### Dependencies and standards
 
 - [Playwright](https://playwright.dev) runs the `browser` tool on its Chromium; the page is addressed through its aria snapshot.
 - [ripgrep](https://github.com/BurntSushi/ripgrep) is the one non-Python requirement; `search_files` runs it.
-- The [Model Context Protocol](https://modelcontextprotocol.io) specification, which originated at Anthropic, is what `ramp mcp` speaks to external servers.
+- The [Model Context Protocol](https://modelcontextprotocol.io) specification, which originated at Anthropic, is what `waive mcp` speaks to external servers.
 - [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
 - The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
 - Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi; playwright in the `browser` extra.
@@ -1126,7 +1134,7 @@ uv run python evals/run.py            # the agent task corpus, against a live mo
 uv run python evals/run.py --tasks-dir evals/scripted --only-dir --scripted   # no model
 ```
 
-`evals/run.py` records ramp's version and commit, the endpoint behind each provider,
+`evals/run.py` records Waive's version and commit, the endpoint behind each provider,
 who served each request and a `--quant` label with every result. `--tasks-dir` adds
 tasks written as `task.yaml` directories (`evals/external.py` documents the format), and
 `python -m evals.adapters.terminal_bench SRC OUT` converts Terminal-Bench tasks into
@@ -1138,8 +1146,8 @@ two while doing nothing at all. `RAMP_TEST_ENDPOINT` points the live tests at yo
 server.
 
 `uv tool install --editable .` is a second environment: it resolves its own
-dependencies, so a change to `pyproject.toml` leaves the `ramp` on your PATH stale
-while `uv run ramp` is current. The installer's symlink into `~/.local/bin` avoids
+dependencies, so a change to `pyproject.toml` leaves the `waive` on your PATH stale
+while `uv run waive` is current. The installer's symlink into `~/.local/bin` avoids
 that, and removes a `uv tool` install it finds.
 
 GitHub topics: agent, coding-agent, llm, local-first, vllm, llama-cpp,
@@ -1155,6 +1163,6 @@ semantic versioning.
 
 ## Author and licence
 
-Written by Nic Wienandt. MIT — see [LICENSE](LICENSE). If ramp is part of published
+Written by Nic Wienandt. MIT — see [LICENSE](LICENSE). If Waive is part of published
 work, cite it with the metadata in [CITATION.cff](CITATION.cff); GitHub shows it under
 "Cite this repository".

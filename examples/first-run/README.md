@@ -8,14 +8,14 @@ tested-by: tests/examples/test_first_run.py
 
 ## What
 
-Going from an empty `~/.ramp` to an answered prompt. **`ramp setup` is the command to
+Going from an empty `~/.ramp` to an answered prompt. **`waive setup` is the command to
 run first** -- it finds the OpenAI-compatible servers on the network, ranks them, assigns
-the three roles and writes `~/.ramp/config.yaml`. It is an alias for `ramp scan --auto`,
+the three roles and writes `~/.ramp/config.yaml`. It is an alias for `waive scan --auto`,
 which is spelled out below because the flags explain what is happening: `scan` finds,
-`--auto` ranks and assigns, `--yes` writes without asking. After either, `ramp run` has
+`--auto` ranks and assigns, `--yes` writes without asking. After either, `waive run` has
 somewhere to send a request.
 
-(`ramp init` is a different thing despite the name: it writes a project instruction file
+(`waive init` is a different thing despite the name: it writes a project instruction file
 *by asking the model*, so it needs a working model already.)
 
 Scanning is staged, which is why it is quick: the kernel's neighbour table names the
@@ -30,21 +30,21 @@ Nothing answers on it; substitute the address of your own server.
 
 ## Files
 
-- [home/config.yaml](home/config.yaml) -- what `ramp scan --auto --yes` wrote. It is
+- [home/config.yaml](home/config.yaml) -- what `waive scan --auto --yes` wrote. It is
   the whole configuration: three roles pointing at the one endpoint that was found.
 
 ## Run
 
-`ramp setup` takes no flags but `--yes`, and does exactly what the longer form does:
+`waive setup` takes no flags but `--yes`, and does exactly what the longer form does:
 
 ```bash run id=setup
-ramp setup --yes
+waive setup --yes
 ```
 
 The same run, spelled out, is what the rest of this page describes:
 
 ```bash run id=scan
-ramp scan --auto --yes
+waive scan --auto --yes
 ```
 
 ```text output id=scan
@@ -79,19 +79,19 @@ subagent sharing the orchestrator's box is a queue rather than parallelism -- an
 one endpoint reachable all three land on it, and each reason says so in its own terms.
 
 Then a prompt. `--quiet` prints the final answer and nothing else, which is what makes
-`ramp run` usable in a pipe.
+`waive run` usable in a pipe.
 
 ```bash run id=hello
-ramp run --quiet "say hello"
+waive run --quiet "say hello"
 ```
 
 ```text output id=hello
-Hello. ramp is wired up.
+Hello. Waive is wired up.
 ```
 
 ## What to expect
 
-`ramp scan --auto --yes` writes exactly this file, and the test that runs the command
+`waive scan --auto --yes` writes exactly this file, and the test that runs the command
 above compares the two byte for byte:
 
 ```yaml file=home/config.yaml
@@ -114,23 +114,23 @@ names, not the paths a vLLM box reports in `/v1/models` -- the endpoint is asked
 it serves and the ref is resolved against that answer.
 
 Everything else is a default. There is no `model.default` key: an explicit `roles`
-tree supersedes it, and `ramp models` prints the tree it is using.
+tree supersedes it, and `waive models` prints the tree it is using.
 
 ## Variations
 
-`ramp models` re-probes every configured provider and lists what each one serves with
+`waive models` re-probes every configured provider and lists what each one serves with
 the role it runs, so it is the command that tells you whether the config still matches
 the network. It needs the endpoints to answer, so it is not run by the tests.
 
 ```bash doc reason=network
-ramp models
+waive models
 ```
 
-`ramp tui` opens the interactive interface on the same runtime and the same
+`waive tui` opens the interactive interface on the same runtime and the same
 configuration. See [tui-basics](../tui-basics/).
 
 ```bash doc reason=interactive
-ramp tui
+waive tui
 ```
 
 Verified by `test_scan_auto_writes_the_configuration_this_example_ships`,

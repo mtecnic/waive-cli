@@ -1,6 +1,6 @@
 """Where a provider's API key comes from.
 
-`api_key` in the config used to be a plain string or nothing, and `ramp config` printed
+`api_key` in the config used to be a plain string or nothing, and `waive config` printed
 it back. It may now also be a reference the file can safely carry:
 
 - ``$ENV:NAME`` -- read from the environment at startup.
@@ -51,7 +51,7 @@ def resolve_api_key(ref: str | None) -> tuple[str | None, Source]:
     if ref.startswith(KEYRING_REF_PREFIX):
         service, _, username = ref[len(KEYRING_REF_PREFIX):].partition("/")
         try:
-            import keyring  # type: ignore[import-not-found]
+            import keyring  # type: ignore[import-not-found,unused-ignore]
         except ImportError as exc:
             raise ConfigError(
                 "api_key uses $KEYRING: but the keyring package is not installed; "
@@ -68,7 +68,7 @@ def resolve_api_key(ref: str | None) -> tuple[str | None, Source]:
 
 
 def describe_key(ref: str | None) -> str:
-    """For `ramp models` and `ramp config`: where the key is, never what it is."""
+    """For `waive models` and `waive config`: where the key is, never what it is."""
     if not ref:
         return "unset"
     if ref.startswith(ENV_REF_PREFIX):

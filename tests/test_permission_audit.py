@@ -4,7 +4,7 @@
 Now the manager emits a `PermissionEvent` to a sink set at the composition root, the
 store keeps it in `permission_events` (written before the decision is returned, like
 the inbox row before a tool runs), the loop publishes a `PermissionDecisionEvent`, and
-`ramp audit` reads it all back.
+`waive audit` reads it all back.
 """
 
 from __future__ import annotations
@@ -241,7 +241,7 @@ class TestRefusalsTheToolRaisedItself:
 
     A plan-gate refusal, a protected path, the read-only shell and the workspace
     boundary all refuse by raising a ToolError, so none of them ever passed through
-    `check_request` and none reached `permission_events`. `ramp audit --denied` --
+    `check_request` and none reached `permission_events`. `waive audit --denied` --
     the instrument built to answer "what is being refused" -- showed nothing while
     plan mode was refusing five commands a session; finding that took a full-text
     scan of `messages` instead.

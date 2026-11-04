@@ -1,6 +1,6 @@
 """Whether a project's `.ramp.yaml` may run code on this machine.
 
-Cloning a repository and running `ramp tui` inside it used to execute the repository's
+Cloning a repository and running `waive tui` inside it used to execute the repository's
 hooks around every tool call, index its skill directories into the system prompt with
 instruction authority, replace the provider list (and so route prompts, file contents
 and tool output to a URL of its choosing), point the archive at a remote it names, and

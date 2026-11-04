@@ -9,7 +9,7 @@ days and a fix or a plan before anything is disclosed.
 
 ## Supported versions
 
-Fixes land on the newest release only. ramp is pre-1.0 and moves quickly, so upgrading is
+Fixes land on the newest release only. Waive is pre-1.0 and moves quickly, so upgrading is
 the supported path.
 
 | Version | Supported |
@@ -17,9 +17,9 @@ the supported path.
 | 0.3.x | yes |
 | < 0.3 | no — 0.2.0 has two issues fixed in 0.3.0: a cloned repository's `.ramp.yaml` could lift protections without being trusted, and failed tool spans could record tool output in telemetry |
 
-## What ramp assumes
+## What Waive assumes
 
-ramp is a local-first agent that runs on the owner's machine with the owner's
+Waive is a local-first agent that runs on the owner's machine with the owner's
 permissions. There is no OS sandbox by design; the boundaries are the permission
 layer (`ramp/permission/`), the shell risk classifier, the protected-path registry,
 the child-process environment allowlist, and the project-config trust gate. Each is

@@ -93,7 +93,7 @@ class ContextBuilder:
     # states outright that it cannot edit files or run commands, so handing those tools
     # to an agent holding it produces one that has them and believes it does not.
     subagent_write: bool = False
-    # No one is watching: cron, evals, or a piped `ramp run`. Changes what the prompt
+    # No one is watching: cron, evals, or a piped `waive run`. Changes what the prompt
     # says to do when blocked.
     non_interactive: bool = False
     skill_index_budget: int = 4000

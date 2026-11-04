@@ -74,9 +74,9 @@ class TestCheckCommand:
 def test_every_command_block_is_a_real_command(b: Block) -> None:
     commands = ramp_segments(b.body)
     if b.roles == ["run"]:
-        assert commands, f"{b.location}: a run block must carry a `ramp ...` line"
+        assert commands, f"{b.location}: a run block must carry a `waive ...` line"
     for tokens in commands:
         try:
             check_command(tokens)
         except AssertionError as exc:
-            raise AssertionError(f"{b.location}: ramp {' '.join(tokens)}: {exc}") from None
+            raise AssertionError(f"{b.location}: waive {' '.join(tokens)}: {exc}") from None

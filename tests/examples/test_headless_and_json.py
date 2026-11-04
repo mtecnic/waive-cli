@@ -48,7 +48,7 @@ def test_the_shipped_wrapper_runs_a_real_ramp_command(
     scripted_cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
     """`summarise.sh` needs `jq`, which ramp does not depend on, so the script is not
-    executed. Its `ramp` line is still checked against the CLI tree and then run
+    executed. Its `waive` line is still checked against the CLI tree and then run
     through `CliRunner`, because a wrapper that shells out to an option ramp does not
     have is a wrapper that fails on the machine it was copied to."""
     ws = tmp_path / "headless-workspace"

@@ -225,7 +225,7 @@ def candidates(
 
     Hosted endpoints are left out here, at the one place the pool is built, so no
     ranking above can place one. Routing to a hosted model is an explicit act:
-    `ramp providers add NAME --role R --model ID`, or `/model`.
+    `waive providers add NAME --role R --model ID`, or `/model`.
     """
     names = names_for([r.address for r in results if r.healthy], configured)
     found: list[Candidate] = []

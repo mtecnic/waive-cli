@@ -2,7 +2,7 @@
 
 Driven through the real loop: a scripted provider turn produces a `turn` span, one
 `provider.request` span per attempt, one `tool.call` span per call, a `usage` event
-per completion and a row in `usage_events` that `ramp usage` rolls up.
+per completion and a row in `usage_events` that `waive usage` rolls up.
 """
 
 from __future__ import annotations

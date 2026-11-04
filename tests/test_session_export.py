@@ -1,4 +1,4 @@
-"""`ramp sessions --export`: one session, as a bug report can carry it.
+"""`waive sessions --export`: one session, as a bug report can carry it.
 
 "What did it do?" was answerable only by resuming the session or opening the database.
 The export is the lossless archive form, and it is masked, because it exists to be

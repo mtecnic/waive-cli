@@ -107,4 +107,4 @@ async def test_a_harness_error_around_a_tool_settles_its_row(harness, monkeypatc
     assert any(isinstance(e, ev.TurnComplete) for e in events), "the turn carries on"
     assert await store.pending_entries("s1") == []
     results = [m.content or "" for m in await store.get_messages("s1") if m.role.value == "tool"]
-    assert any("failed inside ramp" in r for r in results)
+    assert any("failed inside Waive" in r for r in results)

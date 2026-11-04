@@ -50,7 +50,7 @@ class EventConsumer:
             # down, and `_publish_bounded` drops an event outright if nothing has drained
             # the queue within two seconds. Either way `consume` returned, nothing set
             # the flag, and `await done.wait()` below blocked forever -- an unattended
-            # `ramp run` or cron job hung with no output and no error.
+            # `waive run` or cron job hung with no output and no error.
             try:
                 async for event in actor.events():
                     self._observe(event)

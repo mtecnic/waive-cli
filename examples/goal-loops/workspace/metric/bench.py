@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The measurement for `ramp goal --metric`: print one number on stdout.
+"""The measurement for `waive goal --metric`: print one number on stdout.
 
 A real benchmark would time something. This one reads a number out of a file next to
 it, so the example is deterministic; everything around it -- the baseline, keeping a
 turn that improved the number, reverting one that did not -- is the same either way.
 
-ramp reads the last number on stdout, so a line of context before it is fine.
+Waive reads the last number on stdout, so a line of context before it is fine.
 """
 
 from pathlib import Path

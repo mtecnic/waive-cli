@@ -1,4 +1,4 @@
-"""examples/goal-loops: `ramp goal --until` and `ramp goal --metric`, as documented.
+"""examples/goal-loops: `waive goal --until` and `waive goal --metric`, as documented.
 
 The README's own command lines are what run here -- `argv(block("goal-loops", id))` --
 against scripted turns and a real git repository, so the loop, the revert, the guard

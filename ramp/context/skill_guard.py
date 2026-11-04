@@ -12,7 +12,7 @@ already owns.
 Findings are harness-owned static labels with a capped, redacted excerpt of the
 matched span only. Never the surrounding line: hermes-agent's guard prints the raw
 line, which puts the attacker's text in the terminal the user is deciding from.
-Severity is a signal for the person reading the card, not a verdict -- `ramp skills
+Severity is a signal for the person reading the card, not a verdict -- `waive skills
 add` shows every finding and asks; the only refusals are path-safety ones in the
 installer. Modelled on hermes-agent `tools/skills_guard.py` (its pattern families and
 the invisible-character set), without its trust tiers, verdict policy and scan cache.
@@ -130,7 +130,7 @@ RULES: tuple[Rule, ...] = (
        "reads a secrets file"),
     _r("exfil.credential_dir", "medium",
        r"(?:\$HOME|~|/home/\w+|/root)/\.(?:ssh|aws|gnupg|kube|docker|ramp)\b|\.ramp\.yaml\b|mcp_servers\.yaml\b|trusted\.yaml\b|mcp_auth\.json\b",
-       "names a credential or ramp config location"),
+       "names a credential or waive config location"),
     _r("exfil.dump_env", "medium",
        r"\b(?:printenv|env\s*(?:\||>|$)|set\s*\|\s*grep|os\.environ\.(?:items|copy)\(\)|process\.env\b(?!\.\w))",
        "dumps the whole environment"),

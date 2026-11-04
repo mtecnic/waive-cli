@@ -54,7 +54,7 @@ def migrate(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
     if version > CURRENT_VERSION:
         log.warning(
-            "config version %d is newer than this ramp understands (%d); using it as-is",
+            "config version %d is newer than this Waive understands (%d); using it as-is",
             version,
             CURRENT_VERSION,
         )

@@ -233,11 +233,11 @@ class Endpoint:
         elif error.kind is LLMErrorKind.AUTH:
             error.detail += (
                 f" -- check the key for provider {self.name!r}: "
-                f"`ramp providers add {self.name} --url {self.url} --key-env <VAR>`"
+                f"`waive providers add {self.name} --url {self.url} --key-env <VAR>`"
             )
         elif error.status_code == 404:
             error.detail += (
-                f" -- {self.url} may not serve {model!r}; `ramp models --all` lists what it does"
+                f" -- {self.url} may not serve {model!r}; `waive models --all` lists what it does"
             )
         return error
 

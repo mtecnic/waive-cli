@@ -547,7 +547,7 @@ class TestTui:
                 text = "\n".join(
                     w.notice_text for w in app.transcript.children if isinstance(w, Notice)
                 )
-            assert "ramp goal" in text
+            assert "waive goal" in text
             assert "--metric" in text
         finally:
             await runtime.aclose()

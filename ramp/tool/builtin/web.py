@@ -3,7 +3,7 @@
 Sorted is the search backend ramp ships pointed at: a broad crawl plus a fresh news
 tier, two plain HTTPS GETs, no API key. ``web.url`` accepts any Sorted instance; to use
 a different engine, set ``web.enabled: false`` and add a search MCP server with
-``ramp mcp add``.
+``waive mcp add``.
 
 **Why this is a builtin rather than a skill**, given the project's rule that a new core
 tool is the last resort. The same backend is already reachable two other ways, and both
@@ -135,7 +135,7 @@ async def _consent(context: ToolContext, config: Any, base: str) -> None:
         tool_name="web_search",
         detail=(
             f"Search queries (which may name what you are working on) and fetched URLs go "
-            f"to {host}, a public search service run by ramp's author -- off this "
+            f"to {host}, a public search service run by Waive's author -- off this "
             "machine, so it may see what you search for. 'Always this' saves "
             "the answer; point web.url at your own instance to keep them local."
         ),

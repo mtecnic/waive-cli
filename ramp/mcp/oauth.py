@@ -10,7 +10,7 @@ loopback redirect, and a refresh token. That is a grant the resource owner makes
 *ramp*, through the server's own registration -- the opposite of borrowing another
 client's id -- and it is the only OAuth this module speaks.
 
-`ramp mcp login <name>` runs the flow once and stores the grant in
+`waive mcp login <name>` runs the flow once and stores the grant in
 `~/.ramp/mcp_auth.json` (mode 0600). At runtime `GrantSource` hands the HTTP
 transport a valid bearer, refreshing a few minutes before expiry; when the refresh
 is refused, the error names the command that fixes it.
@@ -44,7 +44,7 @@ log = get_logger(__name__)
 
 PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 AUTH_SERVER_PATH = "/.well-known/oauth-authorization-server"
-CLIENT_NAME = "ramp"
+CLIENT_NAME = "waive"
 #: Loopback, ephemeral port: the redirect the authorization server is told about.
 CALLBACK_HOST = "127.0.0.1"
 CALLBACK_PATH = "/callback"
@@ -206,7 +206,7 @@ async def register(
         raise ToolError(
             ToolErrorKind.PERMISSION_DENIED,
             "the authorization server does not register clients; it needs a pre-issued "
-            "client id, which ramp does not support yet",
+            "client id, which Waive does not support yet",
         )
     body = {
         "client_name": CLIENT_NAME,
@@ -293,10 +293,10 @@ class _Callback:
         target = parts[1] if len(parts) >= 2 else "/"
         query = {k: v[0] for k, v in parse_qs(urlsplit(target).query).items()}
         if urlsplit(target).path != CALLBACK_PATH or query.get("state") != self._state:
-            body = b"Not the login ramp is waiting for."
+            body = b"Not the login Waive is waiting for."
             status = b"404 Not Found"
         else:
-            body = b"ramp is logged in; you can close this tab."
+            body = b"Waive is logged in; you can close this tab."
             status = b"200 OK"
             if not self.result.done():
                 self.result.set_result(query)
@@ -404,7 +404,7 @@ async def _exchange(client: httpx.AsyncClient, grant: Grant, form: dict[str, str
         raise ToolError(
             ToolErrorKind.PERMISSION_DENIED,
             f"the authorization server refused (HTTP {response.status_code}): "
-            f"{response.text[:200]}; run `ramp mcp login {grant.server}`",
+            f"{response.text[:200]}; run `waive mcp login {grant.server}`",
         )
     payload = response.json()
     token = payload.get("access_token") if isinstance(payload, dict) else None
@@ -436,7 +436,7 @@ class GrantSource:
             if grant is None:
                 raise ToolError(
                     ToolErrorKind.PERMISSION_DENIED,
-                    f"MCP server {self.server!r} needs a login: run `ramp mcp login {self.server}`",
+                    f"MCP server {self.server!r} needs a login: run `waive mcp login {self.server}`",
                 )
             if not grant.expiring():
                 return grant.access_token
@@ -444,7 +444,7 @@ class GrantSource:
                 raise ToolError(
                     ToolErrorKind.PERMISSION_DENIED,
                     f"the login for MCP server {self.server!r} has expired: "
-                    f"run `ramp mcp login {self.server}`",
+                    f"run `waive mcp login {self.server}`",
                 )
             owns = self._client is None
             client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))

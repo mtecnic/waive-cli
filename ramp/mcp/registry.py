@@ -136,7 +136,7 @@ class MCPManager:
         self.registry = registry
         self.clients: dict[str, MCPClient] = {}
         self.env_passthrough = env_passthrough
-        #: Where `ramp mcp login` put the grants an `auth: oauth` server needs.
+        #: Where `waive mcp login` put the grants an `auth: oauth` server needs.
         self.grant_store = grant_store
         #: The workspace, offered to servers as their root (`roots/list`).
         self.workdir = workdir

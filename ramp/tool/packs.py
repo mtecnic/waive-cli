@@ -93,7 +93,7 @@ def resolve(packs: list[str] | None, disabled: list[str] | None = None) -> PackS
 
 
 def describe(registry: ToolRegistry) -> dict[str, list[str]]:
-    """Tool names grouped by toolset, for `ramp tools` and for debugging."""
+    """Tool names grouped by toolset, for `waive tools` and for debugging."""
     grouped: dict[str, list[str]] = {}
     for tool in registry.all_tools:
         grouped.setdefault(tool.toolset, []).append(tool.name)

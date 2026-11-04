@@ -81,7 +81,7 @@ class Usage:
 
         The details are why this reads more than three numbers. Every completion this
         machine recorded came through the OpenAI wire, and this parser took only the
-        top-level counts, so `ramp usage` showed `cache_read_tokens` as zero on all 356
+        top-level counts, so `waive usage` showed `cache_read_tokens` as zero on all 356
         of them -- which reads as "prompt caching is doing nothing" when it means "ramp
         cannot see it". OpenRouter and OpenAI report reuse as
         `prompt_tokens_details.cached_tokens`, and vLLM and llama.cpp use the same

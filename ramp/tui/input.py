@@ -113,9 +113,9 @@ class PromptInput(TextArea):
     # One is picked per session. Rotating on every keystroke would be motion for its
     # own sake; a different greeting each time you open the app is just pleasant.
     OPENINGS = (
-        "Ask ramp to do something",
+        "Ask Waive to do something",
         "What are we working on",
-        "Point ramp at something",
+        "Point Waive at something",
         "What needs doing",
     )
 

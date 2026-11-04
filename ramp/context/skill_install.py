@@ -1,4 +1,4 @@
-"""Getting a skill from the world onto this machine: `ramp skills add`.
+"""Getting a skill from the world onto this machine: `waive skills add`.
 
 A source is a GitHub `owner/repo[/sub/path][#ref]`, a git URL, a URL to one `SKILL.md`,
 or a local path. It is fetched into a staging directory (a shallow clone through
@@ -188,7 +188,7 @@ def content_hash(root: Path) -> str:
 
 
 class Manifest:
-    """`installed.json`: what `ramp skills add` put here, by name."""
+    """`installed.json`: what `waive skills add` put here, by name."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -322,7 +322,7 @@ class Installer:
         if installed is not None:
             return (
                 f"already installed from {installed.source.get('spec') or '?'} "
-                f"({installed.commit[:7] or 'no commit'}); --force replaces it, or `ramp skills update {name}`"
+                f"({installed.commit[:7] or 'no commit'}); --force replaces it, or `waive skills update {name}`"
             )
         if (self.skills_dir / f"{name}.md").is_file():
             return f"{name}.md exists in the profile (written by skill_write); --force replaces it"

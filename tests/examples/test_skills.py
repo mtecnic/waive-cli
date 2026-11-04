@@ -1,9 +1,9 @@
 """examples/skills: installing a skill from a path, and reviewing a proposed edit.
 
 Every command here is the README's own line, run through `CliRunner` against an
-isolated `RAMP_HOME`. No model is needed: `ramp skills add` and `ramp skills
+isolated `RAMP_HOME`. No model is needed: `waive skills add` and `waive skills
 proposals` are config work (`_installer()` in ramp/cli/main.py builds an Installer
-without a Runtime), and `ramp skills list` and `review` boot a Runtime whose only
+without a Runtime), and `waive skills list` and `review` boot a Runtime whose only
 provider is the scripted `test` endpoint that never gets asked anything.
 
 The proposal a real session would leave behind is staged directly through

@@ -4,7 +4,7 @@ Neither exists in ARCH.md, and both are the difference between an agent you invo
 one you leave running.
 
 ``--until`` gives the agent a success condition it can be measured against rather than
-one it self-reports. It is the honest version of "make the tests pass": ramp runs the
+one it self-reports. It is the honest version of "make the tests pass": Waive runs the
 command itself between attempts, so a claim of success that does not survive the
 command is simply another iteration.
 

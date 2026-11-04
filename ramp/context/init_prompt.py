@@ -84,7 +84,7 @@ def build(root: Path, notes: str = "") -> str:
     lines = [
         f"Write a project instruction file for the repository at {root}.",
         "",
-        f"It will be saved as {path.name}. ramp loads it as project context at the "
+        f"It will be saved as {path.name}. Waive loads it as project context at the "
         "start of every session, so it should teach an agent how to work in THIS "
         "repository: what it is, the exact build and test commands, the conventions the "
         "code actually follows, and the traps that waste an afternoon.",
@@ -121,7 +121,7 @@ def build(root: Path, notes: str = "") -> str:
     lines += [
         "",
         "Print the complete file in a single fenced ```markdown block and nothing else "
-        "after it. **Do not write it to disk** -- the user reviews it first and ramp "
+        "after it. **Do not write it to disk** -- the user reviews it first and Waive "
         "saves it.",
     ]
     return "\n".join(lines)

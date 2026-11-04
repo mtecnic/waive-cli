@@ -1,6 +1,6 @@
 """Changing one setting without rewriting the file around it.
 
-`ramp config` has always been read-only, and settings were changed by hand. A toggle
+`waive config` has always been read-only, and settings were changed by hand. A toggle
 needs to persist, which means writing YAML back -- and the obvious way to do that,
 `yaml.safe_load` then `yaml.safe_dump`, silently destroys the file. The shipped
 `~/.ramp/config.yaml` is hand-written and commented:
@@ -308,7 +308,7 @@ def _render_block(key: str, block: dict[str, list[str]], indent: str) -> str:
     for name, values in block.items():
         if not values:
             # A bare `name:` is YAML null, and `roles.name` must be a list: a config
-            # written this way failed to load at all. Found by `ramp providers add
+            # written this way failed to load at all. Found by `waive providers add
             # --role` on a fresh home, where the other two roles had no chain yet.
             out.append(f"{indent}{indent}{name}: []")
             continue
@@ -445,7 +445,7 @@ def remove_list_entry(
     """Remove one mapping from a top-level list. Returns whether anything was removed.
 
     The counterpart `merge_list` never had. Nothing here could delete anything, so a
-    provider whose host had been switched off was permanent: `ramp scan --save` only
+    provider whose host had been switched off was permanent: `waive scan --save` only
     appends, and a real config accumulated three dead endpoints whose only remedy was
     hand-editing YAML.
 

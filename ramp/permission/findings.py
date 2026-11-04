@@ -52,7 +52,7 @@ FINDING_DESCRIPTIONS: dict[FindingKind, str] = {
     FindingKind.PUBLISHES: "sends changes or data off this machine",
     FindingKind.FETCHES_AND_EXECUTES: "downloads content and runs it",
     FindingKind.PROTECTED_PATH: (
-        "reads or writes a protected path (secrets, keys, git internals, ramp's own config)"
+        "reads or writes a protected path (secrets, keys, git internals, Waive's own config)"
     ),
     FindingKind.ENV_INJECTION: "changes the environment or identity the command runs under",
     FindingKind.OPAQUE_SHELL: "runs shell text the classifier cannot see",

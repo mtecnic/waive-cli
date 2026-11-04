@@ -1,4 +1,4 @@
-"""`ramp review`: a code review of the current branch, by the local model, read-only.
+"""`waive review`: a code review of the current branch, by the local model, read-only.
 
 The diff is `git diff --merge-base BASE` -- committed and uncommitted work since the
 branch left BASE. The agent runs in plan mode: it can read any file to understand a
@@ -178,7 +178,7 @@ def post(review: Review, workdir: Path, *, pr: int | None = None, gh: str = "gh"
 
     repo = json.loads(run("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
     number = pr if pr is not None else int(json.loads(run("pr", "view", "--json", "number"))["number"])
-    footer = "\n\n---\n_Reviewed by ramp with a local model._"
+    footer = "\n\n---\n_Reviewed by Waive with a local model._"
     body = {
         "event": "COMMENT",
         "body": markdown(review) + footer,

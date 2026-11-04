@@ -20,7 +20,7 @@ from ramp.util.fs import atomic_write_bytes
 DEFAULT_BUDGET = 4000
 
 #: The suffix a distilled line carries, so one session's additions can be found and
-#: forgotten together: `ramp memory forget "session abc12345"`.
+#: forgotten together: `waive memory forget "session abc12345"`.
 PROVENANCE = re.compile(r"\s*\(from session [0-9a-f]{8}, \d{4}-\d{2}-\d{2}\)\s*$")
 
 

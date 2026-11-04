@@ -1,11 +1,11 @@
 #!/bin/sh
-# A ramp session_end hook: append one line per finished session.
+# A Waive session_end hook: append one line per finished session.
 #
 # session_end cannot block -- the session is already over -- so a non-zero exit here
 # is logged and nothing else. RAMP_SESSION_ID and RAMP_HOOK_EVENT are in the
 # environment of every hook; the payload is on stdin as well.
 #
-# Usage in ~/.ramp/config.yaml or .ramp.yaml (after `ramp trust`):
+# Usage in ~/.ramp/config.yaml or .ramp.yaml (after `waive trust`):
 #   hooks:
 #     - event: session_end
 #       command: "sh .ramp/hooks/notify.sh"

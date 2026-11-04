@@ -3,8 +3,8 @@
 Every count in it was wrong before this file existed. The README said 18 built-in
 tools when the registry discovered 20; it said 30 packaged skills in one paragraph and
 45 in another; it said "~2,100 tests" against a suite that collected 3,130; and six
-commands that ship -- `ramp check`, `ramp init`, `ramp watch`, `ramp goal`,
-`ramp undo`, `ramp checkpoints` -- were not in the command reference at all. None of
+commands that ship -- `waive check`, `waive init`, `waive watch`, `waive goal`,
+`waive undo`, `waive checkpoints` -- were not in the command reference at all. None of
 those was a typo: each was true when it was written and nothing re-read it afterwards.
 
 So the numbers are derived here and compared with the prose. A tool added to
@@ -124,7 +124,7 @@ def skill_frontmatter() -> list[dict[str, Any]]:
 
 
 def cli_leaves() -> list[str]:
-    """`ramp run`, `ramp archive sync`, ... every leaf command the CLI exposes."""
+    """`waive run`, `waive archive sync`, ... every leaf command the CLI exposes."""
     root: Any = typer.main.get_command(app)
     leaves = []
     for name, command in root.commands.items():
@@ -132,12 +132,12 @@ def cli_leaves() -> list[str]:
             continue
         if hasattr(command, "commands"):
             leaves += [
-                f"ramp {name} {sub}"
+                f"waive {name} {sub}"
                 for sub, child in command.commands.items()
                 if not getattr(child, "hidden", False)
             ]
         else:
-            leaves.append(f"ramp {name}")
+            leaves.append(f"waive {name}")
     return sorted(leaves)
 
 

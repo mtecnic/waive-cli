@@ -309,7 +309,7 @@ def is_local_address(url: str) -> bool:
     """Whether ``url`` points at something on this machine or this network.
 
     A private, loopback or link-local IP, or a name with no dots or a LAN suffix. The
-    question matters because `ramp scan` assigns roles to what it finds, and a hosted
+    question matters because `waive scan` assigns roles to what it finds, and a hosted
     provider that is merely *configured* must never be found that way: its listing is
     hundreds of models, the largest window on the internet is always one of them, and
     a scan once made a free OpenRouter model `main` on a machine with four local boxes.

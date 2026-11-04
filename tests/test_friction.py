@@ -1,4 +1,4 @@
-"""`ramp friction` -- what the harness cost, read back out of the store.
+"""`waive friction` -- what the harness cost, read back out of the store.
 
 `evals/` measures whether the model can do the task. Nothing measured whether ramp let
 it, and the store had been answering that question unasked for a fortnight: 40 sessions

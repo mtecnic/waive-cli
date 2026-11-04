@@ -73,7 +73,7 @@ def test_the_tools_table_is_what_the_tools_panel_shows(
     stated = re.search(r"(\d+) rows on a default configuration", readme_of("tui-basics").read_text())
     assert stated is not None, "the README no longer states how many rows the table has"
     assert len(printed) == int(stated.group(1)), (
-        f"the README says {stated.group(1)} rows; `ramp tools` printed {len(printed)}"
+        f"the README says {stated.group(1)} rows; `waive tools` printed {len(printed)}"
     )
 
 

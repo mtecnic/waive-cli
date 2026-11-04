@@ -18,7 +18,7 @@ old). You get ranked results and can fetch each result's stored text.
 ## Using something else
 
 `web.url` accepts any Sorted instance. To use a different engine entirely, set
-`web.enabled: false` and add a search MCP server with `ramp mcp add`; the model then
+`web.enabled: false` and add a search MCP server with `waive mcp add`; the model then
 gets that server's tools instead.
 
 ## The loop: search → fetch

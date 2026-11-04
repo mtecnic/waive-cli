@@ -1,4 +1,4 @@
-"""`ramp providers add`: a hosted provider in one command, the key never on the command
+"""`waive providers add`: a hosted provider in one command, the key never on the command
 line, and a listing that says where the key is and never what it is."""
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ class TestAdd:
 
         `merge_list` still raises "already names a different url", and must: a *scan*
         that wrote a name against one url while roles resolved against another is how
-        every ref once pointed at the wrong port, and `ramp scan --save` goes straight
+        every ref once pointed at the wrong port, and `waive scan --save` goes straight
         through that guard. See `test_merge_list_still_refuses_to_repoint_a_name`.
 
         But `providers add lan --url <new>` names both halves explicitly -- it is someone

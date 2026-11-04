@@ -483,7 +483,7 @@ class TestPendingCounts:
 
 
 class TestRemoteHandling:
-    """A real mismatch happened: `ramp archive init` wrote the ssh URL to config while
+    """A real mismatch happened: `waive archive init` wrote the ssh URL to config while
     `gh repo create` set origin to https (gh honours the user's configured protocol).
     Every sync then logged "remote 'origin' is …, not the configured …" while working
     perfectly. Two lessons, one test each."""

@@ -95,7 +95,7 @@ class TestTheWindow:
         # One provider and no role tree: main, the summariser and 3 subagents all land here.
         resolved = await registry(tmp_path, pool=200_000).resolve("lan/m")
         assert resolved.context_window == 200_000 // 5
-        assert "200,000" in resolved.window_basis and "5 of ramp's requests" in resolved.window_basis
+        assert "200,000" in resolved.window_basis and "5 of Waive's requests" in resolved.window_basis
 
     async def test_split_slots_are_not_divided(self, tmp_path: Path) -> None:
         resolved = await registry(tmp_path, pool=32768, shared=False, advertised=131072).resolve("lan/m")

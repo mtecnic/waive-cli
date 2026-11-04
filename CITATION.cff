@@ -1,16 +1,16 @@
 cff-version: 1.2.0
-message: "If you use ramp, please cite it as below."
+message: "If you use Waive, please cite it as below."
 type: software
-title: "ramp: a local-first agent harness for coding and systems work"
+title: "Waive: a local-first agent harness for coding and systems work"
 abstract: >-
-  ramp is a local-first agent harness for coding and systems work. Everything speaks
+  Waive (formerly ramp) is a local-first agent harness for coding and systems work. Everything speaks
   the OpenAI-compatible API, so a local vLLM or llama.cpp box and a hosted provider
   travel the same code path, and adding a provider is a URL.
 authors:
   - family-names: Wienandt
     given-names: Nic
     alias: mtecnic
-repository-code: "https://github.com/mtecnic/ramp"
+repository-code: "https://github.com/mtecnic/waive-cli"
 license: MIT
 version: 0.3.0
 date-released: 2026-09-30

@@ -1,7 +1,7 @@
 """Searching earlier conversations.
 
 The store holds a few hundred sessions across dozens of directories, and until now the
-only way in was a tool call or `ramp sessions --search`. `/search` puts it a keystroke
+only way in was a tool call or `waive sessions --search`. `/search` puts it a keystroke
 away.
 
 Most of what follows is about one hazard. SQLite's FTS5 `snippet()` marks the words it

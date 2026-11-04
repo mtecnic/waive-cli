@@ -1,4 +1,4 @@
-"""`ramp doctor` asks, before the first task, everything a first task would find out.
+"""`waive doctor` asks, before the first task, everything a first task would find out.
 
 Each check is a small function over things ramp already knows, so they are tested here
 without a network; the tool-calling probe goes through a real `Endpoint` over httpx's
@@ -103,7 +103,7 @@ class TestTheWholeRun:
         finally:
             await runtime.aclose()
         [providers] = [c for c in checks if c.name == "providers"]
-        assert providers.status == "fail" and "ramp setup" in providers.detail
+        assert providers.status == "fail" and "waive setup" in providers.detail
 
     async def test_a_provider_with_no_key_is_not_called_down(self, tmp_path: Path) -> None:
         from ramp.cli.runtime import Runtime

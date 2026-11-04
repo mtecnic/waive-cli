@@ -1,4 +1,4 @@
-"""The GitHub Action (`action.yml` + `scripts/action_run.py`) and `ramp fix-ci`."""
+"""The GitHub Action (`action.yml` + `scripts/action_run.py`) and `waive fix-ci`."""
 
 from __future__ import annotations
 
@@ -32,11 +32,11 @@ def test_every_input_the_steps_use_is_declared() -> None:
     ("env", "argv", "stdin"),
     [
         ({"COMMAND": "run", "PROMPT": "do it", "MODE": "auto", "UNTIL": "pytest"},
-         ["ramp", "run", "--json", "--mode", "auto", "--until", "pytest"], "do it"),
+         ["waive", "run", "--json", "--mode", "auto", "--until", "pytest"], "do it"),
         ({"COMMAND": "review", "BASE": "origin/main", "POST": "true", "FAIL_ON": "high", "MODEL": "box/m"},
-         ["ramp", "review", "--json", "--fail-on", "high", "-m", "box/m", "--base", "origin/main", "--post"], None),
+         ["waive", "review", "--json", "--fail-on", "high", "-m", "box/m", "--base", "origin/main", "--post"], None),
         ({"COMMAND": "fix-ci", "LOG_FILE": "t.log"},
-         ["ramp", "fix-ci", "--json", "--log", "t.log", "--mode", "auto"], None),
+         ["waive", "fix-ci", "--json", "--log", "t.log", "--mode", "auto"], None),
     ],
 )
 def test_inputs_become_a_ramp_command(env: dict[str, str], argv: list[str], stdin: str | None) -> None:

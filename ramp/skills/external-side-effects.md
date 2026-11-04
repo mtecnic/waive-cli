@@ -6,7 +6,7 @@ triggers: send, post, publish, deploy, email, payment, charge, delete, notify
 
 # Actions that leave the machine
 
-`ramp undo` restores files from a checkpoint. It cannot unsend an email, un-merge a PR,
+`waive undo` restores files from a checkpoint. It cannot unsend an email, un-merge a PR,
 un-charge a card, or bring back a dropped table. Everything in this skill is about the
 gap between what the workspace can reverse and what it cannot.
 
@@ -30,7 +30,7 @@ question easy to skip past.
 Know which of these you are in before acting:
 
 ```bash
-ramp config | grep -A2 '^permission:'   # auto = nobody is going to be asked
+waive config | grep -A2 '^permission:'   # auto = nobody is going to be asked
 ```
 
 In `auto` mode no permission prompt will reach a human. That does not make an
@@ -86,7 +86,7 @@ A zero exit says the request was accepted, not that the right thing happened.
   FROM x WHERE id IN (...)` with a stale id list deletes the wrong rows silently.
 - **`git push --force` on a shared branch** destroys other people's commits, and the
   reflog that could recover them is on *their* machine, not yours.
-- **Scheduled work runs unattended.** A `ramp cron` job that sends is an irreversible
+- **Scheduled work runs unattended.** A `waive cron` job that sends is an irreversible
   action with nobody watching; get it approved once, interactively, before it is a job.
 - **Secrets in an outbound payload.** Whatever you post is now in someone else's logs.
   ramp refuses to *read* a secrets file, which does not stop a key pasted into a webhook

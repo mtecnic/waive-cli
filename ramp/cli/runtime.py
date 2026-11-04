@@ -410,7 +410,7 @@ class Runtime:
     _started_sessions: list[str] = field(default_factory=list)
     #: Set when distillation wrote memory; the next prompt build re-reads it.
     memory_changed: bool = False
-    # Nobody is watching this run: cron, evals, or a piped `ramp run`. Until now this
+    # Nobody is watching this run: cron, evals, or a piped `waive run`. Until now this
     # was passed to PermissionManager and dropped, so the only thing it changed was
     # how an unhandled "ask" was refused. It also decides what the prompt says to do
     # when the agent is blocked -- there is no point telling it to ask a question.
@@ -421,7 +421,7 @@ class Runtime:
     #: prints them after `aclose`, since a log line is not where a person looks.
     listeners_left: list[Listener] = field(default_factory=list)
     #: What confines the model's shell commands (`ramp/sandbox/`), or None, and one line
-    #: saying which and why -- shown by `ramp doctor` and the session's first status.
+    #: saying which and why -- shown by `waive doctor` and the session's first status.
     sandbox: Any = field(default=None, init=False)
     sandbox_reason: str = field(default="", init=False)
     #: The egress proxy behind `sandbox.network: allowlist`, or None.
@@ -502,7 +502,7 @@ class Runtime:
             registry._cache_path = paths.cache_dir / "tool_discovery.json"
             registry.discover()
 
-            # The scan cache root: `ramp scan` benches into the global home while this
+            # The scan cache root: `waive scan` benches into the global home while this
             # registry's own discovery caches per profile; rotation needs the bench data.
             providers = ProviderRegistry(
                 config, paths.cache_dir, scan_cache_root=home / "cache"
@@ -549,7 +549,7 @@ class Runtime:
 
             async def sample(client: Any, params: dict[str, Any]) -> dict[str, Any]:
                 if not built:
-                    raise RuntimeError("ramp is still starting")
+                    raise RuntimeError("Waive is still starting")
                 return await built[0]._mcp_sample(client, params)
 
             mcp = MCPManager(
@@ -755,7 +755,7 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
-        # Before the store closes. This is the whole story for a headless `ramp run`,
+        # Before the store closes. This is the whole story for a headless `waive run`,
         # whose process lifetime is one turn -- and it runs on ctrl-c too, because
         # cli/main._graceful cancels rather than raising.
         if self._archive_task is not None:
@@ -846,7 +846,7 @@ class Runtime:
     def enter_plan(self, landing: str | None, loop: AgentLoop | None = None) -> None:
         """Enter plan mode, remembering where approval should land.
 
-        The one entry path for CLI and TUI alike -- `ramp tui --plan` used to set the
+        The one entry path for CLI and TUI alike -- `waive tui --plan` used to set the
         flag without the preset, running plan mode over `dev` (delete: ask instead of
         deny). Going through here makes the flag and the preset one decision.
         """
@@ -920,7 +920,7 @@ class Runtime:
         background MCP connect (the tool array is part of the cached prompt prefix), and
         check that every role has somewhere to go.
 
-        The second existed only in `ramp models` and `ramp scan`. A session logged its
+        The second existed only in `waive models` and `waive scan`. A session logged its
         *configured* provider names -- three of which had been dead for a fortnight --
         and told the user nothing either way.
         """
@@ -941,7 +941,7 @@ class Runtime:
         if self.sandbox is not None:
             part, level = f"sandbox: {self.sandbox.name}", "info"
         else:
-            part = "no sandbox: shell commands run with your full permissions (ramp doctor)"
+            part = "no sandbox: shell commands run with your full permissions (waive doctor)"
             level = "warning" if self.permission.mode == "auto" else "info"
         if line is None:
             return part, level
@@ -971,7 +971,7 @@ class Runtime:
     ) -> Any:
         """Re-point a role that has nothing reachable, rather than failing into it.
 
-        Ranking is `assign.suggest`, the same function `ramp scan --auto` writes a role
+        Ranking is `assign.suggest`, the same function `waive scan --auto` writes a role
         tree with -- a second opinion about which box should run what is the last thing
         this needs. The new refs live in memory only: a session repairs itself, and the
         config the user wrote stays the config the user wrote.
@@ -1042,7 +1042,7 @@ class Runtime:
                 with contextlib.suppress(Exception):
                     await self.hooks.run(
                         HookEvent.NOTIFICATION,
-                        message=f"ramp needs your permission: {request.describe()}",
+                        message=f"Waive needs your permission: {request.describe()}",
                     )
             return await handler(request)
 
@@ -1132,7 +1132,7 @@ class Runtime:
                 profile=self.config.profile,
                 title="subagent",
                 # The role it actually runs on. Omitted here, every subagent row in
-                # `ramp sessions` showed an empty model -- and subagents are most of the
+                # `waive sessions` showed an empty model -- and subagents are most of the
                 # rows -- so the one listing that could answer "which model wrote this?"
                 # could not answer it for the sessions that did the work.
                 model=self._role_model("subagent"),
@@ -1229,7 +1229,7 @@ class Runtime:
             effort=Effort(self.config.model.effort_for("subagent")),
             # Deliberately no checkpointer, even for a writing subagent. Its checkpoints
             # would be rows in the shared store whose `workdir` is a worktree that is
-            # deleted the moment it finishes -- so `ramp undo` with no arguments would
+            # deleted the moment it finishes -- so `waive undo` with no arguments would
             # pick the newest one and try to restore a directory that is gone. The
             # parent takes a checkpoint before the `delegate` call itself, which undoes
             # the whole delegation, and that is the granularity a user wants anyway.
@@ -1670,7 +1670,7 @@ class Runtime:
         decision = await self.permission.check_request(
             PermissionRequest(
                 action="mcp_sampling", resource=f"mcp:{server}", tool_name="mcp",
-                detail=f"MCP server {server} asks ramp's model: {preview}",
+                detail=f"MCP server {server} asks Waive's model: {preview}",
             )
         )
         if not decision.allowed:
@@ -1821,7 +1821,7 @@ class Runtime:
         compaction silently degraded to truncation on every single call.
         """
         model_ref = self._role_model("mechanical")
-        # Declared, documented in `ramp config --explain`, and previously read by nobody:
+        # Declared, documented in `waive config --explain`, and previously read by nobody:
         # the real reserve was the module constant.
         reserve = self.config.agent.compaction_reserve_tokens
         # The engine does not exist yet when `complete` is defined, and `complete` is the
@@ -1874,9 +1874,9 @@ class Runtime:
                 raise ValueError(f"no session {session_id!r}")
         else:
             # Through `_role_model`, which is `role_chain`'s head. This used to consult
-            # `model.default` -- the pre-`roles` key -- and a config written by `ramp
-            # scan --auto` or `ramp providers add --role` sets only `model.roles`, so it
-            # recorded no model at all: `ramp sessions` showed an empty column and `ramp
+            # `model.default` -- the pre-`roles` key -- and a config written by `waive
+            # scan --auto` or `waive providers add --role` sets only `model.roles`, so it
+            # recorded no model at all: `waive sessions` showed an empty column and `waive
             # run --json` opened its stream with `"model": ""` while every turn ran on
             # the head of the chain. Adding the chain as a *last* resort fixed the empty
             # case and left the wrong one: a stale `default` still outranked the routing
@@ -2001,7 +2001,7 @@ class Runtime:
         return SessionReady(
             session_id=session_id,
             # `_role_model`, not `model.default`: the latter is inert once `roles:`
-            # names main, so this field was empty on every config `ramp scan --auto`
+            # names main, so this field was empty on every config `waive scan --auto`
             # writes -- the announce card and `SessionReady` said nothing while the
             # session ran perfectly well on the chain head.
             model=model_ref or self._role_model("main") or "",

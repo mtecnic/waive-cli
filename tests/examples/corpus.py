@@ -1,8 +1,8 @@
 """Pure helpers over the examples corpus: where it is, how a README is read, and how
 one of its command lines becomes an argv the tests can run.
 
-The examples never import `ramp`. They are what a user copies into a project, and the
-structural gates (`scripts/deadcode.py` searches `ramp`, `tests` and `scripts` with
+The examples never import `waive`. They are what a user copies into a project, and the
+structural gates (`scripts/deadcode.py` searches `waive`, `tests` and `scripts` with
 `rg`) stay honest only while nothing outside those paths references a ramp symbol: a
 symbol called from an example script would read as live to nobody and dead to the gate.
 Tests may import ramp freely, and they are the only place a scripted model response
@@ -269,9 +269,9 @@ def _segments(line: str) -> list[list[str]]:
 
 
 def ramp_segments(body: str) -> list[list[str]]:
-    """Every `ramp ...` command in a bash block as its tokens after "ramp".
+    """Every `waive ...` command in a bash block as its tokens after the command name.
 
-    Leading `KEY=VAL` assignments are dropped, so `RAMP_HOME=/x ramp run` is a ramp
+    Leading `KEY=VAL` assignments are dropped, so `RAMP_HOME=/x waive run` is a ramp
     command; a segment whose first token is anything else (`jq`, `echo`, `cat`) is
     not ours to check.
     """
@@ -280,17 +280,18 @@ def ramp_segments(body: str) -> list[list[str]]:
         for tokens in _segments(line):
             while tokens and _ENV_ASSIGNMENT.match(tokens[0]):
                 tokens = tokens[1:]
-            if tokens and tokens[0] == "ramp":
+            # `waive`, and `ramp`, the old name it still answers to.
+            if tokens and tokens[0] in ("waive", "ramp"):
                 found.append(tokens[1:])
     return found
 
 
 def argv(block: Block, **subs: str) -> list[str]:
-    """The first `ramp ...` line of a run block as tokens after "ramp", placeholders
+    """The first `waive ...` line of a run block as tokens after the command name, placeholders
     filled from ``subs``. Raises if a `<NAME>` is left unfilled."""
     commands = ramp_segments(block.body)
     if not commands:
-        raise ValueError(f"{block.location}: no `ramp ...` line in this block")
+        raise ValueError(f"{block.location}: no `waive ...` line in this block")
     filled: list[str] = []
     for token in commands[0]:
         def fill(match: re.Match[str]) -> str:
@@ -321,7 +322,7 @@ def check_command(tokens: list[str]) -> None:
     while tokens and hasattr(node, "commands") and tokens[0] in node.commands:
         node = node.commands[tokens.pop(0)]
     if hasattr(node, "commands") and tokens and not tokens[0].startswith("-"):
-        raise AssertionError(f"unknown subcommand {tokens[0]!r} under `ramp {node.name}`")
+        raise AssertionError(f"unknown subcommand {tokens[0]!r} under `waive {node.name}`")
 
     opts = {
         opt: param
@@ -342,7 +343,7 @@ def check_command(tokens: list[str]) -> None:
             if name in _IMPLICIT_OPTIONS:
                 continue
             if name not in opts:
-                raise AssertionError(f"{name} is not an option of `ramp {node.name}`")
+                raise AssertionError(f"{name} is not an option of `waive {node.name}`")
             if not opts[name].is_flag and not inline:
                 try:
                     next(it)
@@ -352,7 +353,7 @@ def check_command(tokens: list[str]) -> None:
             positional += 1
     if positional > positional_cap:
         raise AssertionError(
-            f"`ramp {node.name}` takes at most {positional_cap} positional argument(s), got {positional}"
+            f"`waive {node.name}` takes at most {positional_cap} positional argument(s), got {positional}"
         )
 
 

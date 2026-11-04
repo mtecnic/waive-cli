@@ -1,6 +1,6 @@
 """examples/providers: adding endpoints, pointing roles at them, and the listing.
 
-Only the config-writing path runs here. The network probe `ramp providers add` makes
+Only the config-writing path runs here. The network probe `waive providers add` makes
 after writing is replaced at `ramp.cli.main._probe_provider`, the seam
 `tests/test_providers_cli.py` uses, so the assertions are about what lands in
 `~/.ramp/config.yaml` and what is printed -- never about a server answering.
@@ -73,7 +73,7 @@ def _providers_in(home: Path) -> dict[str, dict[str, Any]]:
 
 
 def _shell_prelude(b: Block, home: Path) -> None:
-    """Run the lines of a run block that are not the `ramp` command.
+    """Run the lines of a run block that are not the `waive` command.
 
     Only `cp` appears in this README, and it is executed rather than described: a
     setup step a reader is told to run and the test quietly does differently is the
@@ -82,7 +82,7 @@ def _shell_prelude(b: Block, home: Path) -> None:
     """
     for line in b.body.splitlines():
         tokens = shlex.split(line.strip())
-        if not tokens or tokens[0] == "ramp":
+        if not tokens or tokens[0] in ("waive", "ramp"):
             continue
         assert tokens[0] == "cp" and len(tokens) == 3, f"{b.location}: unhandled step {line!r}"
         source, target = (Path(t.replace("~/.ramp", str(home), 1)) for t in tokens[1:])

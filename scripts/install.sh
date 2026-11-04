@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# install.sh -- put `ramp` on your PATH.
+# install.sh -- put `waive` (and its old name, `ramp`) on your PATH.
 #
 # Builds the project virtualenv (uv if it is available, plain venv+pip otherwise) and
 # links the console script into a bin directory. The install is *editable*: the linked
-# `ramp` runs this checkout, so an edit here takes effect on the next invocation with
+# `waive` runs this checkout, so an edit here takes effect on the next invocation with
 # no reinstall step.
 #
 #   ./scripts/install.sh                 # runtime only
@@ -53,7 +53,7 @@ Options:
                synced to match, so a later run without --dev removes them again.
                Implies --browser: tests/test_browser.py drives a real chromium
   --browser    download chromium for the `browser` tool (~150 MB, once)
-  --scan       run `ramp scan --auto` afterwards to find models and assign roles
+  --scan       run `waive scan --auto` afterwards to find models and assign roles
   --pip        skip uv even if it is installed; use python -m venv + pip
   --yes, -y    never prompt (installs uv without asking, if it is missing)
   --uninstall  remove the linked command and .venv, then exit
@@ -85,12 +85,12 @@ cd "$ROOT"
 # ---------------------------------------------------------------------- uninstall
 
 if [ "$UNINSTALL" = 1 ]; then
-    step "Removing ramp"
-    if [ -L "$BIN_DIR/ramp" ] || [ -f "$BIN_DIR/ramp" ]; then
-        rm -f "$BIN_DIR/ramp"; ok "unlinked $BIN_DIR/ramp"
-    else
-        note "no command at $BIN_DIR/ramp"
-    fi
+    step "Removing waive"
+    for name in waive ramp; do
+        if [ -L "$BIN_DIR/$name" ] || [ -f "$BIN_DIR/$name" ]; then
+            rm -f "$BIN_DIR/$name"; ok "unlinked $BIN_DIR/$name"
+        fi
+    done
     if command -v uv >/dev/null 2>&1 && uv tool list 2>/dev/null | grep -q '^ramp '; then
         uv tool uninstall ramp >/dev/null 2>&1 && ok "removed the uv tool install"
     fi
@@ -231,8 +231,8 @@ else
 fi
 
 # Both backends install the project editable, so this is the one binary either way.
-[ -x "$VENV/bin/ramp" ] || die "the install finished but $VENV/bin/ramp is missing"
-ok "installed ramp $("$VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("ramp"))')"
+[ -x "$VENV/bin/waive" ] || die "the install finished but $VENV/bin/waive is missing"
+ok "installed waive $("$VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("ramp"))')"
 
 # --------------------------------------------------------------------- the browser
 
@@ -251,13 +251,15 @@ fi
 step "Linking the command"
 
 mkdir -p "$BIN_DIR"
-existing="$(command -v ramp 2>/dev/null || true)"
-if [ -n "$existing" ] && [ "$existing" != "$BIN_DIR/ramp" ] && [ ! -L "$existing" ]; then
-    warn "another ramp is already first on PATH: $existing"
+existing="$(command -v waive 2>/dev/null || true)"
+if [ -n "$existing" ] && [ "$existing" != "$BIN_DIR/waive" ] && [ ! -L "$existing" ]; then
+    warn "another waive is already first on PATH: $existing"
     note "it will keep winning until $BIN_DIR comes before $(dirname "$existing")"
 fi
+ln -sfn "$VENV/bin/waive" "$BIN_DIR/waive"
+ok "$BIN_DIR/waive -> $VENV/bin/waive"
+# The old name, so existing scripts keep working.
 ln -sfn "$VENV/bin/ramp" "$BIN_DIR/ramp"
-ok "$BIN_DIR/ramp -> $VENV/bin/ramp"
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
@@ -273,19 +275,19 @@ esac
 # ------------------------------------------------------------------- verification
 
 step "Verifying"
-"$BIN_DIR/ramp" --help >/dev/null || die "the installed command does not run"
-ok "\`ramp\` responds"
+"$BIN_DIR/waive" --help >/dev/null || die "the installed command does not run"
+ok "\`waive\` responds"
 
 # ------------------------------------------------------------------- next steps
 
 if [ "$WANT_SCAN" = 1 ]; then
     step "Finding models on this network"
-    "$BIN_DIR/ramp" scan --auto --yes
+    "$BIN_DIR/waive" scan --auto --yes
 else
     printf '\n%sNext%s\n' "$BOLD" "$RESET"
-    printf '  ramp scan --auto        find every server here and assign the roles\n'
-    printf '  ramp run "..."          headless\n'
-    printf '  ramp tui                interactive\n'
+    printf '  waive scan --auto       find every server here and assign the roles\n'
+    printf '  waive run "..."         headless\n'
+    printf '  waive tui               interactive\n'
     if [ "$WANT_DEV" = 1 ]; then
         if [ "$BACKEND" = "uv" ]; then
             printf '  uv run pytest tests/    the suite (hermetic, random order)\n'

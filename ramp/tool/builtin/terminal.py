@@ -96,7 +96,7 @@ class TerminalTool(ToolBase[TerminalInput]):
 
         The default and the ceiling are part of the text the model reads, so a config
         that cannot reach them controls nothing. `terminal.default_timeout` and
-        `terminal.max_timeout` were declared, documented in `ramp config --explain`, and
+        `terminal.max_timeout` were declared, documented in `waive config --explain`, and
         read by nobody: the schema took its numbers from the module constants below.
         """
         schema = super().json_schema(context)

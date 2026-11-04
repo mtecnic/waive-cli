@@ -1,6 +1,6 @@
 """Human descriptions of every configuration key.
 
-``ramp config`` prints the effective values, which tells you what is set but not what
+``waive config`` prints the effective values, which tells you what is set but not what
 *can* be set or what it means. Roughly twenty-five knobs previously existed only if you
 read ``schema.py``.
 
@@ -23,7 +23,7 @@ DESCRIPTIONS: dict[str, str] = {
         "`subagent` runs delegated work, `mechanical` summarises. Every role's list is its "
         "own fallback chain. Set here, this supersedes `model.default` and `model.subagent`."
     ),
-    "model.default": "Model to use, as provider/name. `ramp models` lists them.",
+    "model.default": "Model to use, as provider/name. `waive models` lists them.",
     "model.fallback_chain": "Models tried in order if the primary is down or rate-limited.",
     "model.retry_attempts": "Times the provider chain is retried before giving up.",
     "model.reasoning_effort": "How hard it thinks when it thinks.",
@@ -47,9 +47,9 @@ DESCRIPTIONS: dict[str, str] = {
         "Endpoints to talk to. Each needs a name and url; api_key is optional. "
         "timeout bounds connecting and the first output; stall_timeout the longest "
         "silence once output is flowing."
-        "From a project .ramp.yaml this needs `ramp trust`."
+        "From a project .ramp.yaml this needs `waive trust`."
         " api_key may be plain text, $ENV:NAME (read from the environment at startup) "
-        "or $KEYRING:service/user (needs `pip install ramp[keyring]`); ramp config never "
+        "or $KEYRING:service/user (needs `pip install ramp[keyring]`); waive config never "
         "prints a plain key."
         " api selects the dialect: openai (default; every local server), anthropic, "
         "gemini or bedrock. auth: gcloud uses your own `gcloud auth application-default "
@@ -57,13 +57,13 @@ DESCRIPTIONS: dict[str, str] = {
         "(AWS_BEARER_TOKEN_BEDROCK, the key variables, or a profile) and takes region."
     ),
     # discovery
-    "discovery.scan_hosts": "Extra hosts for `ramp scan`, beyond the neighbour table.",
-    "discovery.scan_ports": "Ports `ramp scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
+    "discovery.scan_hosts": "Extra hosts for `waive scan`, beyond the neighbour table.",
+    "discovery.scan_ports": "Ports `waive scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
     # permission
     "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask, except before deleting a whole project, repo, home or disk · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
-    "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `ramp trust`.",
+    "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `waive trust`.",
     "permission.rules": "Per-action overrides, matched most-specific-first on a path glob.",
     "permission.accept_findings": (
         "Shell-risk findings that run without asking: destructive, publishes, "
@@ -80,7 +80,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "permission.unprotect": (
         "Paths to exempt from the built-in protected set (.env files, ~/.ssh, ~/.gnupg, "
-        "credential stores, .git/config and hooks, ramp's own config and session "
+        "credential stores, .git/config and hooks, Waive's own config and session "
         "database, shell startup files). Globs on the resolved path."
     ),
     # agent
@@ -109,7 +109,7 @@ DESCRIPTIONS: dict[str, str] = {
     "agent.subagent_max_iterations": "Tool-call rounds a subagent gets before it reports back.",
     "agent.delegate_timeout": "Seconds one subagent may run before it is abandoned.",
     "agent.max_subagents": "Subagents that may investigate at once.",
-    "agent.checkpoint_enabled": "Take a git checkpoint before the first edit of a turn (`ramp undo`).",
+    "agent.checkpoint_enabled": "Take a git checkpoint before the first edit of a turn (`waive undo`).",
     # tool
     "tool.max_result_chars": "Model-facing size cap per tool result; larger output spills to disk.",
     "tool.check_ttl_seconds": "How long a tool's availability probe is cached.",
@@ -130,14 +130,14 @@ DESCRIPTIONS: dict[str, str] = {
         "Commands run on the agent's lifecycle: session_start, user_prompt, pre_tool, "
         "post_tool, pre_compact, turn_complete, session_end. The event's JSON arrives on "
         "stdin; exit 2 blocks (a call, a prompt, or stopping); stdout JSON {context} is "
-        "shown to the model. From a project .ramp.yaml this needs `ramp trust`."
+        "shown to the model. From a project .ramp.yaml this needs `waive trust`."
     ),
     # terminal
     "code_intel.servers": "Extra language servers for code_intel: a list of {name, command: [...], suffixes: [...], language}, tried before the built-in gopls, rust-analyzer, clangd, jdtls, ruby-lsp, lua and zls.",
     "code_intel.repo_map": "Put a ranked map of the repository's definitions (files by recent activity, each with its classes and functions) in the system prompt, about 4% of the window. On by default.",
     "compat.claude_hooks": "Run Claude Code settings.json hooks too: none (default) · user (~/.claude/settings.json) · user+project (also the project's .claude/settings*.json, which a cloned repository brings). Your own config only.",
     "sandbox.backend": "Confinement for the model's shell commands: auto (bubblewrap on Linux, sandbox-exec on macOS, else none with a warning) · bwrap · seatbelt · container · none. A named backend that cannot run is an error. Your own config only.",
-    "sandbox.network": "How the sandbox reaches the network. open (default): it shares the host's network · allowlist (bwrap): each command gets its own network namespace and reaches only sandbox.network_allow through ramp's proxy.",
+    "sandbox.network": "How the sandbox reaches the network. open (default): it shares the host's network · allowlist (bwrap): each command gets its own network namespace and reaches only sandbox.network_allow through Waive's proxy.",
     "sandbox.network_allow": "Hosts an allowlist sandbox may reach: example.com, *.example.com, or *. Defaults to package registries and git hosts.",
     "sandbox.writable": "Extra paths the sandboxed shell may write, beyond the workspace, scratch, /tmp and existing tool caches (~/.cache, ~/.npm, ~/.cargo …).",
     "sandbox.container.image": "Image for sandbox.backend: container -- the toolchain the model's commands run with. Required for that backend.",
@@ -160,7 +160,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.budget": (
         "Characters of memory carried into every prompt. Past it the newest entries "
-        "are cut and `ramp memory list` reports what the model never sees."
+        "are cut and `waive memory list` reports what the model never sees."
     ),
     "memory.distill_on_end": (
         "Ask the mechanical model, as a session closes, for durable facts and skill "
@@ -168,10 +168,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "skills.auto_apply_proposals": (
         "Apply distilled skill proposals immediately instead of staging them for "
-        "`ramp skills review`."
+        "`waive skills review`."
     ),
     "telemetry.sinks": (
-        "Where spans and events go: jsonl (a file under the ramp home), log (the log "
+        "Where spans and events go: jsonl (a file under the Waive home), log (the log "
         "file, for logging.format: json), otlp (an OpenTelemetry collector; needs "
         "`pip install ramp[otel]`). Empty means measured and discarded. Every provider "
         "request, tool call and turn is a span; usage, compaction, permission and hook "
@@ -185,7 +185,7 @@ DESCRIPTIONS: dict[str, str] = {
     "web.url": (
         "Base URL of the Sorted search instance. Any Sorted deployment works; for "
         "another engine set web.enabled false and add a search MCP server."
-        "From a project .ramp.yaml this needs `ramp trust`."
+        "From a project .ramp.yaml this needs `waive trust`."
     ),
     "web.timeout": "Seconds to wait for a web search or fetch.",
     "web.consent": (
@@ -193,25 +193,25 @@ DESCRIPTIONS: dict[str, str] = {
         "unset asks on first use, allow or deny is the answer. A web.url of your own "
         "never asks."
     ),
-    "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills). From a project .ramp.yaml this needs `ramp trust`.",
+    "skills.paths": "Extra directories to load skills from (e.g. ~/.claude/skills). From a project .ramp.yaml this needs `waive trust`.",
     "skills.index_budget": "Characters the skill index may take in the system prompt.",
 
     # tui
-    "tui.theme": "Colour theme name; ramp follows the terminal palette by default.",
+    "tui.theme": "Colour theme name; Waive follows the terminal palette by default.",
     "tui.show_tokens": "Show token counts in the status bar.",
     "tui.show_reasoning": "Name what the model is doing while it thinks.",
     "tui.suggest_next": "After each turn, suggest the next prompt as ghost text.",
     "tui.density": "Spacing: compact, normal, airy, or auto (follows terminal height).",
     # top level
-    "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs. From a project .ramp.yaml this needs `ramp trust`.",
-    "workdir": "Workspace root. Normally the directory ramp was started in.",
+    "profile": "Active profile. Profiles isolate sessions, memory, skills and cron jobs. From a project .ramp.yaml this needs `waive trust`.",
+    "workdir": "Workspace root. Normally the directory Waive was started in.",
     "archive.enabled": "Mirror conversations into a git repo you own.",
     "archive.detail": "Simple keeps the conversation; advanced adds reasoning, tool calls and subagents.",
-    "archive.path": "Where the archive repo lives. Created on `ramp archive init`.",
+    "archive.path": "Where the archive repo lives. Created on `waive archive init`.",
     "archive.remote": "Git remote for the archive. Empty keeps it local. Never put a token here.",
     "archive.branch": "Branch the archive commits to.",
     "archive.push": "Push after committing. Off means the archive never leaves this machine.",
-    "archive.auto": "Export when a session opens and closes, not only on `ramp archive sync`.",
+    "archive.auto": "Export when a session opens and closes, not only on `waive archive sync`.",
     "archive.interval_seconds": "How often a long-running session flushes to the archive. 0 disables.",
     "archive.scan_secrets": "Report credential-shaped strings before committing. It warns; it never blocks.",
     "archive.author": "Identity used for archive commits, as 'Name <email>'.",
@@ -234,7 +234,7 @@ class Setting:
 
         Lists of objects (providers, hooks, rules) are summarised by their identifying
         field; dumping the raw dicts makes the table unreadable and tells you nothing
-        `ramp config` does not already show.
+        `waive config` does not already show.
         """
         if isinstance(self.value, list):
             if not self.value:

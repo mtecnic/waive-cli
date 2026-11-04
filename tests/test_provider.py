@@ -374,7 +374,7 @@ class TestFallbackChain:
 
 
 class TestAnUnresolvableKey:
-    """`$ENV:X` with X unset failed the registry's constructor, so `ramp sessions`
+    """`$ENV:X` with X unset failed the registry's constructor, so `waive sessions`
     could not run while one provider's key was missing -- and the raise left the
     store's worker thread alive, so the process printed the traceback and hung."""
 
@@ -557,13 +557,13 @@ class TestProviderRegistry:
     async def test_no_providers_gives_an_actionable_message(self, tmp_path: Path) -> None:
         """One answer, and not the inert key.
 
-        This used to say "run 'ramp discover <host:port>' or set model.default" -- which
+        This used to say "run 'waive discover <host:port>' or set model.default" -- which
         names a key `role_chain` ignores the moment `roles:` exists, so a new user could
         follow the advice and still have nothing routed. Three places answered this
-        question three ways; they all now name `ramp setup`.
+        question three ways; they all now name `waive setup`.
         """
         registry = ProviderRegistry(Config(), tmp_path)
-        with pytest.raises(LLMError, match="ramp setup") as caught:
+        with pytest.raises(LLMError, match="waive setup") as caught:
             await registry.resolve()
         assert "model.default" not in str(caught.value)
         await registry.aclose()
@@ -671,7 +671,7 @@ class TestADeadPrimary:
 
 class TestUsageDetails:
     """Every completion this machine recorded came through the OpenAI wire, and the
-    parser read only the three top-level counts, so `ramp usage` reported
+    parser read only the three top-level counts, so `waive usage` reported
     `cache_read_tokens` as zero on all 356 of them. That reads as "prompt caching is
     doing nothing" when it means "ramp cannot see it"."""
 

@@ -7,7 +7,7 @@ synthetic fixture. The failure that produced that number (a shell allowlist refu
 whole command line for one unrecognised part) was found by a human reading a transcript,
 not by any instrument here.
 
-So this is the complement to `ramp usage`, which counts what the *provider* cost. Every
+So this is the complement to `waive usage`, which counts what the *provider* cost. Every
 number below already existed as rows; the report only groups them.
 
 The one derived quantity is the consecutive-error run, computed in Python rather than

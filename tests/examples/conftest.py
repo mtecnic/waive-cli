@@ -87,7 +87,7 @@ def scripted_cli(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Callab
 def scripted_completer(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[dict[str, Any]]]:
     """`install(example, *answers, workspace=...)` -> the requests seen.
 
-    For the mechanical completions (`ramp memory distill`, `ramp init`, suggestions)
+    For the mechanical completions (`waive memory distill`, `waive init`, suggestions)
     that are asked for without streaming: each answer is served whole as
     `choices[0].message.content`. A streaming request gets the same answer as a text
     turn, so one fixture can carry a whole command that mixes both.

@@ -182,7 +182,7 @@ class TestLiveConnection:
         """Reaping the child is not enough. Its pipe transports stay registered with the
         event loop, keeping the subprocess transport alive past `asyncio.run`; it is then
         finalised against a dead loop and prints `RuntimeError: Event loop is closed`.
-        Every `ramp run` used to end with one of those tracebacks."""
+        Every `waive run` used to end with one of those tracebacks."""
         await client.connect()
         process = client._process
         assert process is not None
@@ -398,7 +398,7 @@ class TestCancelledConnect:
         """`Runtime.aclose` cancels a connect still in flight. The server it spawned is
         in no registry yet, so if the cancellation does not stop it, nothing will: its
         transport was finalised after the loop closed and every short-lived command
-        (`ramp sessions`, `ramp audit`) ended in `RuntimeError: Event loop is closed`."""
+        (`waive sessions`, `waive audit`) ended in `RuntimeError: Event loop is closed`."""
         from tests.scripted import until
 
         script = tmp_path / "mute.py"

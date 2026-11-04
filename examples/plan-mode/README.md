@@ -34,7 +34,7 @@ Plan only. The model investigates and answers with a plan; nothing in the worksp
 changes except `PLAN.md`.
 
 ```bash run id=plan
-ramp run --plan "add retries to the fetch helper"
+waive run --plan "add retries to the fetch helper"
 ```
 
 ```text output id=plan
@@ -45,7 +45,7 @@ If the model reaches for a project file anyway, the write is refused with the li
 what it *may* write — the model's next move is a plan, not a retry.
 
 ```bash run id=refuse
-ramp run --plan "rewrite the fetch helper with retries"
+waive run --plan "rewrite the fetch helper with retries"
 ```
 
 ```text output id=refuse
@@ -59,7 +59,7 @@ where approval lands — and with `--plan`, naming a landing mode implies `--exe
 because approving into a mode you never run would be a flag that does nothing.
 
 ```bash run id=execute
-ramp run --plan --execute --auto "add retries to the fetch helper"
+waive run --plan --execute --auto "add retries to the fetch helper"
 ```
 
 ```text output id=execute
@@ -75,7 +75,7 @@ byte-identical. With it, `PLAN.md` is written from the `exit_plan` call, the pla
 checkbox steps are seeded into the task list, and the execution turn starts with the
 plan already agreed.
 
-`PLAN.md` and `DEVLOG.md` are in ramp's own `.gitignore` for the repository they were
+`PLAN.md` and `DEVLOG.md` are in Waive's own `.gitignore` for the repository they were
 built in; in your project, decide whether a plan is a commitment or a scratch file
 before the first one lands.
 
@@ -108,14 +108,14 @@ Land in manual mode instead, where every change asks before it happens. There is
 someone at the keyboard by assumption; run it in a terminal, not a pipe.
 
 ```bash doc reason=interactive
-ramp run --plan --safe "add retries to the fetch helper"
+waive run --plan --safe "add retries to the fetch helper"
 ```
 
 In the TUI, shift+tab cycles the same dial and the approval is a modal rather than a
-flag; `ramp tui` starts wherever `permission.mode` says.
+flag; `waive tui` starts wherever `permission.mode` says.
 
 ```bash doc reason=interactive
-ramp tui
+waive tui
 ```
 
 Verified by `test_plan_only_writes_the_plan_file`,

@@ -1,7 +1,7 @@
 """Which sandbox a runtime gets (`sandbox.backend`).
 
 `auto` picks the platform's own and falls back to none with a reason the session and
-`ramp doctor` show. A backend named explicitly that cannot run is an error, not a
+`waive doctor` show. A backend named explicitly that cannot run is an error, not a
 fallback: the user asked for confinement, and silently running unconfined instead is
 the failure a sandbox exists to prevent.
 """

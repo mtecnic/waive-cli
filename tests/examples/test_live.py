@@ -1,7 +1,7 @@
 """The examples' own command lines against a real endpoint.
 
 Four of them, chosen because the hermetic versions script the one thing a live run
-cannot: the model deciding what to do. `ramp run` answering at all, `--json` producing
+cannot: the model deciding what to do. `waive run` answering at all, `--json` producing
 a well-formed stream, `--until` looping until a command passes, `--plan` writing a plan
 and nothing else. Everything else in `tests/examples/` proves the harness around those
 decisions and needs no network.
@@ -10,7 +10,7 @@ Run with `RAMP_TEST_ENDPOINT=http://<host>:<port> uv run pytest -m live`; skippe
 nothing answers there, so the default suite stays hermetic.
 
 A README line is located by its *shape* rather than by its block id -- the first `run`
-block whose command is `ramp run --json ...`, and so on -- because these examples are
+block whose command is `waive run --json ...`, and so on -- because these examples are
 owned by other modules and an id is theirs to rename. An example that is not in the
 tree yet is skipped rather than failed.
 """
@@ -72,7 +72,7 @@ def _run_blocks(example: str) -> list[Block]:
 
 
 def _find(example: str, wants: tuple[str, ...], without: tuple[str, ...] = ()) -> Block:
-    """The first `ramp run`-shaped block of an example, or a skip."""
+    """The first `waive run`-shaped block of an example, or a skip."""
     for candidate in _run_blocks(example):
         commands = ramp_segments(candidate.body)
         if not commands:
@@ -80,7 +80,7 @@ def _find(example: str, wants: tuple[str, ...], without: tuple[str, ...] = ()) -
         tokens = commands[0]
         if all(w in tokens for w in wants) and not any(w in tokens for w in without):
             return candidate
-    pytest.skip(f"examples/{example} has no `ramp {' '.join(wants)}` run block yet")
+    pytest.skip(f"examples/{example} has no `waive {' '.join(wants)}` run block yet")
 
 
 def _argv(candidate: Block, workspace: Path) -> list[str]:

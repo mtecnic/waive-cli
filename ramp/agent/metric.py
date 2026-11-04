@@ -15,8 +15,8 @@ files the metric command names are guarded -- a turn that edits the benchmark it
 is rejected without being measured -- because the cheapest way to improve a number
 is to change how it is computed.
 
-The checkpointer that undoes a turn is the one `ramp undo` uses; only the baseline
-becomes a checkpoint *row*, so `ramp undo` keeps meaning "the last turn" and the
+The checkpointer that undoes a turn is the one `waive undo` uses; only the baseline
+becomes a checkpoint *row*, so `waive undo` keeps meaning "the last turn" and the
 baseline row is the way back to where the loop started.
 """
 
@@ -146,7 +146,7 @@ class Keeper(Protocol):
 
 
 class CheckpointKeeper:
-    """The git implementation, over the checkpointer `ramp undo` uses."""
+    """The git implementation, over the checkpointer `waive undo` uses."""
 
     def __init__(
         self,
@@ -282,7 +282,7 @@ class MetricLoop:
         if not measured.ok:
             raise MetricError(
                 f"the metric cannot be measured at the start ({measured.error}); "
-                "make it run first, with `ramp run --until` if need be"
+                "make it run first, with `waive run --until` if need be"
             )
         assert measured.value is not None
         self.history = MetricHistory(

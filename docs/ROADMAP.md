@@ -1,13 +1,13 @@
 # Roadmap
 
-Where ramp stands against Claude Code, OpenCode, Hermes Agent (Nous Research) and
+Where Waive stands against Claude Code, OpenCode, Hermes Agent (Nous Research) and
 DeepSeek Harness (`dsh`), and the ordered work to meet or pass them. Written 2026-11-02
 from a read of this repo and of each competitor's public docs; `docs/CURRENT.md` stays
 the record of what is built.
 
-## Where ramp stands
+## Where Waive stands
 
-| Capability | ramp | Claude Code | OpenCode | Hermes Agent | DeepSeek dsh |
+| Capability | Waive | Claude Code | OpenCode | Hermes Agent | DeepSeek dsh |
 |---|---|---|---|---|---|
 | Local models first-class | ✓ | ✗ | ✓ | ✓ | partial |
 | LAN discovery + role assignment | ✓ (unique) | ✗ | ✗ | ✗ | ✗ |
@@ -43,9 +43,9 @@ models, fake servers and CLIs) and, where the container allowed, for real (bubbl
   confined, secrets hidden, git config and hooks read-only; `sandbox.network:
   allowlist` with an egress proxy (bwrap).
 - **Integration surfaces.** A versioned event stream (`docs/EVENTS.md`), `ramp.sdk`,
-  `ramp goal --json`, Playwright as an extra; the Agent Client Protocol (`ramp acp`,
-  `ramp serve`) for Zed, JetBrains and VS Code clients; a GitHub Action, `ramp review`
-  (read-only, JSON-validated, posts inline comments) and `ramp fix-ci`.
+  `waive goal --json`, Playwright as an extra; the Agent Client Protocol (`waive acp`,
+  `waive serve`) for Zed, JetBrains and VS Code clients; a GitHub Action, `waive review`
+  (read-only, JSON-validated, posts inline comments) and `waive fix-ci`.
 - **Depth.** MCP server requests (roots, sampling, ping), `list_changed`, pagination,
   resources and prompts; hooks that decide or rewrite a call before the permission
   check, `notification` and `subagent_stop` events, Claude Code settings hooks; an LSP
@@ -61,7 +61,7 @@ models, fake servers and CLIs) and, where the container allowed, for real (bubbl
 - **Needs an owner:** a PyPI name and publishing, Homebrew, making the repository
   public, a docs site, a semver and stability policy for the event schema and SDK.
 - **Needs a model and hardware:** published numbers -- SWE-bench Verified/Lite and
-  Terminal-Bench 2 through the converter -- for ramp with Qwen/GLM/DeepSeek local
+  Terminal-Bench 2 through the converter -- for Waive with Qwen/GLM/DeepSeek local
   models, next to the same models in OpenCode and Hermes; nightly evals on a
   self-hosted GPU runner.
 - **Not testable here:** the network allowlist for the container and macOS backends,
@@ -71,7 +71,7 @@ models, fake servers and CLIs) and, where the container allowed, for real (bubbl
 - **Architecture:** move the composition root out of `cli/` (the `cli` <-> `tui`
   cycle), split `cli/main.py` (now over 4,000 lines), merge the three "is this safe"
   lists into one tool attribute, retire the four superseded config keys, and make the
-  process-wide registries runtime-owned so `ramp serve` can host several configs.
+  process-wide registries runtime-owned so `waive serve` can host several configs.
 - **Deferred by choice:** the admin-managed policy layer and audit/cost export (below).
 
 The phase sections that follow are the plan as written on 2026-11-02, kept for the
@@ -100,23 +100,23 @@ reasoning; the lists above are the current state.
 ## Phase 4 — What production teams need
 (Admin-managed policy and audit/cost are deferred; see "Deferred" below.)
 1. **CI and GitHub:**
-   - A `ramp-action` GitHub Action and a GitLab template running `ramp run --json` in a container sandbox.
-   - `ramp review <pr>` posts inline review comments.
-   - `ramp fix-ci` works from failing logs.
+   - A `ramp-action` GitHub Action and a GitLab template running `waive run --json` in a container sandbox.
+   - `waive review <pr>` posts inline review comments.
+   - `waive fix-ci` works from failing logs.
 2. **SDK and stable protocol:**
    - A versioned event schema (`schema_version` plus explicit wire DTOs instead of `asdict`,
      `session/events.py:214`).
    - A public `ramp.sdk` (`Session`, `run()`, `stream()`, tool registration).
-   - `ramp serve`, a long-lived daemon speaking JSON-RPC over a socket (this replaces one `asyncio.run` per
+   - `waive serve`, a long-lived daemon speaking JSON-RPC over a socket (this replaces one `asyncio.run` per
      command).
    - Light dependencies: `playwright` becomes an extra (`ramp[browser]`).
 3. **IDE:**
-   - An ACP server (`ramp acp`) on top of `ramp serve`. That gives Zed and JetBrains (via ACP) and the VS
+   - An ACP server (`waive acp`) on top of `waive serve`. That gives Zed and JetBrains (via ACP) and the VS
      Code ACP clients without separate plugins.
    - A thin VS Code extension later, for diffs and approvals.
 4. **Distribution:** a PyPI name (for example `ramp-agent`), `uv tool install` and Homebrew recipes, a docs
    site generated from the `examples/` corpus, a public repo, and a stability and semver policy.
-5. **Multi-user:** shared sessions over `ramp serve` with per-user identity; SSO only through the managed
+5. **Multi-user:** shared sessions over `waive serve` with per-user identity; SSO only through the managed
    gateway (OIDC header passthrough). This comes after the rest.
 
 ---
@@ -134,7 +134,7 @@ reasoning; the lists above are the current state.
    receive SubagentStop, Notification, PreCompact and SessionEnd events. Read Claude Code and Codex hook
    formats as well (as dsh does).
 5. **Plugins:** a light bundle format (skills, hooks, MCP servers and commands in one directory, with a
-   manifest), installed through the existing skill guard and `ramp trust`. No marketplace server; install
+   manifest), installed through the existing skill guard and `waive trust`. No marketplace server; install
    from git URLs.
 6. **Windows:** a native PowerShell terminal backend once the sandbox abstraction exists.
 
@@ -147,7 +147,7 @@ reasoning; the lists above are the current state.
      `terminal` 11%.
    - Record model, quantisation and endpoint per run (today every run says "(config default)").
 2. **Nightly CI evals** against a pinned local model (self-hosted runner), with alerts on regressions.
-3. **Publish results** for ramp plus Qwen/GLM/DeepSeek local models next to the same models in OpenCode
+3. **Publish results** for Waive plus Qwen/GLM/DeepSeek local models next to the same models in OpenCode
    and Hermes. That is the honest head-to-head none of the competitors publish.
 4. **Refresh the debt record.** The "Known debt" list in `docs/CURRENT.md` is stale: `cli/main.py` is now
    3,765 lines against the 1,793 recorded. Add a gate that fails when a recorded number drifts more than
@@ -157,7 +157,7 @@ reasoning; the lists above are the current state.
 
 ## Phase 7 — Go beyond the competitors (local-fleet advantages)
 1. **Reviewer model for AUTO, on your own hardware:**
-   - Claude Code's and Hermes's smart approvals cost API calls; ramp can put a free LAN model in the
+   - Claude Code's and Hermes's smart approvals cost API calls; Waive can put a free LAN model in the
      reviewer role.
    - It sees each catastrophic or flagged action with its context and can veto, escalate or approve. That
      lets AUTO stay silent even more safely.
@@ -165,7 +165,7 @@ reasoning; the lists above are the current state.
    `--metric`, and apply only that patch. The worktrees and metric loop already exist; this is mostly
    orchestration.
 3. **Speculative routing:** a small fast model drafts and the main model verifies or edits. Role assignment
-   from `ramp setup` picks the pair automatically.
+   from `waive setup` picks the pair automatically.
 4. **Checkpoints of everything:** extend checkpoints to cover the side effects the sandbox can see,
    including writes outside the workspace inside the overlay, which neither Claude Code nor OpenCode can
    undo.
@@ -180,7 +180,7 @@ reasoning; the lists above are the current state.
   into one tool attribute.
 - Remove the four superseded config keys through `config/migrate.py`.
 - Replace the process-wide registries (`tool/registry.py:499`, `util/secrets.py:73`, `telemetry.py:247`)
-  with instances owned by the runtime. This is needed for `ramp serve` with multiple sessions.
+  with instances owned by the runtime. This is needed for `waive serve` with multiple sessions.
 
 ## Order and sizing
 1. Phase 1: ships first, small.
@@ -203,5 +203,5 @@ Each phase lands as its own PR series.
 2. **Audit and cost:**
    - Stream the audit to a JSONL file, syslog or OTLP, signed with a hash chain so tampering shows.
    - Add `user`, `team` and `repo` attributes to telemetry spans (`ramp/telemetry.py`).
-   - A price table per provider, so `ramp usage` shows dollars for hosted fallbacks.
+   - A price table per provider, so `waive usage` shows dollars for hosted fallbacks.
 

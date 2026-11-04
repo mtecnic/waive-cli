@@ -18,15 +18,15 @@
       - name: tickets
         command: "${PLUGIN_DIR}/bin/tickets-mcp"
 
-`ramp plugins add <source>` fetches it (owner/repo, a git URL, or a path -- the same
-sources `ramp skills add` takes), runs the skill guard over every skill and over every
+`waive plugins add <source>` fetches it (owner/repo, a git URL, or a path -- the same
+sources `waive skills add` takes), runs the skill guard over every skill and over every
 hook and server command, shows what it would add, and installs it into
 `~/.ramp/plugins/<name>` only when you say so. Installed plugins count as your own
 configuration: a plugin is code you chose to run, like a hook in `~/.ramp/config.yaml`,
-and `ramp doctor` lists what each one adds.
+and `waive doctor` lists what each one adds.
 
 No marketplace server: a plugin is a git repository, pinned at the commit it was
-installed from, and `ramp plugins update` shows the new commit's findings before it
+installed from, and `waive plugins update` shows the new commit's findings before it
 replaces the old one.
 """
 

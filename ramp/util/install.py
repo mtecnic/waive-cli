@@ -4,12 +4,12 @@ A missing optional dependency produced `ModuleNotFoundError: No module named
 'playwright'`, which is true and useless. The useful version names the command that
 fixes it — and which command that is depends on how ramp was installed.
 
-That distinction is not academic; it cost a real debugging session. `ramp` on this
+That distinction is not academic; it cost a real debugging session. `waive` on this
 machine is a `uv tool install --editable` pointing at the source tree, so **code changes
 take effect immediately and dependency changes do not**. Adding playwright to
 `pyproject.toml` and running `uv sync` populated the development venv, while the tool
 environment kept the dependency set it was installed with. The agent installed
-playwright into two other interpreters before working out that ramp runs under a third:
+playwright into two other interpreters before working out that Waive runs under a third:
 "Both Pythons have playwright now, yet the tool still fails — it must use its own
 interpreter."
 
@@ -78,9 +78,9 @@ def missing(package: str, purpose: str, extra: str = "") -> str:
         lines.append(f"  {extra}")
     if _tool_root() is not None:
         lines.append(
-            "  (ramp is running from a uv tool install, so its dependencies are fixed "
+            "  (Waive is running from a uv tool install, so its dependencies are fixed "
             "at install time -- `uv sync` in the source tree will not reach it. "
-            "Restart ramp once the install finishes: it rebuilds the environment this "
+            "Restart Waive once the install finishes: it rebuilds the environment this "
             "process is running out of.)"
         )
     return "\n".join(lines)

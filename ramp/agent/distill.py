@@ -11,8 +11,8 @@ supplies the real one, tests supply a scripted one. The reply is one fenced JSON
 validated whole before anything is applied, or the single word NOTHING -- a legal and
 common answer. Facts are deduplicated against what memory already says, capped per
 session and by the memory budget, and written with provenance so one session's
-additions can be forgotten with one `ramp memory forget "session <id>"`. Skill edits
-are never applied here: they are proposals for `ramp skills review`.
+additions can be forgotten with one `waive memory forget "session <id>"`. Skill edits
+are never applied here: they are proposals for `waive skills review`.
 
 Modelled on hermes-agent `agent/background_review.py` -- its "do not capture" list and
 its preference for patching a skill that was loaded this session are borrowed nearly

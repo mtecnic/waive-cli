@@ -39,7 +39,7 @@ def endpoint(address: str, model: str, context: int, speed: float | None = None)
 
 
 def the_network() -> list[DiscoveryResult]:
-    """What `ramp scan --bench` returns here, measured."""
+    """What `waive scan --bench` returns here, measured."""
     return [
         endpoint(BIG, "unsloth--Qwen3.8-27B-NVFP4", 262144, 78.7),
         endpoint(SMALL, "unsloth--Qwen3.8-27B-NVFP4", 65536, 69.5),

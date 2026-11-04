@@ -1,4 +1,4 @@
-# ramp — what is actually built
+# Waive — what is actually built
 
 *The delta document. `ARCH.md` is the frozen 2026-08 design; this file records where
 the build deviated, why, and what debt is known and deliberately unpaid. Amend this
@@ -46,7 +46,7 @@ one line here; the full arguments live as comments at the named sites.
   `exit_plan` tool + `PlanHandler` wired at the composition root; approval lands on
   the remembered pre-plan mode, seeds todos from the plan's checkboxes, writes
   PLAN.md, checkpoints, and injects the plan per-turn until done. Headless:
-  `ramp run --plan [--execute]`. See `ramp/agent/plan.py`.
+  `waive run --plan [--execute]`. See `ramp/agent/plan.py`.
 - **A provider has two timeouts, not one** (2026-09-06; ARCH's `Endpoint` had a single
   `timeout`). `timeout` bounds connecting and the wait for a turn's first output;
   `stall_timeout` (default 600) bounds silence once output is flowing. vLLM holds an
@@ -99,7 +99,7 @@ These were listed as product gaps. They stay closed by decision, not by accident
   waits on a distribution name (`PYPI_PACKAGE`). The CLI entry point stays `ramp`.
 - **A rewrite in Rust or TypeScript.** The harness is Python with the invariant suite
   that made it. A rewrite throws that away.
-- **Desktop or web UI.** The loop already publishes typed events; `ramp run --json`
+- **Desktop or web UI.** The loop already publishes typed events; `waive run --json`
   is the second renderer. A GUI is a new product.
 - **Legacy MCP SSE.** stdio and streamable HTTP are implemented. SSE is the old
   transport.
@@ -142,10 +142,10 @@ they structurally cannot see.
    role, and ignores them entirely when it does. A config carrying both dialects
    therefore had inert keys that looked authoritative — measured, naming two models that
    existed on no box. `ModelConfig.inert_legacy_keys` now names them in `ramp models` and
-   `ramp config --explain`, and `ramp config migrate` writes the explicit tree and
+   `waive config --explain`, and `waive config migrate` writes the explicit tree and
    removes them. `agent.doom_threshold` is different and this does not apply to it:
    `AgentConfig.doom_chain` reads it unconditionally whenever it is set.
-9. **Two front ends, ten concepts implemented twice** (`/undo` vs `ramp undo`,
+9. **Two front ends, ten concepts implemented twice** (`/undo` vs `waive undo`,
    `/tools` vs `ramp tools`, …) with independent presentation above a shared core.
 10. **Size concentration**: `cli/main.py` 1,793 LOC, `tui/app.py` 1,258,
     `session/store.py` 1,044 — 24% of the package in six files.
@@ -205,7 +205,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    pass, globs skip secret-shaped names, `!NAME` removes, `all` inherits as before.
    Measured before: a keyring password and a messaging token reached every command.
    Harness-owned spawns (git, ripgrep, diagnostics) keep the full environment on
-   purpose. `ramp mcp add --env` is how a server gets a token. Modelled on
+   purpose. `waive mcp add --env` is how a server gets a token. Modelled on
    hermes-agent `tools/env_passthrough.py`. `tests/test_child_env.py`.
 3. **Protected paths** (`ramp/permission/protected.py`, defaults beside
    `DEFAULT_PLAN_NOTES`). A `secret` tier (`.env*` minus templates, ssh and gpg keys,
@@ -233,7 +233,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    Grok Build `crates/codegen/xai-grok-permission-rules/src/exec_risk.rs` and `bash_command_splitting.rs`, hermes-agent
    `tools/approval.py`. `tests/test_shell_risk.py`, `tests/test_shell_parse.py`,
    `tests/test_permission.py::TestFindings`.
-5. **Permission audit** (`permission_events` table, `ramp audit`). Every decision --
+5. **Permission audit** (`permission_events` table, `waive audit`). Every decision --
    preset, rule, session grant, user answer, no handler, non-interactive, risk
    finding, hook block -- is a `PermissionEvent` the manager emits to a sink set at
    the composition root (the manager never imports the store), written before the
@@ -241,11 +241,11 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    test). Subagent decisions are filed under the parent session. The resource is
    stored redacted. The loop publishes a `PermissionDecisionEvent` from the result's
    metadata, replacing the never-published `PermissionAskEvent`; renderers show only
-   the denials nobody saw a dialog for. `ramp audit [session] [--denied] [--json]`.
+   the denials nobody saw a dialog for. `waive audit [session] [--denied] [--json]`.
    Modelled on Grok Build
    `crates/codegen/xai-grok-workspace/src/permission/types.rs::PermissionEvent`.
    `tests/test_permission_audit.py`.
-6. **Project-config trust gate** (`ramp/config/trust.py`, `ramp trust`). A project's
+6. **Project-config trust gate** (`ramp/config/trust.py`, `waive trust`). A project's
    `.ramp.yaml` could run hooks, index skills as instructions, replace the providers
    (and so route prompts elsewhere), point the archive at a remote, set the web URL
    and select the profile whose MCP servers start -- on clone, before the model did
@@ -268,7 +268,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    `security.redact_tool_results` (default on) covers the shape rules, and ramp's own
    configured keys are masked regardless. `api_key` accepts `$ENV:NAME` and
    `$KEYRING:service/user` (`ramp[keyring]` extra), resolved once in
-   `ProviderRegistry.add`; `ramp config` prints the reference or `«set»`, never a
+   `ProviderRegistry.add`; `waive config` prints the reference or `«set»`, never a
    value. Modelled on hermes-agent `agent/redact.py` and deepseek-harness
    `credentials-local`. `tests/test_agent_loop.py::TestToolResultsAreRedacted`,
    `tests/test_key_references.py`.
@@ -284,7 +284,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
    and trims the oldest messages) and retries exactly once; never after output
    started, never twice in a turn. `tests/test_overflow_recovery.py`,
    `tests/test_error.py::TestOverflowPhrasings`, `tests/test_retry.py::TestTheServerSaysHowLong`.
-9. **`ramp run --json`** (`ramp/cli/jsonl.py`, `events.to_wire`). One object per line
+9. **`waive run --json`** (`ramp/cli/jsonl.py`, `events.to_wire`). One object per line
    with a stable `type` from `EVENT_NAMES` (an exhaustiveness test walks the union);
    deltas by default, `--reasoning` opt-in, `--quiet` keeps structure only; a
    `session` object opens the stream and a `summary` closes it with an explicit
@@ -310,7 +310,7 @@ hermes-agent, opencode, pi) and recorded here one entry per landed step.
     changelog section as notes, a mismatched tag was refused by the guard, and both
     were deleted afterwards. The real `v0.1.0` is the user's call.
 
-**Found on the way (2026-09-07; fixed the same day):** `ramp sessions` and `ramp audit`
+**Found on the way (2026-09-07; fixed the same day):** `waive sessions` and `waive audit`
 printed `RuntimeError: Event loop is closed` from a subprocess transport finaliser after
 they returned. `Runtime.aclose` cancels the background MCP connect, the cancellation
 landed inside the handshake, and `MCPClient.connect` caught `Exception` -- not the
@@ -431,7 +431,7 @@ this session's explorer reports; each step below names what it was modelled on.
    hook rewriting files is visible in the transcript and the JSON stream (the transcript
    half was only true of the JSON until 2026-09-11: `to_wire` is generic, but neither
    human renderer had a case for the event and it fell through to `case _`). Project
-   hooks still need `ramp trust`. `tests/test_lifecycle_hooks.py` drives the real loop
+   hooks still need `waive trust`. `tests/test_lifecycle_hooks.py` drives the real loop
    with real bash hooks that write what they received.
 
 6. **MCP over streamable HTTP, OAuth by registration, and per-server trust**
@@ -450,7 +450,7 @@ this session's explorer reports; each step below names what it was modelled on.
    8414 names its endpoints, RFC 7591 dynamic registration issues ramp a client id
    (a public client; PKCE does the work a secret would), then the code flow through
    a loopback listener on an ephemeral port, with `resource` (RFC 8707) binding the
-   token to the server. `ramp mcp login <name>` runs it once; grants live in
+   token to the server. `waive mcp login <name>` runs it once; grants live in
    `~/.ramp/mcp_auth.json` (0600) with an absolute expiry, and `GrantSource` refreshes
    ahead of it, retrying a 401 once with a fresh token before naming the login
    command. The registration body is the one opencode and hermes-agent send. Trust
@@ -463,15 +463,15 @@ this session's explorer reports; each step below names what it was modelled on.
    gates every MCP tool like a shell command, so the framing is what was missing.
    Proven by a fake endpoint and a fake authorization server behind MockTransport
    with the loopback callback exercised for real, and against a server on the
-   official SDK: `mcp<2`'s FastMCP served two tools on `127.0.0.1:8765/mcp`; `ramp mcp
-   add --url` registered it, `ramp mcp list` listed both through the real transport
+   official SDK: `mcp<2`'s FastMCP served two tools on `127.0.0.1:8765/mcp`; `waive mcp
+   add --url` registered it, `waive mcp list` listed both through the real transport
    with the session id the server issued, and a headless run on the LAN model called
    both and reported `STREAMABLE HTTP WORKS` and `42` inside the untrusted frame.
    The OAuth flow has run only against the fake authorization server: no real
    OAuth-protected MCP server was reachable from this machine.
 
 7. **The telemetry seam, structured logs, and a usage rollup** (`ramp/telemetry.py`,
-   `ramp usage`, `logging.format`). Three things in the agent are worth a number and
+   `waive usage`, `logging.format`). Three things in the agent are worth a number and
    each now says so once, through one module: a `provider.request` span per attempt
    in the fallback chain (endpoint, model, tokens, finish reason, whether it failed
    over), a `tool.call` span per call in the registry (tool, outcome, error kind,
@@ -489,7 +489,7 @@ this session's explorer reports; each step below names what it was modelled on.
    fails the work it describes. Every completion is also a row in a new
    `usage_events` table (a table, never a column) -- errors and truncations
    included, so a failing endpoint shows in the rollup rather than vanishing from it
-   -- and `ramp usage --since 7d --by model|day|session` sums them. `logging.format:
+   -- and `waive usage --since 7d --by model|day|session` sums them. `logging.format:
    json` makes the log one redacted object per line; the redaction runs on the text
    before it is wrapped, so a key in a traceback is masked inside the JSON too. The
    OTLP sink has not met a collector here; the JSONL sink and the rollup ran live.
@@ -534,7 +534,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    than tolerated. Modelled on hermes-agent `tools/skills_guard.py`'s pattern
    families, without its trust tiers, verdicts and scan cache.
 
-3. **`ramp skills add`** (`ramp/context/skill_install.py`; `ramp skills` is now a
+3. **`waive skills add`** (`ramp/context/skill_install.py`; `waive skills` is now a
    group: `list [task]`, `add`, `remove`, `update`). A source is `owner/repo[/sub/
    path][#ref]`, a git URL, a URL to one `SKILL.md`, or a local path; it is fetched
    into staging by a shallow clone through `ramp/util/git.py` (a sha must be the
@@ -573,10 +573,10 @@ so the files were never the gap. What follows closes the harness gaps the list e
    over all 44. The index budget default rose from 4000 to 6000 (~900 tokens for the
    whole shipped set at short descriptions) so the full tier keeps room for the
    user's own. The rest of the list -- Agent-Reach, youtube-full, Defuddle, the
-   818-skill security library, oh-my-hermes -- is one `ramp skills add` away; the
+   818-skill security library, oh-my-hermes -- is one `waive skills add` away; the
    README's starter stack says which.
 
-5. **What a session taught, kept** (`ramp/agent/distill.py`, `ramp memory distill`,
+5. **What a session taught, kept** (`ramp/agent/distill.py`, `waive memory distill`,
    `memory.distill_on_end`). Nothing summarised a session into anything that outlived
    it; the same preference was explained session after session. Now one call to the
    mechanical model, thinking off, over the visible transcript (compaction's summary
@@ -586,7 +586,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    word NOTHING, a correct and common answer -- retried once with a nudge, then
    reported with nothing written. Facts are deduplicated against memory in either
    scope after normalisation, capped at five a session and by the memory budget, and
-   written with `(from session abc12345, date)` so `ramp memory forget "session
+   written with `(from session abc12345, date)` so `waive memory forget "session
    abc12345"` reverts one session in one command. A new `session_digests` table (a
    table, never a column) makes it once per session; `--force` or new messages run
    it again; a dry run writes not even that. Off by default: one completion per
@@ -599,7 +599,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    agent fork on the main model is not.
 
 6. **Skills that improve from real sessions, staged** (`ramp/context/proposals.py`,
-   `ramp skills proposals|review|discard`, `skills.auto_apply_proposals`). The same
+   `waive skills proposals|review|discard`, `skills.auto_apply_proposals`). The same
    pass may propose a `patch` of a skill the profile owns -- above all one the session
    viewed -- or a `create` for a repeated procedure. Proposals are whole replacement
    bodies written to `<skills_dir>/.proposals/<name>.md` with the session and reason
@@ -613,7 +613,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    elision can drop a mid-session correction; provenance costs ~35 chars a line in
    the prompt, with a `render()` strip held in reserve.
 
-7. **Goal loops that measure** (`ramp/agent/metric.py`; `ramp goal "..." --metric CMD
+7. **Goal loops that measure** (`ramp/agent/metric.py`; `waive goal "..." --metric CMD
    --minimize|--maximize [--target N] [--plateau K] [--until CHECK]`). `--until` and
    the goal runner know done and not-done; a tuning job has a number, and the first
    attempt is rarely the best. A baseline is snapshotted and measured, every turn is
@@ -627,7 +627,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    judge is skipped, since the number is the judge. Decisions: exactly one
    direction flag, because a default reverts every good turn without a word; a
    failed measurement is never zero; a failed *baseline* is fatal ("make it run
-   first, with `ramp run --until`"); the files the metric command names are
+   first, with `waive run --until`"); the files the metric command names are
    guarded, and a turn that edits them is rejected unmeasured -- the cheapest way
    to improve a number is to change how it is computed; `--until` with `--metric`
    gates what may be kept rather than stopping the loop, which is the recommended
@@ -637,9 +637,9 @@ so the files were never the gap. What follows closes the harness gaps the list e
    `GitCheckpointer.revert_to`: tree-to-tree `diff --name-status`, `git restore
    --source=<tree> --worktree` for what changed and an unlink for what the turn
    added, each path resolved inside the workspace; the user's index and git-ignored
-   files are never touched. Only the baseline becomes a checkpoint row, so `ramp
-   undo` keeps meaning "the last turn" and the summary prints `ramp undo <id>` as
-   the way back to where the loop started. `ramp run --until` stays as it is: a
+   files are never touched. Only the baseline becomes a checkpoint row, so `waive
+   undo` keeps meaning "the last turn" and the summary prints `waive undo <id>` as
+   the way back to where the loop started. `waive run --until` stays as it is: a
    boolean has no "worse", and reverting throws away the partial progress its retry
    prompt is built on. The TUI's `/goal` says `--metric` is a shell-side option
    rather than swallowing the flag into the goal text. Risks on the books: Goodhart
@@ -657,16 +657,16 @@ so the files were never the gap. What follows closes the harness gaps the list e
    the parts it does not -- a spec hash, protected check paths -- are structural
    items that earn their place after a real failure, per the document's own rule.
    So it ships as a skill for users who want the discipline on their projects,
-   mapped onto ramp's mechanisms (plan mode for intake and design, `ramp goal
+   mapped onto ramp's mechanisms (plan mode for intake and design, `waive goal
    --until` as the orchestrator, a bundled `pre_tool` hook script that exits 2 on a
    checker path), not as prompt weight in every session. The hook matches paths as
    text in the call's arguments, so a redirect into `tests/` is caught and a program
    writing there from inside is not; the skill says so.
 
-9. **`ramp providers add`** (`ramp/provider/hosted.py`). Powering ramp with an API
-   key was four manual steps -- export, edit YAML, check `ramp config`, route a
+9. **`waive providers add`** (`ramp/provider/hosted.py`). Powering ramp with an API
+   key was four manual steps -- export, edit YAML, check `waive config`, route a
    role -- for a thing every hosted-model tool does in one. Now a preset names the
-   URL, the wire and the vendor's own variable, and `ramp providers add openrouter`
+   URL, the wire and the vendor's own variable, and `waive providers add openrouter`
    writes the entry, probes it and says how to route to it. The key never goes on
    the command line: it is `$ENV:` referenced when the variable is set; when it is
    not, an interactive run asks once and stores the value with the config file
@@ -680,7 +680,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
    cached probe.
 
 10. **A hosted provider is never assigned by a scan** (2026-09-08, after an incident).
-    Minutes after `ramp providers add openrouter` existed, a `ramp scan --auto` on
+    Minutes after `waive providers add openrouter` existed, a `waive scan --auto` on
     this machine ranked OpenRouter's 428-model listing -- cached by a session's
     discovery -- into every role's chain and made `ling-3.0-flash-sante:free` the
     primary for `main`, ahead of four local boxes, because "main takes the largest
@@ -693,13 +693,13 @@ so the files were never the gap. What follows closes the harness gaps the list e
     LAN-suffixed name), so no ranking above it can place a hosted model and the scan
     prints what it left out; a provider whose `$ENV:` key is unset is recorded as
     unavailable with the reason instead of failing the registry's constructor, so
-    `ramp sessions` runs without OpenRouter's key; and `Runtime.create` closes the
+    `waive sessions` runs without OpenRouter's key; and `Runtime.create` closes the
     store when anything after opening it raises, because the aiosqlite worker
-    thread was what kept a failed `ramp sessions` alive after its traceback. Routing
-    to a hosted model is an explicit act -- `ramp providers add NAME --role R --model
+    thread was what kept a failed `waive sessions` alive after its traceback. Routing
+    to a hosted model is an explicit act -- `waive providers add NAME --role R --model
     ID`, or `/model` for a session -- and stays one. Not fixed: a session's `model`
     column records the configured default rather than what served it, and the
-    served model appears only per message and in `ramp usage`; and the harness has
+    served model appears only per message and in `waive usage`; and the harness has
     no notion of "this address is a third party", so nothing yet says so in the
     status bar when a turn leaves the LAN. Both are on the list.
 
@@ -730,7 +730,7 @@ so the files were never the gap. What follows closes the harness gaps the list e
 Three documents quoted three different counts of the same things. The README said 18
 built-in tools against 20 in `ramp/tool/builtin/`, "30 packaged skills" nine lines above
 "45 ship in the box", and ~2,100 tests against 3,052 collected; its command block was
-missing `ramp trust`, `ramp audit`, `ramp providers list` and most of `mcp`, `cron` and
+missing `waive trust`, `waive audit`, `waive providers list` and most of `mcp`, `cron` and
 `skills`; `docs/CURRENT.md`'s own scorecard disagreed with both. Nothing checked any of
 it, which is how the drift accumulated unnoticed.
 
@@ -792,20 +792,20 @@ Every documented command was run for real while the examples library was written
 of them for the first time. Seven defects came out of it, and they are not seven
 unrelated bugs: two shapes account for six.
 
-**Rich is a renderer, and it was being used as an encoder.** `ramp usage --json` and
-`ramp audit --json` printed through `Console`, which soft-wraps at the console width
+**Rich is a renderer, and it was being used as an encoder.** `waive usage --json` and
+`waive audit --json` printed through `Console`, which soft-wraps at the console width
 whenever stdout is not a terminal -- precisely when a `--json` flag is used -- so both
 split records across lines and `jq` failed on output that read correctly on the author's
-terminal. `ramp memory distill` interpolated `[{fact.scope}]` into a markup-parsed
+terminal. `waive memory distill` interpolated `[{fact.scope}]` into a markup-parsed
 string, so Rich consumed `[project]` as a tag and every kept fact printed without the
-scope it went to. `ramp usage --json` additionally asked a `slots=True` dataclass for a
+scope it went to. `waive usage --json` additionally asked a `slots=True` dataclass for a
 `__dict__` it does not have and exited 1. One `_emit_json` now serves both JSON
 commands: it passes `soft_wrap=True` and takes a mapping, so neither half can recur.
 
-**A renderer wrote where nobody was reading.** `ramp cron run <name>` printed the job's
+**A renderer wrote where nobody was reading.** `waive cron run <name>` printed the job's
 answer twice, once streamed by the headless renderer and once by the command printing
 what the run returned. The tempting fix -- make `quiet` suppress the stream -- is wrong,
-and the examples caught it within a minute: `ramp run --quiet` exists to print the answer
+and the examples caught it within a minute: `waive run --quiet` exists to print the answer
 and nothing else, and four example tests failed the moment `quiet` swallowed it. The
 fault was the call site. A scheduled job renders to a throwaway console now.
 
@@ -999,7 +999,7 @@ reads a number nobody writes.
 1. **A tool's own refusal never reached the audit.** The plan gate, the plan-only gate,
    protected paths, the read-only shell and the workspace boundary all refuse by raising
    a `ToolError`, so none passed through `check_request` and none landed in
-   `permission_events`. `ramp audit --denied` showed nothing while plan mode was being
+   `permission_events`. `waive audit --denied` showed nothing while plan mode was being
    refused into uselessness. `ToolRegistry.execute` now records them through
    `PermissionManager.note_refusal`, once -- a decision that went through the manager
    carries `permission` metadata and is skipped. The code is `preset_deny` rather than a
@@ -1025,7 +1025,7 @@ reads a number nobody writes.
    Its own comment had the argument: the output is bounded anyway, so an over-ask costs
    nothing to honour and a refusal costs a round trip.
 5. **`ramp friction`** (`ramp/session/friction.py`, `store.friction_report`). The
-   complement to `ramp usage`: that one counts what the provider cost, this one counts
+   complement to `waive usage`: that one counts what the provider cost, this one counts
    what ramp cost -- error rate, errors by kind, the most repeated failures with paths
    and filenames normalised so one rule does not rank as forty rows, sessions that ended
    on a failed tool call, the longest consecutive-failure run, and plan-mode conversion.
@@ -1192,7 +1192,7 @@ level when something is worth acting on: a role that fell back, a ref naming a m
 endpoint no longer serves, an endpoint that did not answer.
 
 **A role with nothing reachable is re-pointed rather than failed into.** Ranking is
-`assign.suggest`, the same function `ramp scan --auto` writes a role tree with -- a
+`assign.suggest`, the same function `waive scan --auto` writes a role tree with -- a
 second opinion about which box should run what is the last thing this needs. The new
 refs live in memory only: a session repairs itself and the config the user wrote stays
 the config the user wrote. Proven live by pointing `main` at a dead box:
@@ -1347,7 +1347,7 @@ Six mechanisms were checked against recorded history and cleared:
 | Survey advisory (`SURVEY_LIMIT = 12`) | fires on 8.2% of turns (46 of 563), long tail past 30 -- the threshold sits at the knee of the distribution |
 | `prune_scratch` | cache holds 2.0 MB total; the age policy is keeping up |
 | `presentation.py` | all 37 metadata keys it reads are set by a real tool |
-| `usage_rollup`, `store.search` | both reached from `ramp usage` and the `session_search` tool |
+| `usage_rollup`, `store.search` | both reached from `waive usage` and the `session_search` tool |
 
 Two tables are empty for reasons that are not defects: `session_digests` because
 `memory.distill_on_end` is off by default and costs a completion per session, and
@@ -1421,7 +1421,7 @@ items, which is not valid YAML. Both now go through `_direct_child`, which match
 the section's own indent. The latent half had been there the whole time and no current
 call site happened to collide.
 
-`ramp config migrate` writes the tree derived from `role_chain` — byte-for-byte the
+`waive config migrate` writes the tree derived from `role_chain` — byte-for-byte the
 routing already in force, because a migration that changed which model ran would be a
 much worse thing — prints the exact lines it will remove, and asks. It judges what to
 remove from **what the file names**, not what the model sets, so `compaction_model: null`
@@ -1432,7 +1432,7 @@ to a `default:` that is no longer there.
 
 Four places could have said it and none did: the TUI session card listed tools, skills,
 memories, hooks and the archive; the headless line gave the session id and the workdir;
-`ramp sessions` had a `model` column's worth of data in `Session.model` and no column.
+`waive sessions` had a `model` column's worth of data in `Session.model` and no column.
 So the only way to learn which model wrote a past session was to resume it and read the
 status bar -- the same status bar that, until this week, named the wrong one.
 
@@ -1445,7 +1445,7 @@ comes back out of the saved SVG as `◈ lan/Qwen3.8-27B   ◆ 20 tools   ≡ 4 s
 
 ### One answer to "what do I run first" (2026-09-25)
 
-The onboarding flow existed and was well built — `ramp scan --auto` ranks what it found,
+The onboarding flow existed and was well built — `waive scan --auto` ranks what it found,
 makes that ranking the default at every wizard prompt, and writes both the provider list
 and the role tree. Nobody could find it. `ramp init` sounds like setup and is not: it
 writes a *project instruction file* by asking the model, so it needs a working model
@@ -1453,11 +1453,11 @@ already. And four surfaces answered the empty state three different ways, one of
 pointing at `model.default` — a key `role_chain` ignores the moment `roles:` exists, so
 following that advice could leave nothing routed.
 
-So `ramp setup` is an alias and nothing more: the same coroutine with the same arguments,
+So `waive setup` is an alias and nothing more: the same coroutine with the same arguments,
 including `save=False`, because that flag only gates the "neither flag given" branch and
 passing it would make the alias quietly different from the command it aliases. The
-`examples/first-run` test asserts `ramp setup --yes` writes the **byte-identical** file
-`ramp scan --auto --yes` writes — which is what makes "it is an alias" a checkable claim
+`examples/first-run` test asserts `waive setup --yes` writes the **byte-identical** file
+`waive scan --auto --yes` writes — which is what makes "it is an alias" a checkable claim
 rather than a comment.
 
 Adding the example's `run` block exposed a gap in the corpus itself: a `run` block that
@@ -1513,7 +1513,7 @@ make an endpoint un-removable and re-addable at once.
 **Re-pointing was refused for the right reason at the wrong caller.** `merge_list` raises
 "already names a different url", and must: a scan writing a name against one url while
 roles resolve against another is how every ref once landed on the wrong port, and
-`ramp scan --save` goes straight through that guard. But `providers add lan --url <new>`
+`waive scan --save` goes straight through that guard. But `providers add lan --url <new>`
 names both halves — someone saying "the box moved" — and refusing it left no way to
 record that. Only the explicit path changed; `test_merge_list_still_refuses_to_repoint_a_name`
 pins the other.
@@ -1563,7 +1563,7 @@ also why `ramp/provider/admin.py` exists: `providers remove` and `scan --prune` 
 carried their own copy of "strip the dead refs and write the role tree", and the manager
 would have been a third. `rows()` is pure and takes discovery results, so what the user
 sees is asserted with no network and no TUI. Known debt 9 counts ten concepts implemented
-twice across the two front ends; this is the one that stopped growing, and `ramp model`
+twice across the two front ends; this is the one that stopped growing, and `waive model`
 mirrors the manager rather than reimplementing it.
 
 Two details the render caught rather than the source. The key legend was clipped mid-word
@@ -1600,7 +1600,7 @@ reconstructed from documentation, a description routes rather than summarises:
 | `systematic-debugging` (406 lines) | `diagnosing-bugs` (141) | Same doctrine from three authors. The survivor names the one thing that is not obvious -- *"Phase 1: build a feedback loop. **This is the skill.** Everything else is mechanical"* -- and is the only one with secret-redaction guidance for pasted output. The others carry ceremony (`## The Iron Law`, a completion checklist) around advice a capable model already has. |
 | `debugging-and-error-recovery` (303) | `diagnosing-bugs` | as above |
 | `code-simplification` (334) | `simplify-code` (265) | The removed one is a principles list ("would a new team member understand this faster?"). The survivor is a procedure: four narrow reviewers in parallel, explicit triggers, a dry-run modifier, and a refusal to auto-run because it costs four subagents. |
-| `loopy` (304) | — | Routes to an external "Loop Library" that this harness cannot reach, for something ramp already has three of (`ramp goal`, `ramp watch`, `ramp cron`). No when-to-use, no pitfalls. |
+| `loopy` (304) | — | Routes to an external "Loop Library" that this harness cannot reach, for something ramp already has three of (`waive goal`, `ramp watch`, `waive cron`). No when-to-use, no pitfalls. |
 | `i-have-adhd` (138) | — | Well written, and not procedural memory: it is a session-wide output-style override that asserts a fact about the reader and says *"if you are unsure whether they still apply, they do."* A skill that can be loaded speculatively and then never stops applying is the wrong shape for a shipped default. It belongs in a user's own skills directory, which is what `skills.paths` and `~/.claude/skills` are for. |
 
 Deliberately kept, having been suspected and read: `humanizer` (structural analysis of AI
@@ -1612,7 +1612,7 @@ surfaces), and `deploy-a-worker` / `secrets-with-1password` (vendor-specific, bu
 with real pitfalls).
 
 Removed on the same grounds once asked: `mcp-from-the-shell` taught `mcporter`, a
-third-party npx tool requiring Node, for something `ramp mcp add/list/login` does
+third-party npx tool requiring Node, for something `waive mcp add/list/login` does
 natively. A skill whose subject the harness already owns is worse than a missing one --
 the index offers it as an option, and taking it installs a dependency to reach a worse
 version of a built-in. Six out, 39 left.
@@ -1658,7 +1658,7 @@ the prior question, and it is not answered here.
 
 So `external-side-effects` and `checking-deliverables`, and only those. They are writable
 without the scar because they guard *categories of harm* rather than encode a procedure:
-what `ramp undo` cannot reverse once it has left the machine, and how to verify a
+what `waive undo` cannot reverse once it has left the machine, and how to verify a
 deliverable when there is no test suite to run. Both are native (no `source:`), both scan
 clean under `skill_guard`, and the index sits at 3,252 of 6,000 with room for ~34 more
 lines.
@@ -1750,7 +1750,7 @@ zero — while llama.cpp sends it, so one model in the store shows caching and f
 none. `stream.py`'s docstring already hedged with "where they report it at all"; the
 figure was believed over the hedge. The measured fact is now in CLAUDE.md's ground-truth
 table, where the `delta.reasoning` trap lives, because the same mistake is available to
-anyone reading `ramp usage`.
+anyone reading `waive usage`.
 
 Three changes:
 

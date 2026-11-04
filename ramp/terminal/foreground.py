@@ -136,7 +136,7 @@ class CommandResult:
                     else ""
                 )
                 + "Stop it with `kill <pid>` when it is no longer needed, or run servers "
-                "with background=true so ramp tracks and stops them."
+                "with background=true so Waive tracks and stops them."
             )
         if self.background_child:
             parts.append(

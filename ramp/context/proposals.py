@@ -128,7 +128,7 @@ class ProposalStore:
     def target_for(self, name: str) -> Path:
         """Where applying a proposal for ``name`` writes.
 
-        A skill installed by `ramp skills add` lives at `<name>/SKILL.md` beside the
+        A skill installed by `waive skills add` lives at `<name>/SKILL.md` beside the
         scripts and references it ships. Writing the flat `<name>.md` that
         `write_skill_file` produces left the directory untouched and added a second
         file of the same name, so the loader saw one name twice and the patch the

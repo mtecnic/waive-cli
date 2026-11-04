@@ -9,11 +9,11 @@ model:
 
 # Spans and events to ~/.ramp/telemetry.jsonl, one record per line, flushed as each
 # one ends. `telemetry.jsonl_path` moves the file; `otlp` needs ramp[otel] and
-# telemetry.otlp_endpoint. With no sinks, ramp measures and discards.
+# telemetry.otlp_endpoint. With no sinks, Waive measures and discards.
 telemetry:
   sinks: [jsonl]
 
-# ramp's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
+# Waive's own log (~/.ramp/ramp.log) as one JSON object per line, for a pipeline
 # that reads it. Still redacted.
 logging:
   format: json

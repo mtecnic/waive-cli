@@ -5,9 +5,9 @@ build-backend = "hatchling.build"
 [project]
 name = "ramp"
 dynamic = ["version"]
-description = "Local-first agent harness for coding and systems work"
+description = "Waive: a local-first coding agent for the models you run yourself"
 readme = "README.md"
-urls = { Repository = "https://github.com/mtecnic/ramp" }
+urls = { Repository = "https://github.com/mtecnic/waive-cli" }
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 authors = [{ name = "Nic Wienandt", email = "85180457+mtecnic@users.noreply.github.com" }]
@@ -72,7 +72,9 @@ otel = [
 ]
 
 [project.scripts]
-ramp = "ramp.cli.main:app"
+waive = "ramp.cli.main:entry"
+# The old name, kept so scripts and muscle memory keep working.
+ramp = "ramp.cli.main:entry"
 
 # The version is read from ramp/__init__.py at build time: one source, and the
 # editable dev install reports the right value after a bump (importlib.metadata would

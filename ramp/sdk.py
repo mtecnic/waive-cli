@@ -13,7 +13,7 @@
 
     asyncio.run(main())
 
-Events are the same dicts `ramp run --json` prints (`docs/EVENTS.md`), so one parser
+Events are the same dicts `waive run --json` prints (`docs/EVENTS.md`), so one parser
 serves the CLI and the library. `run()` at module level is the one-shot form.
 
 Permission questions go to ``approve``: ``True`` allows everything the mode would ask

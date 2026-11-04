@@ -8,12 +8,12 @@ tested-by: tests/examples/test_hooks.py
 
 ## What
 
-A hook is a shell command ramp runs at a point in a session's life, without any change
-to ramp. The events, in the order a session meets them, are `session_start`,
+A hook is a shell command Waive runs at a point in a session's life, without any change
+to Waive. The events, in the order a session meets them, are `session_start`,
 `user_prompt`, `pre_tool`, `post_tool`, `pre_compact`, `turn_complete` and
 `session_end`.
 
-The contract is small enough to state whole. ramp runs the command line under
+The contract is small enough to state whole. Waive runs the command line under
 `/bin/bash -c` in the workdir with the call as JSON on stdin -- `event`, `session_id`,
 `cwd`, and per event `tool_name`/`arguments`/`result`, `prompt`,
 `text`/`iterations`/`files_changed`, `trigger` -- and with `RAMP_HOOK_EVENT` and
@@ -26,12 +26,12 @@ non-zero exit is reported and the session carries on -- unless the hook sets
 per-hook key is `timeout`, 30 seconds by default. Stdout that parses as a JSON object
 may carry `context` (appended to a `user_prompt` turn's prompt) or `reason`.
 
-`bash` is what ramp spawns, not what these scripts are written in: the commands below
+`bash` is what Waive spawns, not what these scripts are written in: the commands below
 all read `sh .ramp/hooks/<name>.sh`, so the scripts stay POSIX and portable while the
 command line itself may use a bashism. A machine with no `/bin/bash` runs no hooks at
 all.
 
-A hook gets a vetted environment rather than ramp's own, so the three variables these
+A hook gets a vetted environment rather than Waive's own, so the three variables these
 scripts read are named in `terminal.env_passthrough`. Without that they are simply
 absent and the defaults apply.
 
@@ -62,7 +62,7 @@ never happens, and the model is told why -- so it reports the refusal instead of
 retrying it:
 
 ```bash run id=guard
-TEST_CMD=true NOTIFY_LOG=sessions.log ramp run --quiet "add a regression test for the renderer"
+TEST_CMD=true NOTIFY_LOG=sessions.log waive run --quiet "add a regression test for the renderer"
 ```
 
 ```text output id=guard
@@ -75,7 +75,7 @@ A write the guard allows goes through, and `format.sh` tidies it afterwards. The
 wrote a line with three trailing spaces; the file on disk has none:
 
 ```bash run id=format
-TEST_CMD=true NOTIFY_LOG=sessions.log ramp run --quiet "tidy the renderer"
+TEST_CMD=true NOTIFY_LOG=sessions.log waive run --quiet "tidy the renderer"
 ```
 
 ```text output id=format
@@ -96,7 +96,7 @@ providers:
 model:
   default: lan/example-model
 
-# Five hooks, one per event worth an example. ramp runs a hook's command line under
+# Five hooks, one per event worth an example. Waive runs a hook's command line under
 # /bin/bash -c in the workdir, with the call as JSON on stdin and {tool} {path} {args}
 # {result} substituted in, shell-quoted. Exit 2 blocks a pre_tool call, a user_prompt
 # turn or a turn_complete; on any other event a non-zero exit is reported and the turn
@@ -133,7 +133,7 @@ hooks:
 
 terminal:
   # A hook, like the agent's shell and every MCP server, gets a vetted environment
-  # rather than ramp's own -- a keyring password has no business reaching a formatter.
+  # rather than Waive's own -- a keyring password has no business reaching a formatter.
   # These three are the names this example's hooks read.
   env_passthrough:
     - TEST_CMD
@@ -142,7 +142,7 @@ terminal:
 ```
 
 The same hooks in a project file. `hooks` is gated, so this half loads only after
-`ramp trust`; `terminal.env_passthrough` is not, and loads either way:
+`waive trust`; `terminal.env_passthrough` is not, and loads either way:
 
 ```yaml project
 hooks:
@@ -163,14 +163,14 @@ Leave `TEST_CMD` unset and the `turn_complete` hook runs `pytest -q`, sending th
 model back until it passes or the turn's iteration limit is reached:
 
 ```bash doc reason=long-running
-ramp run "make the failing test pass"
+waive run "make the failing test pass"
 ```
 
 `guard-paths.sh` takes its prefixes from `GUARD_PATHS`, so the same script guards a
 different layout:
 
 ```bash doc reason=illustrative
-GUARD_PATHS="spec/ acceptance/" ramp run --quiet "implement the parser"
+GUARD_PATHS="spec/ acceptance/" waive run --quiet "implement the parser"
 ```
 
 Verified by `test_hook_case`, `test_every_shipped_hook_has_a_case`,

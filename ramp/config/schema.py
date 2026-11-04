@@ -44,7 +44,7 @@ class ProviderConfig(BaseModel):
     profile: str | None = None
     #: Plain text, or a reference the file can safely carry: `$ENV:NAME` reads the
     #: environment at startup, `$KEYRING:service/user` reads the OS keyring (needs
-    #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `ramp config` prints
+    #: `ramp[keyring]`). Resolved once in `ProviderRegistry.add`; `waive config` prints
     #: the reference, never a value. See ramp/config/secrets.py.
     api_key: str | None = None
     #: Bounds connecting and the wait for the first output of a turn (prefill).
@@ -65,7 +65,7 @@ class ProviderConfig(BaseModel):
 
 
 class DiscoveryConfig(BaseModel):
-    # Extra hosts to probe *in addition to* the kernel's neighbour table, which `ramp
+    # Extra hosts to probe *in addition to* the kernel's neighbour table, which `waive
     # scan` reads for itself. It used to default to ["127.0.0.1"] and be the only source
     # of hosts, which made "scan the network" mean "scan this machine".
     scan_hosts: list[str] = Field(default_factory=list)
@@ -105,7 +105,7 @@ _LEGACY_SOURCES: dict[str, tuple[str, ...]] = {
     "compaction_model": ("mechanical",),
 }
 
-#: The same keys as a flat tuple. `ramp config migrate` works from what the *file*
+#: The same keys as a flat tuple. `waive config migrate` works from what the *file*
 #: names rather than what the model *sets*, so that `compaction_model: null` -- a key
 #: doing nothing, under a comment explaining how it relates to a `default:` the
 #: migration just removed -- goes with the rest of its dialect.
@@ -180,7 +180,7 @@ class ModelConfig(BaseModel):
     # of the same budget. Set a number to override.
     max_response_tokens: int = 0
     # Ordered refs per role -- first is the primary, the rest are that role's own
-    # fallbacks. Written by `ramp scan --auto`, editable by hand.
+    # fallbacks. Written by `waive scan --auto`, editable by hand.
     #
     #   roles:
     #     main:       [lan/Qwen3.8-27B-NVFP4, lan39/Qwen3.8-27B-AWQ-INT4]
@@ -428,7 +428,7 @@ class AgentConfig(BaseModel):
     # config key that silently stops being honoured is worse than one renamed loudly.
     doom_threshold: int | None = None
     # 8, not 5, because 8 is what has actually been running: the value was declared
-    # here, documented in `ramp config`, and passed to nothing, so the detector always
+    # here, documented in `waive config`, and passed to nothing, so the detector always
     # used its own default. Wiring it at 5 would silently narrow the window and make
     # detection less sensitive than it has been all along.
     doom_window: int = 8
@@ -593,7 +593,7 @@ class WebConfig(BaseModel):
     """Live web access through Sorted.
 
     `url` may name any Sorted instance. For a different engine, set `enabled` false
-    and add a search MCP server (`ramp mcp add`).
+    and add a search MCP server (`waive mcp add`).
     """
 
     enabled: bool = True
@@ -622,7 +622,7 @@ class LoggingConfig(BaseModel):
 
 class MemoryConfig(BaseModel):
     #: Characters of memory rendered into every prompt. Past it the *newest* entries
-    #: are cut -- `MemoryStore.render` keeps the top of the file -- and `ramp memory
+    #: are cut -- `MemoryStore.render` keeps the top of the file -- and `waive memory
     #: list` says what the model never sees. ~250 tokens per thousand characters.
     budget: int = 4000
     #: As a session closes, ask the mechanical model for durable facts and skill
@@ -658,7 +658,7 @@ class ArchiveConfig(BaseModel):
     # Kept out of the profile directory: it is a git repo you push and back up, and
     # several profiles may point at one archive.
     path: Path = Path("~/.ramp/archive")
-    # A git remote URL, or empty for local-only. Never embed a token -- `ramp config`
+    # A git remote URL, or empty for local-only. Never embed a token -- `waive config`
     # prints this verbatim.
     remote: str = ""
     branch: str = "main"
@@ -669,7 +669,7 @@ class ArchiveConfig(BaseModel):
     auto: bool = True
     # Flush again this often in a long-lived TUI; 0 disables. Open-and-close alone loses
     # a day's work if the terminal is killed rather than quit. Declared, documented in
-    # `ramp config`, and read by nothing at all until the flush loop was written: a
+    # `waive config`, and read by nothing at all until the flush loop was written: a
     # ten-hour session was simply absent from the archive for its whole life.
     interval_seconds: int = 900
     # Look for credential-shaped strings and report them. It never blocks a commit --
@@ -693,7 +693,7 @@ class SkillConfig(BaseModel):
     # leaves the full tier room for the user's own before the index degrades.
     index_budget: int = 6000
     #: Apply distilled skill proposals as they are made instead of staging them for
-    #: `ramp skills review`. Off: a procedure the next session will trust deserves a look.
+    #: `waive skills review`. Off: a procedure the next session will trust deserves a look.
     auto_apply_proposals: bool = False
 
 

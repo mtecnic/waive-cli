@@ -1,7 +1,7 @@
 """Typed session events (ARCH.md §4).
 
 The agent loop publishes; the UI subscribes. Nothing in the loop imports the TUI, and
-nothing in the TUI drives the loop -- that decoupling is what lets ramp run headless,
+nothing in the TUI drives the loop -- that decoupling is what lets waive run headless,
 under cron, or behind a TUI without changing the loop.
 """
 
@@ -189,7 +189,7 @@ SessionEvent = (
 )
 
 
-#: Stable names for `ramp run --json`. One table and one function rather than a
+#: Stable names for `waive run --json`. One table and one function rather than a
 #: `to_json` on every class: the exhaustiveness test walks the union, and fifteen
 #: near-identical methods are what scripts/duplication.py exists to catch.
 EVENT_NAMES: dict[type, str] = {
@@ -211,7 +211,7 @@ EVENT_NAMES: dict[type, str] = {
 }
 
 
-#: The version of the `ramp run --json` / `ramp serve` wire format. Bumped only for an
+#: The version of the `waive run --json` / `waive serve` wire format. Bumped only for an
 #: incompatible change: a field removed or renamed, or a meaning changed. A new field or
 #: a new event type is compatible -- consumers ignore what they do not know.
 WIRE_SCHEMA = 1

@@ -1,7 +1,7 @@
 """Logging setup.
 
 Logs go to a file, never to stdout/stderr: the TUI owns the terminal, and a stray
-log line corrupts the display. ``ramp --debug`` raises the level; the file location
+log line corrupts the display. ``waive --debug`` raises the level; the file location
 is fixed so it can be tailed from another pane.
 
 **Crashes go to the file too.** They did not, and it cost two debugging sessions: ramp
@@ -108,7 +108,7 @@ def set_log_format(fmt: str) -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Get a logger under the ``ramp`` namespace."""
+    """Get a logger under the ``waive`` namespace."""
     if not name.startswith("ramp"):
         name = f"ramp.{name}"
     return logging.getLogger(name)

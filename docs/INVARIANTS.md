@@ -74,6 +74,6 @@ A change that undoes one of these needs a better reason than the one that put it
     web.consent: allow)
     even when trusted, and its executable keys -- hooks, skill paths, providers,
     archive, web URL, OTLP endpoint, plan notes, profile -- load only once the
-    directory is trusted (`ramp/config/trust.py`, `ramp trust`). Cloning a hostile repo
+    directory is trusted (`ramp/config/trust.py`, `waive trust`). Cloning a hostile repo
     must not be code execution before the model runs. The weakening keys were once
     neither gated nor clamped, and an untrusted clone could make `.env` readable.

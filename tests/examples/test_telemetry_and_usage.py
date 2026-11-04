@@ -72,7 +72,7 @@ def test_a_turn_is_written_to_the_jsonl_sink(
 def test_usage_reports_the_completion_the_run_made(
     scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """`ramp usage` reads ramp's own database, so it answers whether or not a sink is
+    """`waive usage` reads ramp's own database, so it answers whether or not a sink is
     configured; the row is grouped `provider/model`."""
     ws = example_workspace("telemetry-and-usage")
     _run_one_turn(scripted_cli, ws, monkeypatch)
@@ -104,7 +104,7 @@ def test_by_session_keys_the_rows_on_the_run(
 def test_friction_reports_nothing_when_nothing_failed(
     scripted_cli, example_workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """The complement to `ramp usage`: what the harness cost rather than the provider.
+    """The complement to `waive usage`: what the harness cost rather than the provider.
 
     A scripted turn fails nothing, so the report has nothing to report -- and says that
     instead of printing an empty table, which is the difference between "nothing went

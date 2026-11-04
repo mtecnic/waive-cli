@@ -2,7 +2,7 @@
 """A minimal MCP server over stdio: one JSON-RPC message per line, one tool.
 
 Standard library only, and no `import ramp` -- this is a user's file. Register it
-with `ramp mcp add template python3 template_server.py`.
+with `waive mcp add template python3 template_server.py`.
 """
 
 import json
