@@ -64,5 +64,7 @@ def test_the_old_command_still_runs() -> None:
         capture_output=True, text=True, check=False,
     )
     assert done.returncode == 0, done.stderr
-    # Invoked as `ramp`, it still introduces itself as waive.
-    assert "Usage: waive" in done.stdout
+    # Invoked as `ramp`, it still introduces itself as waive. CI forces colour, so the
+    # usage line arrives with ANSI codes between its words; strip them before looking.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
+    assert "Usage: waive" in plain
