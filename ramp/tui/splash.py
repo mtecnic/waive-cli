@@ -1,6 +1,6 @@
 """The wordmark shown once, at the top of a new session.
 
-ramp opened into a two-line card at the top of an otherwise empty screen. This fills a
+Waive opened into a two-line card at the top of an otherwise empty screen. This fills a
 little of that, says what the thing is called, and then scrolls away with everything
 else -- it is the first row of the transcript, not a modal, so there is no dismissal
 state to get wrong.
@@ -24,18 +24,18 @@ Area.
 
 from __future__ import annotations
 
-# R A M P. Stored unpadded so no source line carries trailing whitespace, then squared
+# W A I V E. Stored unpadded so no source line carries trailing whitespace, then squared
 # off below -- a ragged row is exactly how art shatters.
 _ROWS: tuple[str, ...] = (
-    "█▀▀█ █▀▀█ █▀▄▀█ █▀▀█",
-    "█▄▄▀ █▄▄█ █ █ █ █▄▄█",
-    "▀ ▀▀ ▀  ▀ ▀   ▀ ▀",
+    "█   █ █▀▀█ █ █   █ █▀▀▀",
+    "█▄▀▄█ █▄▄█ █ ▀▄ ▄▀ █▀▀",
+    "▀   ▀ ▀  ▀ ▀   ▀   ▀▀▀▀",
 )
 
 WIDTH = max(len(row) for row in _ROWS)
 WORDMARK: tuple[str, ...] = tuple(row.ljust(WIDTH) for row in _ROWS)
 
-TAGLINE = "Real Agents Maximizing Productivity"
+TAGLINE = "A local-first agentic coding harness"
 
 # Everything the card and the transcript take before a single glyph of art is drawn:
 # `#transcript` padding (2 each side), the card border (1 each side), the card padding

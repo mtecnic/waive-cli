@@ -215,8 +215,11 @@ class TestTheWordmark:
 
     @pytest.mark.parametrize(
         ("width", "art", "tagline"),
-        [(120, True, True), (68, True, True), (60, True, False), (30, True, False),
-         (24, False, False)],
+        # Derived from the art, as the thresholds are: a width written beside art it
+        # describes drifts from it the moment the art changes.
+        [(200, True, True), (splash.TAGLINE_WIDTH, True, True),
+         (splash.TAGLINE_WIDTH - 1, True, False), (splash.MIN_WIDTH, True, False),
+         (splash.MIN_WIDTH - 1, False, False)],
     )
     def test_it_degrades_by_tier(self, width: int, art: bool, tagline: bool) -> None:
         produced = splash.rows(width)
