@@ -1,11 +1,17 @@
 # Changelog
 
-All notable changes to ramp are recorded here. The format follows
+All notable changes to Waive (formerly ramp) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/). `docs/CURRENT.md` records the design
 behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
+
+## [0.4.0] - 2026-11-05
+
+ramp is now **Waive**, a local-first agentic coding harness. AUTO mode now asks only before
+catastrophic commands, the model's shell runs in an OS sandbox, and the same runtime is reachable
+headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Action.
 
 ### Changed
 - **ramp is now Waive.** The command is `waive` (`waive tui`, `waive run`, …), and every
@@ -912,6 +918,7 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries.
 
-[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mtecnic/waive-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mtecnic/waive-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mtecnic/waive-cli/releases/tag/v0.2.0

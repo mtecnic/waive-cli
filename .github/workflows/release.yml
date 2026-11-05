@@ -5,7 +5,7 @@ name: Release
 # there. When a distribution name is chosen, set repository variable PYPI_PACKAGE to
 # it, add a pypi environment with Trusted Publishing, and add a job here that
 # publishes the wheel already built below. Do not twine-upload from a laptop. The
-# CLI entry point stays `ramp` regardless of the PyPI name. The tag must match
+# `waive` command (and its `ramp` alias) stays regardless of the PyPI name. The tag must match
 # ramp.__version__ and CITATION.cff, or the job refuses.
 
 on:
@@ -57,4 +57,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "ramp ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            --title "Waive ${GITHUB_REF_NAME#v}" --notes-file notes.md
