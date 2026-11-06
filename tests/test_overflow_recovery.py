@@ -135,6 +135,49 @@ class TestRecovery:
         assert provider.turns == 4
 
 
+class TestTheReplySizeIsWhatOverflowed:
+    """A request now asks for the free room, and a count that ran low can make prompt
+    plus reply too big while the prompt alone fits. Compacting would cost the
+    conversation for nothing; asking for the reserve is free."""
+
+    REPLY_TOO_BIG = refusal(
+        400,
+        '{"object":"error","message":"This model\'s maximum context length is 100000 tokens. '
+        "However, you requested 110000 tokens (20000 in the messages, 90000 in the completion). "
+        'Please reduce the length of the messages or completion.","type":"BadRequestError"}',
+    )
+
+    async def test_it_retries_smaller_without_compacting(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, _ = harness
+        provider = ScriptedProvider(self.REPLY_TOO_BIG, text_turn("fits now"))
+        calls: list[str] = []
+
+        async def counting(system: str, transcript: str) -> str:
+            calls.append(transcript)
+            return await summarise(system, transcript)
+
+        loop = build(provider, compaction=CompactionEngine(summarizer=counting, threshold=0.85))
+        events = await run_turn(store, loop, "carry on", seed=seed())
+
+        done = complete(events)
+        assert done is not None and done.text == "fits now"
+        assert any("smaller one" in w for w in warnings(events)), warnings(events)
+        assert not calls, "the conversation was compacted for a reply-size refusal"
+        first, second = provider.requests[0]["max_tokens"], provider.requests[1]["max_tokens"]
+        assert second < first
+
+    def test_the_numbers_are_read_from_the_refusal(self) -> None:
+        from ramp.error.classifier import stated_prompt, stated_window
+
+        text = (
+            "This model's maximum context length is 100,000 tokens. However, you requested "
+            "110000 tokens (20000 in the messages, 90000 in the completion)."
+        )
+        assert stated_window(text) == 100_000
+        assert stated_prompt(text) == 20_000
+        assert stated_prompt("prompt is too long") is None
+
+
 class TestRateLimitThroughTheLoop:
     async def test_a_rate_limited_turn_waits_as_told_then_succeeds(self, harness) -> None:  # type: ignore[no-untyped-def]
         store, build, _ = harness

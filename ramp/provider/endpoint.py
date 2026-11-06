@@ -41,6 +41,10 @@ from ramp.util.log import get_logger
 
 log = get_logger(__name__)
 
+#: The reply size `probe_window` asks for: past any real window, so a server that checks
+#: limits refuses it and states its own.
+PROBE_MAX_TOKENS = 10_000_000
+
 __all__ = [
     "CHAT_PATH",
     "MODELS_PATH",
@@ -162,6 +166,47 @@ class Endpoint:
         if first is not None and first.status_code != 200:
             raise classify_status(first.status_code, first.text, self.name, first.headers)
         return []
+
+    async def probe_window(self, model: str) -> int | None:
+        """The context window, read from the server's refusal of an impossible reply.
+
+        For a server whose listing names no window. vLLM, SGLang, TGI and most hosted
+        OpenAI-compatible APIs check prompt plus `max_tokens` before generating and
+        refuse with "This model's maximum context length is N tokens", which states the
+        number. A server that does not check (llama.cpp caps the reply instead) starts
+        streaming, and the stream is closed at once, so it costs a token or two. Only
+        the OpenAI wire: the native ones list their windows. Never raises.
+        """
+        if self.wire.name != "openai":
+            return None
+        from ramp.error.classifier import stated_window
+
+        await self._refresh_auth()
+        url = self.wire.chat_url(self.url, model, stream=True)
+        encoded = encode_body({
+            "model": model,
+            "messages": [{"role": "user", "content": "."}],
+            "max_tokens": PROBE_MAX_TOKENS,
+            "stream": True,
+        })
+        try:
+            async with self._client.stream(
+                "POST",
+                url,
+                content=encoded,
+                headers=self._request_headers("POST", url, encoded),
+                timeout=httpx.Timeout(15.0, connect=3.0),
+            ) as response:
+                if response.status_code == 200:
+                    return None
+                text = (await response.aread()).decode("utf-8", errors="replace")
+        except httpx.HTTPError as exc:
+            log.debug("window probe on %s failed: %s", self.url, exc)
+            return None
+        window = stated_window(text)
+        if window is not None:
+            log.info("%s states a %s-token window for %s", self.url, f"{window:,}", model)
+        return window
 
     async def count_tokens(self, text: str, model: str) -> int | None:
         """Exact token count from the server, or None when unsupported.

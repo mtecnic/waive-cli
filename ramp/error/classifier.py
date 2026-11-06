@@ -79,6 +79,33 @@ def is_context_overflow(message: str) -> bool:
     return any(p.search(text) for p in OVERFLOW_PATTERNS)
 
 
+#: The window a refusal names, in the phrasings that state it. vLLM, SGLang and
+#: OpenRouter say "maximum context length is N tokens"; Mistral "model with N maximum
+#: context length"; Together "the model's context length (N)".
+_WINDOW_STATED = (
+    re.compile(r"maximum context length is ([\d,]+) tokens", re.IGNORECASE),
+    re.compile(r"model with ([\d,]+) maximum context length", re.IGNORECASE),
+    re.compile(r"context length (?:is only |of |\()([\d,]+)", re.IGNORECASE),
+)
+#: vLLM's split of what was asked for: "(96120 in the messages, 4000 in the completion)".
+_PROMPT_STATED = re.compile(r"\(([\d,]+) in the messages", re.IGNORECASE)
+
+
+def stated_window(message: str) -> int | None:
+    """The context window an overflow refusal states, when it states one."""
+    for pattern in _WINDOW_STATED:
+        match = pattern.search(message or "")
+        if match:
+            return int(match.group(1).replace(",", ""))
+    return None
+
+
+def stated_prompt(message: str) -> int | None:
+    """The prompt size an overflow refusal states, when it states one (vLLM does)."""
+    match = _PROMPT_STATED.search(message or "")
+    return int(match.group(1).replace(",", "")) if match else None
+
+
 def _retry_after(headers: Mapping[str, str] | None) -> float | None:
     """Seconds the server asked us to wait, from `retry-after-ms` or `Retry-After`
     (seconds or an HTTP date). Garbage is None; a past date is 0."""

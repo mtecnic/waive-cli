@@ -62,6 +62,8 @@ class DiscoveryResult:
     #: Whether requests running at once share that pool (vLLM; llama.cpp with a unified
     #: KV cache) or each has its own (llama.cpp with split slots).
     kv_pool_shared: bool = True
+    #: Why there is no pool figure, when there is none (`discovery.PoolReading`).
+    kv_pool_note: str = ""
 
     def age_seconds(self, now: float | None = None) -> float:
         return (now if now is not None else time.time()) - self.discovered_at
@@ -115,6 +117,7 @@ class DiscoveryResult:
                 prefill_tok_per_sec=dict(payload.get("prefill_tok_per_sec") or {}),
                 kv_pool_tokens=payload.get("kv_pool_tokens"),
                 kv_pool_shared=bool(payload.get("kv_pool_shared", True)),
+                kv_pool_note=str(payload.get("kv_pool_note") or ""),
             )
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("discarding malformed discovery cache entry: %s", exc)

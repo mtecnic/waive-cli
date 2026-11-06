@@ -7,6 +7,27 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Changed
+- A reply may use the room that is free. `max_tokens` used to be a quarter of the window
+  however empty the rest was, so a thinking model on a 65,536-token window was cut off at
+  16,384 tokens, reasoning included. The quarter is now only what compaction keeps free;
+  each request asks for the window minus the prompt minus a margin, up to 131,072 or
+  `model.max_response_tokens`. A refusal whose numbers show the prompt fits is retried with
+  the smaller size before anything is compacted.
+- The notes Waive adds to a conversation say "[Waive, not the user]".
+
+### Fixed
+- A reply cut off by the token limit before any tool call no longer ends the turn. The
+  model is told it ran out of room and goes on in smaller steps, twice at most.
+- A vLLM box whose `/metrics` lacks `kv_cache_size_tokens` is measured from
+  `num_gpu_blocks` × `block_size`, and one whose `/metrics` cannot be read keeps its full
+  `max_model_len` (vLLM guarantees one such request fits) divided among Waive's own
+  requests, instead of a flat 65,536.
+- A server whose model listing names no window is asked once with an impossible reply
+  size; vLLM, SGLang, TGI and most hosted APIs refuse it stating their window. TGI's
+  `/info` and SGLang's `/server_info` are read too. When nothing can be measured, the
+  65,536 notice says why.
+
 ## [0.4.0] - 2026-11-05
 
 ramp is now **Waive**, a local-first agentic coding harness. AUTO mode now asks only before

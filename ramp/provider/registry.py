@@ -388,6 +388,15 @@ class ProviderRegistry:
                 )
 
         override = configured.context_window if configured else None
+        if window is None and override is None and info is not None:
+            # Nothing listed a window. A server that checks limits up front states its
+            # window when refused an impossible reply size, without generating a token
+            # (`Endpoint.probe_window`). Remembered on the listing so it is asked once.
+            window = await endpoint.probe_window(model_id)
+            if window is not None:
+                info.context_window = window
+                if endpoint.wire.name == "openai" and endpoint.api_key is None:
+                    self._discovery.cache.store(result)
         measured = window is not None
 
         advertised = window if window is not None else FALLBACK_CONTEXT_WINDOW
@@ -462,10 +471,26 @@ class ProviderRegistry:
                     "Waive's requests at once"
                 )
             return advertised, ""
+        if result is not None and result.server == "vllm":
+            # vLLM will not start unless its cache holds one request of `max_model_len`
+            # ("max seq len ... is larger than the maximum number of tokens that can be
+            # stored in KV cache"), so an unread pool is still at least the advertised
+            # window. The flat cap threw that guarantee away: a 262,144-token box whose
+            # /metrics could not be read was held to 65,536.
+            sharers = self._sharers(provider_name)
+            if sharers <= 1:
+                return advertised, ""
+            return advertised // sharers, (
+                f"vLLM guarantees one {advertised:,}-token request fits its KV cache, "
+                f"shared by up to {sharers} of Waive's requests at once"
+            )
         if advertised > UNMEASURED_CAP:
+            why = result.kv_pool_note if result is not None and result.kv_pool_note else (
+                "the server does not report its KV cache size"
+            )
             return UNMEASURED_CAP, (
-                "the server does not report its KV cache size, so Waive stays at "
-                f"{UNMEASURED_CAP:,}; a per-provider context_window raises it"
+                f"{why}, so Waive stays at {UNMEASURED_CAP:,}; a per-provider "
+                "context_window raises it"
             )
         return advertised, ""
 

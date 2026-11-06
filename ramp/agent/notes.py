@@ -35,7 +35,7 @@ from ramp.session.message import Message, Role
 
 # Marked as ramp's own words. Without this the model reads it as the user speaking, and
 # a "you have 8 rounds left" note becomes something it apologises to the user about.
-PREFIX = "[ramp, not the user]"
+PREFIX = "[Waive, not the user]"
 
 
 # How many single-call rounds in a row before it is worth mentioning. Low enough to
@@ -141,6 +141,29 @@ def interrupted_message(calls: list[str]) -> Message:
             "status`, the process list) before relying on them or running them again."
         ),
         hidden=True,
+    )
+
+
+def cut_off_message(limit: int) -> Message:
+    """The model's reply hit the response limit before it did anything.
+
+    The turn used to end right there. A thinking model asked for something large spends
+    its whole reply planning, is cut off before its first tool call, and the user is
+    left with a warning and nothing written -- while the model was never told why it
+    stopped. A cut-off *tool call* already comes back as an error ("write the file in
+    parts"); this is the same lesson for a reply that never reached a tool call.
+
+    Sent to the model, unlike the ceiling notice: the whole point is that it reads it.
+    """
+    return Message(
+        role=Role.USER,
+        synthetic=True,
+        content=(
+            f"{PREFIX} Your last reply was cut off at the {limit:,}-token response "
+            "limit (reasoning included) before you did anything. Don't plan the whole "
+            "task in one reply: think briefly, then act. Make one tool call at a time, "
+            "and write a large file in parts."
+        ),
     )
 
 

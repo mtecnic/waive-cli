@@ -53,6 +53,7 @@ from ramp.agent.reasoning import (
     wants_thinking,
 )
 from ramp.context.builder import ContextBuilder
+from ramp.error.classifier import stated_prompt, stated_window
 from ramp.error.types import LLMError, LLMErrorKind, ToolError, ToolErrorKind
 from ramp.provider.endpoint import ChatRequest
 from ramp.provider.registry import ProviderRegistry, ResolvedModel
@@ -121,6 +122,12 @@ def _clock() -> str:
 #: until now nothing did -- one dropped connection ended the whole turn.
 MIDSTREAM_RETRIES = 2
 
+#: How many times in a row a turn goes on after a reply was cut off by the response
+#: limit before it made any tool call. Enough for a model to recover from one
+#: over-long plan once it is told; few enough that one which can never fit its answer
+#: does not spin. Counted from zero again after any reply that finishes.
+CUT_OFF_CONTINUES = 2
+
 
 @dataclass(slots=True)
 class TurnStats:
@@ -133,6 +140,8 @@ class TurnStats:
     # local count said would fit, history was compacted or trimmed, and the request
     # was sent again. A second refusal in the same turn is surfaced, not retried.
     overflow_recovered: bool = False
+    #: A refusal was answered by asking for the reserve instead of the free room.
+    room_shrunk: bool = False
     # Whether the current sample has yielded anything. Recovery never happens after
     # output started: splicing a second attempt onto delivered text is the bug the
     # retry policy's factory signature exists to prevent.
@@ -202,6 +211,8 @@ class AgentLoop:
     preflight: Callable[[], Awaitable[tuple[str, str] | None]] | None = None
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
+    #: The `max_tokens` the last request asked for, so a cut-off can name its limit.
+    _last_max_tokens: int = field(default=0, init=False, repr=False)
     _preflown: bool = field(default=False, init=False, repr=False)
     #: Model refs whose window has been reported to the user in this session.
     _windows_announced: set[str] = field(default_factory=set, init=False, repr=False)
@@ -443,6 +454,8 @@ class AgentLoop:
         # it dies with the turn; writing `self.max_iterations` would leak the extension
         # into every later turn of the session.
         budget = self.max_iterations
+        # Replies cut off before any tool call, in a row (`CUT_OFF_CONTINUES`).
+        cut_offs = 0
         # The first sample of a turn has to understand the request; after that it is
         # executing a plan, until something fails.
         step = Step.OPENING
@@ -558,7 +571,25 @@ class AgentLoop:
                     self._last_facts,
                 )
 
+            if not completion.truncated:
+                cut_offs = 0
             if not completion.tool_calls:
+                if completion.truncated and cut_offs < CUT_OFF_CONTINUES:
+                    # Not the end of the turn: the model ran out of room before it did
+                    # anything, and it is the one party that does not know. Tell it,
+                    # and let it try again in smaller steps.
+                    cut_offs += 1
+                    await self.store.add_message(
+                        session_id, notes.cut_off_message(self._last_max_tokens)
+                    )
+                    await actor.publish(
+                        ev.StatusEvent(
+                            f"{_clock()} · the reply was cut off by the token limit; "
+                            "asking for smaller steps",
+                            "warning",
+                        )
+                    )
+                    continue
                 final_text = completion.text
                 if completion.truncated:
                     # Same shape as the ceiling above: the model's words arrived as
@@ -656,7 +687,7 @@ class AgentLoop:
         never twice in a turn. Modelled on pi's one-shot overflow recovery.
         """
         try:
-            return await self._sample_resuming(actor, resolved, system, history, cancel, stats, note, step), history, usage
+            return await self._sample_resuming(actor, resolved, system, history, cancel, stats, note, step, usage), history, usage
         except LLMError as exc:
             if (
                 exc.kind is not LLMErrorKind.CONTEXT_OVERFLOW
@@ -664,6 +695,36 @@ class AgentLoop:
                 or stats.output_started
             ):
                 raise
+            # The prompt may fit and the reply size not: a server checks prompt plus
+            # `max_tokens` against its window, and the room is computed from a count
+            # that can run low. When the refusal's own numbers say the prompt fits with
+            # the reserve beside it, asking for the reserve costs nothing; compacting
+            # costs the conversation. So that first, once. Without those numbers there
+            # is no telling which half overflowed, and compaction stays the answer.
+            window = stated_window(str(exc))
+            prompt = stated_prompt(str(exc))
+            if (
+                not stats.room_shrunk
+                and self._last_max_tokens > usage.reserve
+                and window is not None
+                and prompt is not None
+                and prompt + usage.reserve <= window
+            ):
+                stats.room_shrunk = True
+                await actor.publish(
+                    ev.StatusEvent(
+                        "the endpoint refused the reply size; retrying with a smaller one",
+                        "warning",
+                    )
+                )
+                try:
+                    return await self._sample(
+                        actor, resolved, system, history, cancel, stats, note=note, step=step
+                    ), history, usage
+                except LLMError as again:
+                    if again.kind is not LLMErrorKind.CONTEXT_OVERFLOW or stats.output_started:
+                        raise
+                    exc = again
             stats.overflow_recovered = True
             await actor.publish(
                 ev.StatusEvent(
@@ -677,7 +738,7 @@ class AgentLoop:
             if not freed:
                 raise
         completion = await self._sample(
-            actor, resolved, system, history, cancel, stats, note=note, step=step
+            actor, resolved, system, history, cancel, stats, note=note, step=step, usage=usage
         )
         return completion, history, usage
 
@@ -691,12 +752,15 @@ class AgentLoop:
         stats: TurnStats,
         note: str,
         step: Step,
+        usage: Budget | None = None,
     ) -> Completion:
         """`_sample`, resampled when a retryable error kills the stream after output
         started. Before output, the fallback chain already retries and fails over."""
         while True:
             try:
-                return await self._sample(actor, resolved, system, history, cancel, stats, note=note, step=step)
+                return await self._sample(
+                    actor, resolved, system, history, cancel, stats, note=note, step=step, usage=usage
+                )
             except LLMError as exc:
                 if not (
                     stats.output_started
@@ -787,6 +851,7 @@ class AgentLoop:
         note: str = "",
         with_tools: bool = True,
         step: Step = Step.ROUTINE,
+        usage: Budget | None = None,
     ) -> Completion:
         # Images are carried through the store as marker lines and become real content
         # parts here, at the last possible moment. Doing it earlier would put a list in a
@@ -831,15 +896,23 @@ class AgentLoop:
             "tools": digest,
         }
 
+        # Always sent: with none, a server applied its own default, the entire remaining
+        # window, and at high effort that invited tens of thousands of tokens of reasoning
+        # cut off mid-answer. But no longer only the reserve: that held every reply to a
+        # quarter of the window however empty the rest was. The room this request leaves,
+        # never less than the reserve; a reply that still runs out is told so and goes on
+        # (`CUT_OFF_CONTINUES`), which is what bounds runaway reasoning now.
+        max_tokens = (
+            budgeting.response_room(usage, resolved.max_output, self.max_response_tokens)
+            if usage is not None
+            else self._response_ceiling(resolved)
+        )
+        self._last_max_tokens = max_tokens
         request = ChatRequest(
             model=resolved.model_id,
             messages=messages,
             tools=schemas or None,
-            # Asked for, not merely reserved. The budget has always set this much aside;
-            # the request never requested it, so the server applied its own default --
-            # the entire remaining window. At high effort that is an invitation to spend
-            # tens of thousands of tokens reasoning and then be cut off mid-answer.
-            max_tokens=self._response_ceiling(resolved),
+            max_tokens=max_tokens,
             extra=extra,
             session_id=actor.session_id,
         )

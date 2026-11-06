@@ -174,6 +174,56 @@ class TestTheCeilingFitsALongCodeWrite:
         assert asked == response_ceiling(loop.max_response_tokens or 262_144) or asked > 8192
 
 
+class TestTheRoomAReplyMayUse:
+    """The reserve is what compaction keeps free; what a request asks for is the room
+    actually left. Holding every reply to the reserve cut a thinking model off at
+    16,384 tokens on a 65,536 window with three quarters of it empty."""
+
+    @staticmethod
+    def budget(window: int, used: int, *, measured: bool = True):  # type: ignore[no-untyped-def]
+        from ramp.session.budget import Budget, response_ceiling
+
+        b = Budget(window=window, reserve=response_ceiling(window), measured=measured)
+        b.parts["messages"] = max(0, used - b.overhead)
+        return b
+
+    def test_an_empty_conversation_gets_most_of_the_window(self) -> None:
+        from ramp.session.budget import response_room
+
+        room = response_room(self.budget(65_536, 12_000))
+        assert room > 40_000, room
+        assert room + 12_000 < 65_536, "prompt plus reply must still fit the window"
+
+    def test_never_less_than_the_reserve(self) -> None:
+        from ramp.session.budget import response_ceiling, response_room
+
+        full = self.budget(65_536, 60_000)
+        assert response_room(full) == response_ceiling(65_536)
+
+    def test_bounded_on_a_huge_window(self) -> None:
+        from ramp.session.budget import RESPONSE_ROOM_CAP, response_room
+
+        assert response_room(self.budget(1_048_576, 10_000)) == RESPONSE_ROOM_CAP
+
+    def test_the_model_output_limit_wins(self) -> None:
+        from ramp.session.budget import response_room
+
+        assert response_room(self.budget(200_000, 10_000), max_output=8_192) == 8_192
+
+    def test_a_configured_ceiling_wins(self) -> None:
+        """`model.max_response_tokens` is the user's hard ceiling, both ways."""
+        from ramp.session.budget import response_room
+
+        assert response_room(self.budget(262_144, 10_000), configured=20_000) == 20_000
+
+    def test_an_estimated_count_keeps_a_wider_margin(self) -> None:
+        from ramp.session.budget import response_room
+
+        exact = response_room(self.budget(65_536, 12_000, measured=True))
+        guessed = response_room(self.budget(65_536, 12_000, measured=False))
+        assert guessed < exact
+
+
 class TestTheWindowIsAnnounced:
     """An unmeasured window and a small one were log lines only, and both change what
     the agent can do. They reach the user now, once."""

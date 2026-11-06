@@ -859,14 +859,20 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
 advertised window — but on a local box the advertised window is not the limit; the KV
-cache is, shared by every request running at once. Waive reads it: vLLM reports
-`kv_cache_size_tokens` on `/metrics`, llama.cpp its context pool on `/props` and
-`/slots`. The window is the advertised one, or the pool divided among Waive's own
-requests that can land on that box — main, the summariser, subagents — whichever is
-smaller, and the session says so when it is smaller. A box that reports neither stays
-at 65,536, once the fixed cap for every local box: on one whose cache holds 2,129,742
-tokens that spent a quarter of a 262,144 window and summarised a long turn every four
-minutes. `model.context_window_cap` is a hard cap if set, and a per-provider
+cache is, shared by every request running at once. Waive reads it: vLLM reports it on
+`/metrics` (`kv_cache_size_tokens`, or `num_gpu_blocks` × `block_size` on versions
+without that label), llama.cpp its context pool on `/props` and `/slots`, SGLang
+`max_total_num_tokens` on `/server_info` where present. The window is the advertised
+one, or the pool divided among Waive's own requests that can land on that box — main,
+the summariser, subagents — whichever is smaller, and the session says so when it is
+smaller. A vLLM whose `/metrics` cannot be read still counts as holding one full
+`max_model_len` request, because vLLM will not start otherwise. A listing that names no
+window at all is asked once with an impossible reply size, and servers that check
+limits (vLLM, SGLang, TGI, most hosted APIs) refuse it stating their window; TGI's
+`/info` is read too. Anything that reports none of this stays at 65,536 and the notice
+says why — "`/metrics` returned 404" — once the fixed cap for every local box: on one
+whose cache holds 2,129,742 tokens that spent a quarter of a 262,144 window and
+summarised a long turn every four minutes. `model.context_window_cap` is a hard cap if set, and a per-provider
 `context_window` overrides both. Hosted endpoints are never capped. Where a number had
 to be estimated the UI marks it with `~`. *Evidence:* `provider/discovery.py`
 (`measure_kv_pool`), `provider/registry.py`.
@@ -882,14 +888,20 @@ were counted in none of them, so an 85 % threshold on a 65k endpoint was really 
 at about 90 %. Estimating overshot the real payload by 42 %, and that slack came out of
 the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 
-**`max_tokens` is derived from the window** — from the budget's window, so the
-window above feeds it. A quarter of that, capped at 65,536 and at the model's own
-output limit when its provider reports one, and the same number the budget reserves — an accounting that reserves one figure
-while the request asks for another is fiction. It used to be floored at 16,384, which on
-an 8,192-token window reserved more than the window; below 64k Waive now says so instead.
-*Evidence:* across 5,949 recorded tool calls the largest `write_file` carried 38,762
-characters of arguments and the largest stored reasoning 86,066, and both come out of
-one completion budget. `session/budget.py`, `agent/loop.py`.
+**A reply may use the room that is free.** Two numbers, not one. The *reserve* —
+a quarter of the window, capped at 65,536 and at the model's own output limit — is what
+compaction keeps free, so every reply can count on it. What a request *asks for* is
+the room actually left: the window minus the prompt minus a margin (2 % for a measured
+count, 5 % for an estimate), never below the reserve and never above 131,072 or
+`model.max_response_tokens`. Holding every reply to the reserve cut a thinking model off
+at 16,384 tokens on a 65,536 window with three quarters of it empty. If a server still
+refuses the size and its refusal says the prompt alone fits, Waive asks again for the
+reserve before it compacts anything. A reply that is cut off before it makes a tool call
+no longer ends the turn: the model is told it ran out of room and goes on in smaller
+steps, twice at most. *Evidence:* across 5,949 recorded tool calls the largest
+`write_file` carried 38,762 characters of arguments and the largest stored reasoning
+86,066, and both come out of one completion budget. `session/budget.py`
+(`response_room`), `agent/loop.py`.
 
 **Retryable means retried, but failover comes first.** Trying the next endpoint costs
 nothing; only when every endpoint has refused, and at least one refused for a reason
