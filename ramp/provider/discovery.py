@@ -34,6 +34,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 
@@ -216,7 +217,13 @@ class AutoDiscovery:
                 error="answered /v1/models but serves none",
             )
         server = _guess_server(models)
-        pool, shared = await measure_kv_pool(client, url, server)
+        if server is None and not any(m.context_window for m in models):
+            window = await tgi_window(client, url)
+            if window:
+                server = "tgi"
+                for model in models:
+                    model.context_window = window
+        reading = await measure_kv_pool(client, url, server)
         return DiscoveryResult(
             address=url,
             healthy=True,
@@ -224,8 +231,9 @@ class AutoDiscovery:
             server=server,
             discovered_at=time.time(),
             latency_ms=round(latency, 1),
-            kv_pool_tokens=pool,
-            kv_pool_shared=shared,
+            kv_pool_tokens=reading.tokens,
+            kv_pool_shared=reading.shared,
+            kv_pool_note=reading.note,
         )
 
     async def refresh(self, address: str) -> DiscoveryResult:
@@ -424,50 +432,111 @@ class AutoDiscovery:
 _OWNERS = {"vllm": "vllm", "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp"}
 
 
-_VLLM_KV_TOKENS = re.compile(r'^vllm:cache_config_info\{[^}]*\bkv_cache_size_tokens="(\d+)"', re.M)
+#: One `vllm:cache_config_info` line's label set.
+_VLLM_CACHE_INFO = re.compile(r"^vllm:cache_config_info\{([^}]*)\}", re.M)
+_METRIC_LABEL = re.compile(r'(\w+)="([^"]*)"')
+
+
+class PoolReading(NamedTuple):
+    """What a server says about the KV cache its requests share.
+
+    ``note`` is why there is no number when there is none -- "`/metrics` returned 404"
+    -- so the window notice can name the cause instead of only the fallback.
+    """
+
+    tokens: int | None
+    shared: bool = True
+    note: str = ""
+
+
+def _vllm_pool(metrics: str) -> PoolReading:
+    """The pool from vLLM's `/metrics` text.
+
+    `kv_cache_size_tokens` where the version has it. Every version recorded so far also
+    labels `num_gpu_blocks` and `block_size` on the same line, and their product is the
+    pool to within a block (1,331 x 1,600 = 2,129,600 against 2,129,742 on the recorded
+    0.28 box) -- so a version without the first label still says the answer.
+    """
+    match = _VLLM_CACHE_INFO.search(metrics)
+    if not match:
+        return PoolReading(None, True, "`/metrics` has no vllm:cache_config_info")
+    labels = dict(_METRIC_LABEL.findall(match.group(1)))
+    with contextlib.suppress(ValueError):
+        if labels.get("kv_cache_size_tokens"):
+            return PoolReading(int(labels["kv_cache_size_tokens"]))
+        if labels.get("num_gpu_blocks") and labels.get("block_size"):
+            return PoolReading(int(labels["num_gpu_blocks"]) * int(labels["block_size"]))
+    return PoolReading(None, True, "vllm:cache_config_info carries no cache size")
 
 
 async def measure_kv_pool(
     client: httpx.AsyncClient, url: str, server: str | None
-) -> tuple[int | None, bool]:
+) -> PoolReading:
     """How many tokens of KV cache the server really has, and whether requests share it.
 
     The advertised window is what one request may ask for, not what the GPU can hold
     once other requests are running. ramp used to stand in a flat 65,536 cap for that
     unknown -- safe, and on a box whose cache holds 2,129,742 tokens (eight full
     262,144-token requests at once, measured) it threw three quarters of the window
-    away and summarised a long turn every four minutes. Both servers that matter say
-    the real number; this reads it. Never raises: a server that does not answer is a
-    server that did not say, and the caller keeps its fallback.
+    away and summarised a long turn every four minutes. Never raises: a server that
+    does not answer is a server that did not say, and the caller keeps its fallback.
 
-    - vLLM: `kv_cache_size_tokens` on the `vllm:cache_config_info` metric, one pool
-      shared by every running request.
+    - vLLM: `vllm:cache_config_info` on `/metrics` (`_vllm_pool`), one pool shared by
+      every running request.
     - llama.cpp: `/slots` gives each slot's context. Slots that each report the whole
       `n_ctx` share one unified pool; slots whose contexts add up to `n_ctx` are split,
       each its own.
+    - Anything else: SGLang's `/server_info` is read for `max_total_num_tokens`, its KV
+      pool, when it is there -- the field is not in SGLang's documented response, so
+      its absence is ordinary and costs one 404.
     """
     try:
         if server == "vllm":
             response = await client.get(f"{url}/metrics")
-            match = _VLLM_KV_TOKENS.search(response.text) if response.status_code == 200 else None
-            return (int(match.group(1)), True) if match else (None, True)
+            if response.status_code != 200:
+                return PoolReading(None, True, f"`/metrics` returned {response.status_code}")
+            return _vllm_pool(response.text)
         if server == "llama.cpp":
             props = (await client.get(f"{url}/props")).json()
             total = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
             slots_response = await client.get(f"{url}/slots")
             slots = slots_response.json() if slots_response.status_code == 200 else None
             if not total:
-                return None, True
+                return PoolReading(None, True, "`/props` reports no n_ctx")
             if not isinstance(slots, list) or not slots:
                 # `/slots` can be switched off; one slot is unambiguous without it.
-                return (total, True) if props.get("total_slots") == 1 else (None, True)
+                if props.get("total_slots") == 1:
+                    return PoolReading(total)
+                return PoolReading(None, True, "`/slots` is off and there is more than one slot")
             per_slot = [int(s.get("n_ctx") or 0) for s in slots if isinstance(s, dict)]
             if per_slot and all(n == total for n in per_slot):
-                return total, True
-            return (max(per_slot), False) if per_slot else (None, True)
+                return PoolReading(total)
+            return PoolReading(max(per_slot), False) if per_slot else PoolReading(None)
+        response = await client.get(f"{url}/server_info")
+        if response.status_code == 200:
+            info = response.json()
+            tokens = info.get("max_total_num_tokens") if isinstance(info, dict) else None
+            if isinstance(tokens, int) and tokens > 0:
+                return PoolReading(tokens)
     except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
         log.debug("could not read KV capacity from %s: %s", url, exc)
-    return None, True
+        return PoolReading(None, True, f"could not read the cache size ({type(exc).__name__})")
+    return PoolReading(None, True, "the server reports no cache size")
+
+
+async def tgi_window(client: httpx.AsyncClient, url: str) -> int | None:
+    """Text Generation Inference's per-request window: `max_total_tokens` on `/info`,
+    which its OpenAPI schema lists as required. Used only when `/v1/models` named none."""
+    try:
+        response = await client.get(f"{url}/info")
+        if response.status_code != 200:
+            return None
+        info = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.debug("no /info on %s: %s", url, exc)
+        return None
+    total = info.get("max_total_tokens") if isinstance(info, dict) else None
+    return total if isinstance(total, int) and total > 0 else None
 
 
 def _guess_server(models: Sequence[ModelInfo]) -> str | None:

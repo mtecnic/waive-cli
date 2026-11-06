@@ -11,6 +11,7 @@ import asyncio
 import re
 from pathlib import Path
 
+from ramp.agent.loop import CUT_OFF_CONTINUES
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
 from ramp.session.message import Role
@@ -417,13 +418,76 @@ class TestIterationLimit:
             + chunk({}, finish="length")  # what the server says when it ran out of room
             + "data: [DONE]\n\n"
         ).encode()
-        provider = ScriptedProvider(cut_off)
+        # One more than the turn goes on for, so the turn really ends cut off.
+        provider = ScriptedProvider(*[cut_off] * (CUT_OFF_CONTINUES + 1))
         events = await run_turn(store, build(provider), "write something long")
 
         status = [e for e in events if isinstance(e, ev.StatusEvent)]
-        assert any("cut off by the token limit" in e.text for e in status), (
+        assert any("raise model.max_response_tokens" in e.text for e in status), (
             f"truncation was never announced: {[e.text for e in status]}"
         )
+
+    async def test_a_reply_cut_off_before_acting_goes_on(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """Seen live: a thinking model asked for a whole game spent its reply planning,
+        was cut off before its first tool call, and the turn simply ended -- nothing
+        written, and the model never told why. Now it is told, and goes on."""
+        store, build, workspace = harness
+        from tests.scripted import chunk
+
+        planning = (
+            chunk({"role": "assistant", "content": ""})
+            + chunk({"content": "First I will design the whole game in detail"})
+            + chunk({}, finish="length")
+            + "data: [DONE]\n\n"
+        ).encode()
+        provider = ScriptedProvider(
+            planning,
+            tool_turn(("c1", "write_file", {"path": "index.html", "content": "<html></html>"})),
+            text_turn("Started with index.html."),
+        )
+        events = await run_turn(store, build(provider), "build a card game")
+
+        assert (workspace / "index.html").exists(), "the turn ended before the model acted"
+        complete = next(e for e in events if isinstance(e, ev.TurnComplete))
+        assert complete.text == "Started with index.html."
+        status = [e.text for e in events if isinstance(e, ev.StatusEvent)]
+        assert any("asking for smaller steps" in t for t in status), status
+        assert not any("raise model.max_response_tokens" in t for t in status)
+
+        stored = await store.get_messages("s1")
+        notes_sent = [m for m in stored if "cut off at the" in m.content]
+        assert len(notes_sent) == 1
+        # Sent to the model, not hidden like the ceiling notice: it is for the model.
+        second = provider.requests[1]["messages"]
+        assert any("cut off at the" in str(m.get("content")) for m in second)
+
+    async def test_cut_offs_stop_after_the_limit(self, harness) -> None:  # type: ignore[no-untyped-def]
+        store, build, _workspace = harness
+        from tests.scripted import chunk
+
+        cut_off = (
+            chunk({"role": "assistant", "content": ""})
+            + chunk({"content": "still planning"})
+            + chunk({}, finish="length")
+            + "data: [DONE]\n\n"
+        ).encode()
+        provider = ScriptedProvider(*[cut_off] * (CUT_OFF_CONTINUES + 3))
+        await run_turn(store, build(provider), "write something long")
+
+        assert provider.turns == CUT_OFF_CONTINUES + 1
+        stored = await store.get_messages("s1")
+        assert len([m for m in stored if "cut off at the" in m.content]) == CUT_OFF_CONTINUES
+
+    async def test_a_reply_may_use_the_room_that_is_free(self, harness) -> None:  # type: ignore[no-untyped-def]
+        """The reserve is a floor, not the ceiling: on a 100,000-token window with a
+        near-empty conversation the request asks for far more than a quarter of it."""
+        store, build, _workspace = harness
+        provider = ScriptedProvider(text_turn("ok"))
+        await run_turn(store, build(provider), "hi")
+
+        asked = provider.requests[0]["max_tokens"]
+        assert asked > 100_000 // 4, f"still held to the reserve: {asked}"
+        assert asked < 100_000
 
     async def test_the_extension_line_carries_the_local_time(self, harness) -> None:  # type: ignore[no-untyped-def]
         """A long turn extends itself repeatedly and leaves one of these each time.

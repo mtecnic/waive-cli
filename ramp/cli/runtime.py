@@ -339,7 +339,7 @@ SUBAGENT_STOP_GRACE = 15.0
 
 #: What a subagent that ran out of time is asked, once, with no tools.
 FINAL_WORD_PROMPT = (
-    "[ramp, not the user] Time is up for this task. Do not call any tools. Report now, "
+    "[Waive, not the user] Time is up for this task. Do not call any tools. Report now, "
     "in at most 250 words: the answer as far as you got it, with file paths and line "
     "numbers, and the paths of any files you wrote into the scratch directory -- the "
     "detail belongs in those files, not here."

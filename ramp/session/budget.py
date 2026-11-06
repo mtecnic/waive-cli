@@ -94,6 +94,42 @@ def response_ceiling(window: int, max_output: int | None = None) -> int:
     return ceiling
 
 
+#: The most one request asks for, however much is free. A 1M-token hosted window with an
+#: empty conversation would otherwise ask for nearly all of it.
+RESPONSE_ROOM_CAP = 131_072
+
+
+def response_room(
+    budget: Budget, max_output: int | None = None, configured: int = 0
+) -> int:
+    """How many tokens to ask for: the room this request actually leaves, never less
+    than the reserve.
+
+    The reserve (`response_ceiling`) is what compaction keeps free, so it is the floor
+    every request can count on. It used to be the ceiling as well: a reply on a
+    65,536-token window got 16,384 tokens, reasoning included, with three quarters of
+    the window empty -- and a thinking model asked for something large spent all of it
+    planning and was cut off before it wrote a line. What is free is free; asking for
+    it costs nothing on a server that allocates as it generates.
+
+    The margin covers a count that came out low: 2% of the window plus the template
+    overhead when the count is the server's own, 5% when it is an estimate. A server
+    that still refuses is handled by the overflow recovery like any other refusal.
+    ``configured`` is `model.max_response_tokens`, the user's hard ceiling, and wins.
+    """
+    if configured > 0:
+        return configured
+    share = 50 if budget.measured else 20
+    margin = budget.window // share + TEMPLATE_OVERHEAD
+    room = budget.window - budget.used - margin
+    room = min(room, RESPONSE_ROOM_CAP)
+    floor = budget.reserve
+    if max_output:
+        room = min(room, max_output)
+        floor = min(floor, max_output)
+    return max(room, floor)
+
+
 def small_window(window: int) -> bool:
     """Whether a derived ceiling here is below what a large tool call has needed."""
     return 0 < window // RESPONSE_SHARE < RESPONSE_FLOOR

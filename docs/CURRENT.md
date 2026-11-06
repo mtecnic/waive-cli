@@ -2268,3 +2268,37 @@ Known limit: strays are found by session id, so a process that calls `setsid` it
 not listed. Rendering was checked by screenshot at 80, 140 and 200 columns: the first
 render showed long commands wrapping onto a second row and the title scrolled off the
 top, neither visible in the code.
+
+## A reply gets the room that is free (2026-11-06)
+
+A field report: Qwen3.8-27B (thinking) on a vLLM box with a 262,144 `max_model_len`, asked
+for a complete three.js game in AUTO mode. The turn ended after one reply, "cut off by the
+token limit", with nothing written. Three limits stacked:
+
+- **The window was 65,536.** `/metrics` did not yield `kv_cache_size_tokens`, so the flat
+  `UNMEASURED_CAP` applied, and the notice could not say why. Now `_vllm_pool` falls back
+  to `num_gpu_blocks` × `block_size` (labelled on the same line in every version
+  recorded); a vLLM whose pool cannot be read still holds one `max_model_len` request,
+  which vLLM checks at startup, so `_ceiling` divides the advertised window among Waive's
+  own requests instead of capping it; and `PoolReading.note` names the cause when nothing
+  can be read. A listing with no window is asked once with `max_tokens` of ten million
+  (`Endpoint.probe_window`): servers that check limits refuse and state the window, and
+  one that does not is cut off after its first chunk. TGI's `/info` `max_total_tokens` is
+  read when `/v1/models` names nothing; SGLang's `/server_info` is read for
+  `max_total_num_tokens`, which its documented response does not promise, so absence is
+  ordinary. Ollama's documented `/api/ps` carries no context length and LM Studio's docs
+  could not be reached, so neither has dedicated code: both go through the probe.
+- **A reply got a quarter of the window, reasoning included** -- 16,384 here. One number
+  was both what compaction keeps free and what each request asked for. Split:
+  `Budget.reserve` is unchanged, and `budget.response_room` asks for the window minus the
+  prompt minus a margin, never below the reserve, capped at 131,072 and by
+  `model.max_response_tokens`. A refusal whose own numbers (`stated_window`,
+  `stated_prompt`) show the prompt fits is retried at the reserve before compaction.
+- **A reply cut off before any tool call ended the turn.** A cut-off tool call already
+  came back as an error; a cut-off plan did not. `notes.cut_off_message` tells the model
+  and the loop goes on, `CUT_OFF_CONTINUES` (2) times in a row at most. That, not a
+  small `max_tokens`, is what bounds runaway reasoning now.
+
+Known limit: the probe's refusal patterns are vLLM's (recorded), Mistral's and Together's
+phrasings from `OVERFLOW_PATTERNS`; a server that refuses without stating a number keeps
+the fallback.

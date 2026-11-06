@@ -531,7 +531,7 @@ def render_transcript(messages: list[Message]) -> str:
 #: Said where the cost of a summary lands, after it. Not before: told a limit was near,
 #: the model stopped working and tidied up, so nothing ever says one is coming.
 SCRATCH_REMINDER = (
-    "[ramp, not the user] File contents read before this point were dropped by the "
+    "[Waive, not the user] File contents read before this point were dropped by the "
     "summary, and re-reading costs a step each time. Your scratch directory, {scratch}, "
     "survives every summary: keep working notes there -- what each file holds and where, "
     "decisions, what is left -- and read them back instead of re-reading the files."
