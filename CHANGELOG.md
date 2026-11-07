@@ -7,32 +7,12 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
-### Changed
-- A reply may use the room that is free. `max_tokens` used to be a quarter of the window
-  however empty the rest was, so a thinking model on a 65,536-token window was cut off at
-  16,384 tokens, reasoning included. The quarter is now only what compaction keeps free;
-  each request asks for the window minus the prompt minus a margin, up to 131,072 or
-  `model.max_response_tokens`. A refusal whose numbers show the prompt fits is retried with
-  the smaller size before anything is compacted.
-- The notes Waive adds to a conversation say "[Waive, not the user]".
-
-### Fixed
-- A reply cut off by the token limit before any tool call no longer ends the turn. The
-  model is told it ran out of room and goes on in smaller steps, twice at most.
-- A vLLM box whose `/metrics` lacks `kv_cache_size_tokens` is measured from
-  `num_gpu_blocks` × `block_size`, and one whose `/metrics` cannot be read keeps its full
-  `max_model_len` (vLLM guarantees one such request fits) divided among Waive's own
-  requests, instead of a flat 65,536.
-- A server whose model listing names no window is asked once with an impossible reply
-  size; vLLM, SGLang, TGI and most hosted APIs refuse it stating their window. TGI's
-  `/info` and SGLang's `/server_info` are read too. When nothing can be measured, the
-  65,536 notice says why.
-
-## [0.4.0] - 2026-11-05
+## [0.4.0] - 2026-11-07
 
 ramp is now **Waive**, a local-first agentic coding harness. AUTO mode now asks only before
 catastrophic commands, the model's shell runs in an OS sandbox, and the same runtime is reachable
-headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Action.
+headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Action. Replies may use
+the free window, and a reply cut off while planning no longer ends the turn.
 
 ### Changed
 - **ramp is now Waive.** The command is `waive` (`waive tui`, `waive run`, …), and every
@@ -46,6 +26,13 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   surfaces up front: the terminal agent, the headless runner, the SDK and the editor server.
 - The TUI's opening card draws a WAIVE wordmark, with "A local-first agentic coding
   harness" beside it in place of the old backronym.
+- A reply may use the room that is free. `max_tokens` used to be a quarter of the window
+  however empty the rest was, so a thinking model on a 65,536-token window was cut off at
+  16,384 tokens, reasoning included. The quarter is now only what compaction keeps free;
+  each request asks for the window minus the prompt minus a margin, up to 131,072 or
+  `model.max_response_tokens`. A refusal whose numbers show the prompt fits is retried with
+  the smaller size before anything is compacted.
+- The notes Waive adds to a conversation say "[Waive, not the user]".
 
 ### Added
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
@@ -53,13 +40,13 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
 - A versioned event stream: `schema_version` on the opening `session` line, `seq` and
   `ts` on every line, an explicit field list per event type (a dataclass field no
   longer becomes public by existing), and `docs/EVENTS.md`, which a test holds to the
-  code. `ramp goal --json` streams `goal_turn` lines and a closing `summary`.
+  code. `waive goal --json` streams `goal_turn` lines and a closing `summary`.
 - `ramp.testing.scripted`: the scripted model server the tests use, importable.
-- Plugins: `ramp plugins add | list | update | enable | disable | remove`. A plugin is a
+- Plugins: `waive plugins add | list | update | enable | disable | remove`. A plugin is a
   repository with `ramp-plugin.yaml` bringing skills, hooks and MCP servers; the skill
   guard scans every skill and every command it would run before install, high findings
   stop it without `--force`, and installs are pinned to their commit. Loaded as user
-  configuration and listed in `ramp doctor`.
+  configuration and listed in `waive doctor`.
 - `permission.reviewer: veto | advise`: a reviewer model (`permission.reviewer_model`,
   else the mechanical role) reads each flagged command AUTO would run unasked, with
   the task's prompt, and may refuse it (`reviewer_veto` in the audit) or only record
@@ -87,16 +74,16 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   answers definition, references, rename (WorkspaceEdit applied through the normal
   write path), and the new `hover` and `symbols` actions -- which Python answers too,
   through jedi. `diagnostics` reports the server's errors for the files it names.
-- `ramp acp`: the Agent Client Protocol on stdio, for Zed, JetBrains and VS Code ACP
+- `waive acp`: the Agent Client Protocol on stdio, for Zed, JetBrains and VS Code ACP
   clients -- sessions (new and load, with history replayed), streamed message and
   thought chunks, tool calls with kind and location, the todo list as a plan,
-  permission questions as `session/request_permission`, and cancellation. `ramp serve
+  permission questions as `session/request_permission`, and cancellation. `waive serve
   --socket PATH` speaks it on a Unix socket.
-- `ramp review`: a read-only (plan-mode) review of `git diff --merge-base BASE` by the
+- `waive review`: a read-only (plan-mode) review of `git diff --merge-base BASE` by the
   local model, answered as JSON that is validated before it is printed (`--json`) or
   posted as one GitHub review with inline comments (`--post`, through `gh`);
   `--fail-on` gates CI on severity.
-- `ramp fix-ci --log FILE [--until CMD]`: a run that starts from a failing CI log.
+- `waive fix-ci --log FILE [--until CMD]`: a run that starts from a failing CI log.
 - `action.yml`: a GitHub Action for `run`, `review` and `fix-ci`, with outcome, text
   and files-changed outputs (`docs/github-action.md`).
 - `sandbox.network: allowlist` (bubblewrap): each command gets its own network
@@ -141,7 +128,7 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   secret-tier paths and workspace `.env` files are hidden; `.git/config` and
   `.git/hooks` are read-only. Host pids and the network are shared, so background
   servers, `kill`, listener detection and installs work as before. With no backend
-  available ramp runs as before and says so in `ramp doctor` and the session status
+  available ramp runs as before and says so in `waive doctor` and the session status
   (a warning in AUTO); a backend named explicitly that cannot run is an error at
   startup. A command that fails against the walls is told where it may write.
 - `sandbox.backend: container` runs every command in one long-lived docker/podman
@@ -171,9 +158,19 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
 - `permission.remember_mode` reopens the TUI in the last mode chosen for a workspace.
 
 ### Fixed
+- A reply cut off by the token limit before any tool call no longer ends the turn. The
+  model is told it ran out of room and goes on in smaller steps, twice at most.
+- A vLLM box whose `/metrics` lacks `kv_cache_size_tokens` is measured from
+  `num_gpu_blocks` × `block_size`, and one whose `/metrics` cannot be read keeps its full
+  `max_model_len` (vLLM guarantees one such request fits) divided among Waive's own
+  requests, instead of a flat 65,536.
+- A server whose model listing names no window is asked once with an impossible reply
+  size; vLLM, SGLang, TGI and most hosted APIs refuse it stating their window. TGI's
+  `/info` and SGLang's `/server_info` are read too. When nothing can be measured, the
+  65,536 notice says why.
 - "Always this" on an MCP tool call stored a blanket `bash` grant that let every
   unflagged terminal command through unasked; MCP grants are keyed `mcp:<server>/<tool>`.
-- `ramp tui --plan` set plan mode without its preset; it goes through `enter_plan`.
+- `waive tui --plan` set plan mode without its preset; it goes through `enter_plan`.
 - A stream that dies after output began is resampled (twice at most) instead of ending
   the turn; the provider chain credits an endpoint at a finished answer, not its first
   token, so one that keeps failing mid-stream is cooled down.
@@ -236,7 +233,7 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   keep every tool on a small window.
 - The release workflow records how a future PyPI name is wired (repository variable
   `PYPI_PACKAGE`, Trusted Publishing). Nothing is uploaded. The name `ramp` is taken.
-- `ramp scan` on macOS (and Linux without iproute2) reads `arp -an` and `ifconfig`
+- `waive scan` on macOS (and Linux without iproute2) reads `arp -an` and `ifconfig`
   for the neighbour table and prefix lengths, instead of falling back to a guessed /24
   and an empty neighbour list. Virtual interfaces (`utun`, `bridge`, `awdl`) stay out
   of the sweep, as docker bridges already did.
@@ -261,7 +258,7 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   browser still offered the tool and every call failed the same way.
 - `web_search` and `web_fetch` leave the schema when `web.enabled` is false or
   `web.consent` is deny. Unset consent still offers them so the first call can ask.
-  `ramp tools` now lists what a session would see.
+  `waive tools` now lists what a session would see.
 - `skill` and `web_fetch` spill at `tool.max_result_chars`. They used the 32,000
   constant and ignored the config key; the registry and `terminal` already honoured
   it.
@@ -359,7 +356,7 @@ headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Acti
   too much. Discovery now reads the real pool -- vLLM's `kv_cache_size_tokens` on
   `/metrics`, llama.cpp's on `/props` and `/slots` -- and the window is the advertised
   one or the pool shared among ramp's own requests on that box, whichever is smaller.
-  The session and `ramp doctor` say when and why it is smaller. A box that reports
+  The session and `waive doctor` say when and why it is smaller. A box that reports
   neither keeps 65,536. `model.context_window_cap` now defaults to unset (measure); a
   number set explicitly is still a hard cap.
 - Pre-launch housekeeping: module headers, README and docs wording, a refreshed skill
