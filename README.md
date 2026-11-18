@@ -42,7 +42,7 @@ waive tui      # start working
 |---|---|
 | 🏠 **Local-first, not local-tolerated** | Built day to day against a LAN of vLLM boxes and a llama.cpp host, with a 27B model and a 262k window as the primary. `waive setup` reads your network's neighbour table, finds the OpenAI-compatible servers in under a second, benchmarks each model briefly, and proposes which one drives, which one runs subagents and which one summarises. |
 | ⌨️ **The workflow you already know** | A real TUI with markdown, collapsible tool output and diffs; slash commands; plan mode; shift+tab to step through autonomy modes; `@screenshot.png` in a prompt; hooks (Claude Code's `settings.json` ones too); MCP servers; skills; plugins. Or drive it from Zed, JetBrains or VS Code over the Agent Client Protocol (`waive acp`), from Python (`ramp.sdk`), or from a GitHub Action. It reads the `AGENTS.md`, `CLAUDE.md` or `.cursorrules` your repo already has (and a `CLAUDE.local.md` beside it), and the skills already in `~/.claude/skills`. |
-| 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. Readers can run on a different box from the main model, and each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. |
+| 🌳 **Subagents that can't trample each other** | Hand out up to a dozen questions in one call; three run at once by default and the rest queue. With `background: true` the orchestrator keeps working while they run, and each result reaches it as a message when it lands — or wakes it if it was idle. Readers can run on a different box from the main model, and Waive says so when they end up on the main model instead. Each writer works in its own git worktree seeded from your working tree, whose diff comes back as a patch. Type while it works and your message reaches the agent at its next step. |
 | ⏪ **Checkpoints on every turn** | Before the first tool call of a turn that could change anything, Waive snapshots your git tree, and `waive undo` puts the files back. |
 | 📏 **Honest about context** | Local windows are finite and Waive treats them that way: token counts come from the server's own tokenizer, room for the answer is reserved up front, and history is compacted and then trimmed rather than knowingly sending a request that overflows. |
 | 🔁 **Fails over instead of falling over** | Every role is an ordered chain of models across boxes, and a dead endpoint costs one slow request rather than every request. Hosted providers slot in as a fallback or a primary: eight have one-word presets, and Vertex and Bedrock take a URL and an `--api`. |
@@ -153,11 +153,11 @@ POSIX terminal.
 
 ## What's in the box
 
-- **Edits code with 22 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
+- **Edits code with 23 built-in tools.** `read_file`, `write_file`, `delete_file`, `patch`,
   `search_files`, `list_dir`, `terminal`, `process`, `diagnostics`, `todo`, `memory`,
-  `session_search`, `skill`, `skill_write`, `delegate`, `exit_plan`, `web_search`,
+  `session_search`, `skill`, `skill_write`, `delegate`, `tasks`, `exit_plan`, `web_search`,
   `web_fetch`, `browser`, `code_intel`, `ask_user`, `mcp_resources`. `waive tools` lists the 18 offered
-  without a session attached; `delegate` is withheld from subagents, `ask_user` from
+  without a session attached; `delegate` and `tasks` are withheld from subagents, `ask_user` from
   unattended runs, `exit_plan` appears in plan mode, and `mcp_resources` only when a
   connected MCP server offers resources or prompts. MCP servers add theirs on top,
   connected in the background — a slow one delays the first request by at most
@@ -616,7 +616,7 @@ the version.
 | `waive checkpoints` | List checkpoints Waive has taken | `waive checkpoints --limit 5` |
 | `waive undo` | Roll the tree back to a checkpoint | `waive undo --dry-run` |
 | `waive audit` | Every permission decision a session caused | `waive audit --denied` |
-| `waive usage` | Tokens and requests per model, day or session | `waive usage --since 7d --by model` |
+| `waive usage` | Tokens and requests per model, day, session or role; `--delegations` counts delegate calls | `waive usage --since 7d --by role` |
 | `waive friction` | What the harness refused, broke or dead-ended on | `waive friction --since 7d` |
 | `waive profiles` | List the profiles that exist | `waive profiles` |
 | `waive trust` | Allow a project's `.ramp.yaml` to act | `waive trust --show` |
@@ -708,6 +708,7 @@ current profile.
 | `/compact` | `/compact` | Summarise history now |
 | `/clear` | `/clear` | Start a fresh session (ctrl+l) |
 | `/init` | `/init [notes] \| /init write` | Draft a project instruction file for this repo |
+| `/tasks` | `/tasks [cancel <id ...\|all>]` | Background subagents, and stopping them |
 | `/sessions` | `/sessions` | Recent sessions |
 | `/archive` | `/archive [on\|off\|simple\|advanced]` | Mirror conversations to a git repo |
 | `/search` | `/search [--here] <words>` | Find things said in earlier sessions |

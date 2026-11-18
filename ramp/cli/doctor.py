@@ -158,6 +158,14 @@ def check_sandbox(runtime: Runtime) -> list[Check]:
     return [Check("warn", "sandbox", reason)]
 
 
+def check_subagents(runtime: Runtime) -> list[Check]:
+    """Whether subagents really run somewhere other than the main model."""
+    note = runtime.subagent_routing_note() if hasattr(runtime, "subagent_routing_note") else None
+    if note is None:
+        return [Check("ok", "subagents", runtime.config.model.primary("subagent") or "not set")]
+    return [Check("warn", "subagents", note)]
+
+
 def check_plugins(runtime: Runtime) -> list[Check]:
     """What each enabled plugin adds -- a plugin is code the user chose to run."""
     from ramp.cli.runtime import _plugins
@@ -177,7 +185,10 @@ def check_plugins(runtime: Runtime) -> list[Check]:
 
 
 async def diagnose(runtime: Runtime, *, probe: bool = True) -> list[Check]:
-    checks = [*check_platform(), *check_config(runtime), *check_sandbox(runtime), *check_plugins(runtime)]
+    checks = [
+        *check_platform(), *check_config(runtime), *check_sandbox(runtime),
+        *check_subagents(runtime), *check_plugins(runtime),
+    ]
 
     if not runtime.config.providers:
         checks.append(Check(

@@ -1645,13 +1645,46 @@ async def _friction(since: str, as_json: bool) -> None:
 @app.command("usage")
 def usage_command(
     since: Annotated[str, typer.Option("--since", help="Window: 24h, 7d, 30d, or all")] = "7d",
-    by: Annotated[str, typer.Option("--by", help="model | day | session")] = "model",
+    by: Annotated[str, typer.Option("--by", help="model | day | session | role")] = "model",
     as_json: Annotated[bool, typer.Option("--json", help="One JSON object per line")] = False,
+    delegations: Annotated[
+        bool, typer.Option("--delegations", help="Count delegate calls and subagents per day")
+    ] = False,
 ) -> None:
-    """Tokens and requests per model, day or session, from every completion recorded."""
-    if by not in ("model", "day", "session"):
-        raise typer.BadParameter("--by is model, day or session")
+    """Tokens and requests per model, day, session or role, from every completion
+    recorded. `--by role` shows which model served the main agent and which served
+    its subagents; `--delegations` counts how often it delegated."""
+    if by not in ("model", "day", "session", "role"):
+        raise typer.BadParameter("--by is model, day, session or role")
+    if delegations:
+        _run(_delegations(since, as_json))
+        return
     _run(_usage(since, by, as_json))
+
+
+async def _delegations(since: str, as_json: bool) -> None:
+    runtime = await Runtime.create()
+    try:
+        rows = await runtime.store.delegation_rollup(since=_since(since))
+    finally:
+        await runtime.aclose()
+    if as_json:
+        for row in rows:
+            _emit_json(asdict(row))
+        return
+    if not rows:
+        console.print(f"[dim]no delegations recorded in the last {since}[/]")
+        return
+    table = Table(show_header=True, header_style="bold", box=None)
+    for column in ("day", "calls", "subagents", "background", "writing"):
+        table.add_column(column, justify="left" if column == "day" else "right")
+    for row in rows:
+        table.add_row(row.day, str(row.calls), str(row.subagents), str(row.background), str(row.writing))
+    table.add_row(
+        "[bold]total[/]",
+        *(str(sum(getattr(r, f) for r in rows)) for f in ("calls", "subagents", "background", "writing")),
+    )
+    console.print(table)
 
 
 def _since(window: str) -> datetime | None:

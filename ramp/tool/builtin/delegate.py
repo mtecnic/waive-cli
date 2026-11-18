@@ -63,6 +63,16 @@ class DelegateInput(BaseModel):
             "e.g. 'python -m pytest -q tests/test_x.py'. Decides which attempt lands."
         ),
     )
+    background: bool = Field(
+        default=False,
+        description=(
+            "Start the subagents and return at once instead of waiting for them. Use it "
+            "when you have other work to do meanwhile: carry on, and each result is "
+            "delivered to you as a message when it finishes (or check with `tasks`). A "
+            "writer's changes are applied when its result is delivered. Leave it off "
+            "when your very next step needs the answer."
+        ),
+    )
 
     @field_validator("goals", mode="before")
     @classmethod
@@ -134,12 +144,39 @@ class DelegateTool(ToolBase[DelegateInput]):
             )
 
         if args.attempts > 1:
+            if args.background:
+                raise ToolError(
+                    ToolErrorKind.INVALID_ARGS,
+                    "attempts > 1 runs in the foreground: the attempts are compared "
+                    "before any lands. Drop `background`, or use one attempt.",
+                )
             return await _best_of(args, goals, delegator, context)
 
-        results = await delegator.delegate_all(
-            [DelegationTask(goal=g, context=args.context, write=args.write, check=args.check) for g in goals],
-            cancel=context.cancel,
-        )
+        tasks = [
+            DelegationTask(goal=g, context=args.context, write=args.write, check=args.check)
+            for g in goals
+        ]
+        background = getattr(context, "background", None)
+        if args.background and background is not None:
+            started = background.start(delegator, tasks)
+            ids = [t.id for t in started]
+            listed = "\n".join(f"- {t.id}: {t.task.goal[:120]}" for t in started)
+            return ToolResult(
+                content=(
+                    f"Started {len(started)} subagent(s) in the background:\n{listed}\n\n"
+                    "Carry on with other work. Each result is delivered to you as a "
+                    "message when it finishes"
+                    + (", and a writer's changes are applied then" if args.write else "")
+                    + ". `tasks` lists, waits for or cancels them. Tell the user what you "
+                    "handed off."
+                ),
+                metadata={"subagents": len(started), "background": True, "ids": ids,
+                          "write": args.write},
+            )
+
+        # `background` without a session to own the tasks (a bare context) runs in the
+        # foreground: the work still happens, just not concurrently with the turn.
+        results = await delegator.delegate_all(tasks, cancel=context.cancel)
         failed = [r for r in results if not r.ok]
         changed = sorted({path for r in results for path in r.files_changed})
 

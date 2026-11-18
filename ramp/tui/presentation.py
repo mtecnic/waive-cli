@@ -250,6 +250,9 @@ def _delegate(result: ToolResult, meta: dict[str, Any], workdir: Path | None) ->
         head += f" · {len(changed)} file{'' if len(changed) == 1 else 's'} changed"
     if failed:
         head += f" · {failed} failed"
+    if meta.get("background"):
+        ids = meta.get("ids") or []
+        head += f" · in the background ({', '.join(ids)})" if ids else " · in the background"
     return head
 
 
@@ -399,6 +402,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "browser": Presentation(Kind.BROWSE, _browser),
     "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
+    "tasks": Presentation(Kind.DELEGATE, _bare),
     "ask_user": Presentation(Kind.ASK, _ask),
     "code_intel": Presentation(Kind.CODE, _code_intel),
     "mcp_resources": Presentation(Kind.READ, _bare),

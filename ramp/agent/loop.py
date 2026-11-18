@@ -92,7 +92,7 @@ BATCHABLE = frozenset(
 
 # Tools that never change anything, so they need no checkpoint.
 READ_ONLY_TOOLS = frozenset(
-    {"read_file", "list_dir", "search_files", "todo", "process", "diagnostics"}
+    {"read_file", "list_dir", "search_files", "todo", "process", "diagnostics", "tasks"}
 )
 
 # The calls the survey advisory counts (see TurnStats.undelegated_reads). Deliberately
@@ -209,6 +209,13 @@ class AgentLoop:
     #: and report what this session can actually reach. Returns the line to publish and
     #: its level, or None when there is nothing to say. Wired at the composition root.
     preflight: Callable[[], Awaitable[tuple[str, str] | None]] | None = None
+    #: Messages for the model that arrived while it was busy -- background subagent
+    #: results and what the user typed mid-turn (`agent/tasks.Inbox`). Drained at the
+    #: top of each iteration, the one point where no tool call is half-recorded.
+    inbox: Any = None
+    #: With nobody watching, a turn waits for its background subagents before it ends,
+    #: so their results are not lost with the process and `--json` stays one run.
+    await_background: bool = False
     #: What the last request actually carried, for the durable record.
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: The `max_tokens` the last request asked for, so a cut-off can name its limit.
@@ -501,6 +508,7 @@ class AgentLoop:
             _check_cancel(cancel)
             stats.iterations += 1
 
+            await self._drain_inbox(actor, session_id)
             history = await self.store.get_messages(session_id)
             # Rendered before measuring, not at the send site. The note is part of the
             # request -- a task list plus batching advice is a few hundred tokens -- so
@@ -589,6 +597,11 @@ class AgentLoop:
                             "warning",
                         )
                     )
+                    continue
+                if await self._more_to_say(actor, cancel):
+                    # Something arrived while it was answering -- a background result or
+                    # a message from the user. Ending here would leave it unread until
+                    # the next prompt; it is drained at the top of the next iteration.
                     continue
                 final_text = completion.text
                 if completion.truncated:
@@ -992,6 +1005,52 @@ class AgentLoop:
             duration_ms=record.duration_ms,
             finish_reason=completion.finish_reason,
         )
+
+    async def _drain_inbox(self, actor: SessionActor, session_id: str) -> None:
+        """Store what arrived while the model was busy, ahead of the next request."""
+        if self.inbox is None or not len(self.inbox):
+            return
+        for item in self.inbox.take():
+            try:
+                message = item.message if item.message is not None else await item.resolve()
+            except Exception as exc:
+                log.exception("could not deliver an inbox item")
+                await actor.publish(ev.StatusEvent(f"could not deliver: {exc}", "error"))
+                continue
+            await self.store.add_message(session_id, message)
+            if item.label:
+                await actor.publish(ev.StatusEvent(f"{_clock()} · {item.label}", "info"))
+
+    async def _more_to_say(self, actor: SessionActor, cancel: asyncio.Event) -> bool:
+        """Whether the turn must go on instead of ending on this answer.
+
+        Yes when the inbox holds something. And, with nobody watching
+        (`await_background`), when background subagents are still running: the turn
+        waits for them, so a headless run does not exit with their work unread.
+        """
+        if self.inbox is not None and len(self.inbox):
+            return True
+        background = getattr(self.tool_context, "background", None)
+        if not self.await_background or background is None or not background.running:
+            return False
+        running = background.running
+        await actor.publish(
+            ev.StatusEvent(
+                f"{_clock()} · waiting for {len(running)} background subagent(s)", "info"
+            )
+        )
+        waiter = asyncio.ensure_future(background.wait(running, timeout=None))
+        stop = asyncio.ensure_future(cancel.wait())
+        try:
+            await asyncio.wait({waiter, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in (waiter, stop):
+                pending.cancel()
+            await asyncio.gather(waiter, stop, return_exceptions=True)
+        _check_cancel(cancel)
+        # Done callbacks run on the next loop pass; let them queue their results.
+        await asyncio.sleep(0)
+        return self.inbox is not None and bool(len(self.inbox))
 
     def _response_ceiling(self, resolved: ResolvedModel) -> int:
         """What one response may spend here: the configured number, or a derived one.

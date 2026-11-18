@@ -37,6 +37,7 @@ from textual.widgets import Static
 
 from ramp.agent.goal import GoalTurn, TurnResult
 from ramp.agent.loop import AgentLoop
+from ramp.agent.tasks import InboxItem, steer_message
 from ramp.cli.runtime import Runtime
 from ramp.context.references import expand
 from ramp.permission.manager import PermissionRequest
@@ -594,7 +595,7 @@ class RampApp(App[None]):
             return
 
         if self._busy:
-            await self.write("still working — esc to stop first", "warning")
+            await self._steer(text, event.display)
             return
 
         if self._user_command is not None and not self._user_command.done():
@@ -618,6 +619,23 @@ class RampApp(App[None]):
                 prompt = "\n\n".join([*self._shell_notes, prompt])
                 self._shell_notes.clear()
             await self.actor.prompt(prompt)
+
+    async def _steer(self, text: str, display: str) -> None:
+        """A message typed while the agent is working, sent to it mid-turn.
+
+        It used to be refused -- "still working, esc to stop first" -- so the only way to
+        say "not that file" was to throw the turn away. Now it waits in the session's
+        inbox and reaches the model at its next step, the one point where no tool call
+        is half-recorded (`agent/tasks.py`).
+        """
+        inbox = self.loop.inbox if self.loop is not None else None
+        if inbox is None:
+            await self.write("still working — esc to stop first", "warning")
+            return
+        expansion = expand(text, self.runtime.workdir)
+        inbox.put(InboxItem(message=steer_message(expansion.prompt), label="your message reached the agent"))
+        await self.mount_widget(UserMessage(display))
+        await self.write("queued — it reaches the agent at its next step (esc stops the turn)")
 
     async def _submit_user_command(self, command: str) -> None:
         if not command:
@@ -830,6 +848,10 @@ class RampApp(App[None]):
             await self.write("still working — esc to stop first", "warning")
             return False
 
+        if self.loop is not None and self.loop.tool_context.background is not None:
+            stopped = await self.loop.tool_context.background.cancel_all()
+            if stopped:
+                await self.write(f"stopped {stopped} background subagent(s) from the last session")
         if self.actor is not None:
             await self.actor.stop()
 
@@ -893,10 +915,13 @@ class RampApp(App[None]):
         if self._busy and before is not mode and self.actor is not None:
             from ramp.agent import notes
 
-            await self.runtime.store.add_message(
-                self.actor.session_id,
-                notes.mode_change_message(before.name, mode.name),
-            )
+            note = notes.mode_change_message(before.name, mode.name)
+            if self.loop is not None and self.loop.inbox is not None:
+                # Through the inbox, which the loop drains at its next step: stored
+                # directly, mid-wave, it could land between a tool call and its result.
+                self.loop.inbox.put(InboxItem(message=note))
+            else:
+                await self.runtime.store.add_message(self.actor.session_id, note)
 
         if announce:
             await self.write(f"{spec.badge}  {spec.summary}")
@@ -1252,11 +1277,16 @@ class RampApp(App[None]):
         Background processes and strays only: a foreground command already has the lane.
         """
         rows = [row for row in snapshot(self.runtime.terminals()) if row.kind != "running"]
-        if not rows:
-            return ""
-        ports = sorted({port for row in rows for port in row.ports})
-        shown = " ".join(f":{port}" for port in ports[:4])
-        return f"{len(rows)} running" + (f" · {shown}" if shown else "")
+        background = self.loop.tool_context.background if self.loop is not None else None
+        subagents = len(background.running) if background is not None else 0
+        parts = []
+        if subagents:
+            parts.append(f"{subagents} subagent{'' if subagents == 1 else 's'} running")
+        if rows:
+            ports = sorted({port for row in rows for port in row.ports})
+            shown = " ".join(f":{port}" for port in ports[:4])
+            parts.append(f"{len(rows)} running" + (f" · {shown}" if shown else ""))
+        return " · ".join(parts)
 
     async def _announce_exits(self) -> None:
         """Say once, in the transcript, when a background process exits by itself."""

@@ -33,7 +33,7 @@ PACKS: dict[str, tuple[str, ...]] = {
 #: prompt stays; the expensive tools do not, unless the config named packs itself.
 SMALL_WINDOW = 65_536
 SMALL_WINDOW_PACKS = ("core", "shell", "memory", "general")
-SMALL_WINDOW_DISABLED = ("browser", "code_intel", "delegate", "skill_write")
+SMALL_WINDOW_DISABLED = ("browser", "code_intel", "delegate", "tasks", "skill_write")
 
 # Packs defined by what a tool DOES rather than which group it is in. "readonly"
 # cannot be a list of toolsets: patch and write_file live in the `file` toolset

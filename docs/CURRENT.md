@@ -2302,3 +2302,32 @@ token limit", with nothing written. Three limits stacked:
 Known limit: the probe's refusal patterns are vLLM's (recorded), Mistral's and Together's
 phrasings from `OVERFLOW_PATTERNS`; a server that refuses without stating a number keeps
 the fallback.
+
+## Delegation that does not stop the orchestrator (2026-11-18)
+
+`delegate` was awaited inside the turn (`_execute_calls` → `Delegator.delegate_all`, an
+`asyncio.gather`), so the main model sat parked until its slowest subagent finished, and
+the TUI refused anything typed meanwhile. `agent/tasks.py` adds two things.
+
+- **`BackgroundTasks`**, owned by the session rather than the turn. `delegate(background:
+  true)` starts the subagents and returns their ids; `tasks` lists, waits for, reads and
+  cancels them. Writers run with `land=False` and their patch is applied when the result
+  is delivered (`apply_patch`, per file); a file that changed meanwhile is skipped and the
+  whole patch saved to the scratch directory. Esc does not stop them; `/tasks cancel`, a new
+  session and shutdown do.
+- **`Inbox`**, drained at the top of each loop iteration. Tool results are stored only
+  after the whole wave, so anything stored mid-wave could sit between an assistant's
+  `tool_calls` and their results; the iteration boundary is the one safe point. Background
+  results, messages the user types mid-turn, and the mid-turn mode note all go through it.
+  A turn about to end with something in the inbox goes on instead. With nobody watching
+  (`await_background`) a turn waits for its background subagents before it ends; in the
+  TUI an idle session is woken with `WAKE_PROMPT`.
+
+Routing: `assign.subagent_routing_note` names why subagents would run on the main model
+(no `roles.subagent`, a role naming main's model, one endpoint, another model on main's
+box) and the session line and `waive doctor` say it. `_rotation_pool` drops main's box when
+anything else qualifies, and the subagent's `sessions.model` is rewritten to the model
+that served it. `waive usage --by role` and `--delegations` make all of this countable.
+
+Not done: a per-turn "2 delegations" count would need a new `TurnComplete` field on the
+versioned wire, and `waive usage --delegations` answers the question without it.

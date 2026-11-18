@@ -245,6 +245,13 @@ symbol renames, which does in one call what a subagent would do in thirty.
 
 Ask several questions at once when they are independent. Three subagents looking at \
 three parts of the codebase cost you one round and three paragraphs.
+
+**Don't sit and wait when you have other work.** With `background: true`, `delegate` \
+returns at once: tell the user what you handed off, carry on with the work that does \
+not depend on it, and each result arrives as a message when it is ready (`tasks` lists \
+or waits for them). Wait -- leave `background` off -- only when your very next step \
+needs the answer. Background writers' changes land when their result arrives, so give \
+them files you are not editing meanwhile.
 """
 
 

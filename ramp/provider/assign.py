@@ -315,6 +315,39 @@ def subagent_rotation(
     return pool or ([chain_refs[0]] if chain_refs else [])
 
 
+def subagent_routing_note(
+    roles: dict[str, list[str]], main: str | None, subagent: str | None,
+    urls: dict[str, str],
+) -> str | None:
+    """Why subagents would run on the main agent's model, or None when they do not.
+
+    Nothing said so before. With no `roles.subagent`, `role_chain` falls back to
+    `model.default`; with one endpoint there is nowhere else to go; and either way the
+    "parallel" subagents queued behind the orchestrator on the same box while the user
+    believed a second model was doing the work. ``urls`` maps provider name to address.
+    """
+    if subagent is None or main is None:
+        return None
+    if subagent != main:
+        main_box = urls.get(main.partition("/")[0])
+        if main_box and urls.get(subagent.partition("/")[0]) == main_box:
+            return (
+                f"subagents run on {subagent}, on the same box as the main model, so they "
+                "queue behind it"
+            )
+        return None
+    if len(set(urls.values())) <= 1:
+        why = "only one endpoint is configured"
+    elif not roles.get("subagent"):
+        why = "no model.roles.subagent is set"
+    else:
+        why = "model.roles.subagent names the main model"
+    return (
+        f"subagents run on the main model ({main}): {why} -- set model.roles.subagent "
+        "or run `waive setup`"
+    )
+
+
 def suggest(
     results: Sequence[DiscoveryResult], configured: dict[str, str] | None = None
 ) -> dict[str, RoleChain]:
