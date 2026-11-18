@@ -478,6 +478,17 @@ class UsageRecord:
 
 
 @dataclass(slots=True)
+class DelegationRow:
+    """One day's `delegate` calls by the main agents."""
+
+    day: str
+    calls: int = 0
+    subagents: int = 0
+    background: int = 0
+    writing: int = 0
+
+
+@dataclass(slots=True)
 class UsageRow:
     key: str
     requests: int
@@ -1434,11 +1445,17 @@ class SessionStore:
     async def usage_rollup(
         self, *, since: datetime | None = None, by: str = "model"
     ) -> list[UsageRow]:
-        """Totals grouped by `model`, `day` or `session`, newest group last."""
+        """Totals grouped by `model`, `day`, `session` or `role`, newest group last.
+
+        `role` is the role and the model that served it -- "subagent · lan/qwen" --
+        which is the only way to see from the record whether subagents really ran on a
+        different model from the main agent.
+        """
         key = {
             "model": "provider || '/' || model",
             "day": "substr(ts, 1, 10)",
             "session": "session_id",
+            "role": "COALESCE(role, 'main') || ' · ' || provider || '/' || model",
         }[by]
         where = "WHERE ts >= ?" if since is not None else ""
         params: tuple[Any, ...] = (since.isoformat(),) if since is not None else ()
@@ -1462,6 +1479,38 @@ class SessionStore:
             )
             for row in rows
         ]
+
+    async def delegation_rollup(self, *, since: datetime | None = None) -> list[DelegationRow]:
+        """`delegate` calls per day: how many, how many subagents, how many ran in the
+        background and how many wrote. Read from the stored assistant messages, which
+        are kept, rather than `durable_inbox`, which is pruned."""
+        where = "AND created_at >= ?" if since is not None else ""
+        params: tuple[Any, ...] = (since.isoformat(),) if since is not None else ()
+        async with self.db.execute(
+            "SELECT substr(created_at, 1, 10) AS day, tool_calls FROM messages"
+            " WHERE role = 'assistant' AND tool_calls LIKE '%\"delegate\"%'"
+            f" {where} ORDER BY id",
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        days: dict[str, DelegationRow] = {}
+        for row in rows:
+            for call in Message.decode_tool_calls(row["tool_calls"]):
+                if call.name != "delegate":
+                    continue
+                try:
+                    args = json.loads(call.arguments) if call.arguments else {}
+                except json.JSONDecodeError:
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                entry = days.setdefault(str(row["day"]), DelegationRow(day=str(row["day"])))
+                goals = args.get("goals")
+                entry.calls += 1
+                entry.subagents += len(goals) if isinstance(goals, list) else 1
+                entry.background += 1 if args.get("background") is True else 0
+                entry.writing += 1 if args.get("write") is True else 0
+        return list(days.values())
 
     async def friction_report(self, *, since: datetime | None = None) -> FrictionReport:
         """What the harness refused, broke or dead-ended on, in one window.

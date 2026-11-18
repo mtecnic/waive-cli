@@ -118,6 +118,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /shell [commands|processes] Every command this session ran, and what is still running
 /skills [task]         Skills, and what a task matches
 /steps [<n> [save]]    How many steps one turn may take
+/tasks [cancel <id ...|all>] Background subagents, and stopping them
 /think [off|low|hybrid|high | effort <level>] Show or change how the model thinks
 /tools                 Tools by group, and what is withheld
 /undo [yes]            Revert to the last checkpoint

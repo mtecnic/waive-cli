@@ -876,6 +876,24 @@ async def _clear(app: RampApp, rest: str) -> None:
         )
 
 
+async def _tasks(app: RampApp, rest: str) -> None:
+    """The session's background subagents, and a way to stop them."""
+    background = app.loop.tool_context.background if app.loop is not None else None
+    if background is None:
+        await app.write("no background subagents in this session")
+        return
+    words = rest.split()
+    if words and words[0] == "cancel":
+        stopped = await background.cancel(background.select(words[1:]))
+        await app.write(f"stopped {stopped} background subagent(s)")
+        return
+    if not background.tasks:
+        await app.write("no background subagents yet — the agent starts them with delegate(background=true)")
+        return
+    for task in background.tasks:
+        await app.write(safe(task.describe()))
+
+
 async def _sessions(app: RampApp, rest: str) -> None:
     found = await app.runtime.store.list_sessions(limit=10, profile=app.runtime.config.profile)
     if not found:
@@ -1185,6 +1203,12 @@ for _command in (
         "Draft a project instruction file for this repo",
         _init,
         usage="/init [notes] | /init write",
+    ),
+    Command(
+        "tasks",
+        "Background subagents, and stopping them",
+        _tasks,
+        usage="/tasks [cancel <id ...|all>]",
     ),
     Command("sessions", "Recent sessions", _sessions),
     Command(

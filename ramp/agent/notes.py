@@ -120,7 +120,9 @@ def mode_change_message(old: str, new: str) -> Message:
             "prompt still describes the old mode; the tools offered from now on "
             "follow the new one. Adjust without asking."
         ),
-        hidden=True,
+        # Visible, as the docstring always said: it was stored `hidden`, so the model it
+        # was written for never saw it. Synthetic, so nothing mistakes it for the user.
+        synthetic=True,
     )
 
 

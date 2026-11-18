@@ -148,6 +148,10 @@ class ToolContext:
     ask_handler: Any = None
     hooks: Any = None
     delegator: Any = None
+    # The session's background subagents (`agent/tasks.BackgroundTasks`). None in a
+    # subagent and in bare contexts, which hides `tasks` and runs `delegate` in the
+    # foreground.
+    background: Any = None
     env: dict[str, str] = field(default_factory=dict)
     max_result_chars: int = 32_000
     max_output_bytes: int = 1024 * 1024

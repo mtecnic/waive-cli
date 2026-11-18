@@ -50,6 +50,7 @@ from ramp.agent.distill import (
 from ramp.agent.loop import AgentLoop
 from ramp.agent.reasoning import Effort, Reasoning, thinking_kwargs
 from ramp.agent.suggest import suggest_next
+from ramp.agent.tasks import WAKE_PROMPT, BackgroundTasks, Inbox
 from ramp.agent.worktree import Worktree
 from ramp.archive import Archiver, ArchiveResult
 from ramp.browser import BrowserSession
@@ -88,7 +89,7 @@ from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.context import ESTIMATE_CHARS_PER_TOKEN, estimate_tokens
 from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
-from ramp.session.message import to_openai_messages
+from ramp.session.message import Role, to_openai_messages
 from ramp.session.store import Session, SessionStore
 from ramp.telemetry import build_sinks
 from ramp.terminal import TerminalSession
@@ -434,6 +435,8 @@ class Runtime:
     # The user-visible session each running subagent belongs to, so its permission
     # decisions are audited under the session the user can name.
     _subagent_parent: dict[str, str] = field(default_factory=dict, init=False)
+    #: Each main session's background subagents, stopped at shutdown.
+    _background: list[BackgroundTasks] = field(default_factory=list, init=False)
     # The project's trust state: None when its config declares nothing executable.
     project_trust: TrustReport | None = field(default=None, init=False)
     # ramp's state directory (`RAMP_HOME`), where trusted.yaml lives.
@@ -672,8 +675,26 @@ class Runtime:
                     info.context_window or 0,
                 )
 
-            self._subagent_pool = subagent_rotation(chain, lookup)
+            pool = subagent_rotation(chain, lookup)
+            # Not onto the orchestrator's own box when anywhere else qualifies: a
+            # "parallel" subagent there queues behind the main model's prefill.
+            urls = {p.name: p.url for p in self.config.providers}
+            main = self._role_model("main")
+            main_box = urls.get(main.partition("/")[0]) if main else None
+            elsewhere = [r for r in pool if urls.get(r.partition("/")[0]) != main_box]
+            self._subagent_pool = elsewhere or pool
         return self._subagent_pool
+
+    def subagent_routing_note(self) -> str | None:
+        """Why subagents run on the main model, when they do (`assign`)."""
+        from ramp.provider.assign import subagent_routing_note
+
+        return subagent_routing_note(
+            self.config.model.roles,
+            self._role_model("main"),
+            self._role_model("subagent"),
+            {p.name: p.url for p in self.config.providers},
+        )
 
     def _next_subagent_ref(self) -> str | None:
         """The ref for the next subagent loop: round-robined when spreading is safe.
@@ -758,6 +779,9 @@ class Runtime:
         # Before the store closes. This is the whole story for a headless `waive run`,
         # whose process lifetime is one turn -- and it runs on ctrl-c too, because
         # cli/main._graceful cancels rather than raising.
+        for background in self._background:
+            await _shutting_down("background subagents", background.cancel_all(), 15.0)
+        self._background.clear()
         if self._archive_task is not None:
             self._archive_task.cancel()
             await _shutting_down(
@@ -943,6 +967,9 @@ class Runtime:
         else:
             part = "no sandbox: shell commands run with your full permissions (waive doctor)"
             level = "warning" if self.permission.mode == "auto" else "info"
+        routing = self.subagent_routing_note()
+        if routing is not None:
+            part, level = f"{part} · {routing}", "warning"
         if line is None:
             return part, level
         text, line_level = line
@@ -1148,6 +1175,12 @@ class Runtime:
                 self._subagent_parent[session.id] = parent_session_id
             try:
                 outcome = await self._run_subagent(session, task, tree)
+                # The row said what the role was configured to run, not what served it:
+                # after a rotation or a failover onto the main box the listing named a
+                # model that never saw the request. `messages.model` has the truth.
+                served = await self._served_by(session.id)
+                if served is not None:
+                    await self.store.touch_session(session.id, model=served)
                 if tree is None:
                     return outcome
                 # Landing the work happens here, not after returning: the worktree is
@@ -1192,6 +1225,14 @@ class Runtime:
                     await worktree.remove(tree)
 
         return run
+
+    async def _served_by(self, session_id: str) -> str | None:
+        """The model that answered the session's last reply."""
+        with contextlib.suppress(Exception):
+            for message in reversed(await self.store.get_messages(session_id)):
+                if message.role is Role.ASSISTANT and message.model:
+                    return message.model
+        return None
 
     def _subagent_loop(self, session_id: str, tree: Worktree | None) -> AgentLoop:
         """One subagent's loop, fully assembled. The seam tests construct through.
@@ -1559,7 +1600,27 @@ class Runtime:
         )
 
     def build_loop(self, session_id: str, model_ref: str | None = None) -> AgentLoop:
-        """Assemble the agent loop for one session."""
+        """Assemble the agent loop for one session.
+
+        A main session also gets an inbox and its background subagents
+        (`agent/tasks.py`); a subagent's loop is built by `_subagent_loop` and has
+        neither, which keeps delegation one level deep.
+        """
+        tool_context = self.tool_context(session_id)
+        inbox = Inbox()
+        if tool_context.delegator is not None:
+            tool_context.background = BackgroundTasks(
+                inbox, workdir=self.workdir, scratch_dir=self.scratch_dir_for(session_id)
+            )
+            self._background.append(tool_context.background)
+        loop = self._assemble_loop(session_id, model_ref, tool_context)
+        loop.inbox = inbox
+        loop.await_background = self.non_interactive
+        return loop
+
+    def _assemble_loop(
+        self, session_id: str, model_ref: str | None, tool_context: ToolContext
+    ) -> AgentLoop:
         return AgentLoop(
             preflight=self.session_preflight,
             store=self.store,
@@ -1584,7 +1645,7 @@ class Runtime:
                 model_ref=model_ref or self._role_model("main"),
                 scratch_dir=self.scratch_dir_for(session_id),
             ),
-            tool_context=self.tool_context(session_id),
+            tool_context=tool_context,
             redact_results=self.config.security.redact_tool_results,
             compaction=self._build_compaction(),
             checkpointer=(
@@ -1909,6 +1970,16 @@ class Runtime:
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
         self._started_sessions.append(session.id)
+        background = loop.tool_context.background
+        if background is not None and not self.non_interactive:
+            # A result that finishes while no turn is running wakes the session, so it
+            # is not left waiting for the user's next message. Headless runs wait for
+            # their subagents inside the turn instead (`AgentLoop.await_background`).
+            async def wake() -> None:
+                if not actor.busy and len(loop.inbox):
+                    await actor.prompt(WAKE_PROMPT)
+
+            background.wake = wake
         # Outside the archive gate, and for every session rather than this one.
         # `prune_inbox` was written, documented as running, and called from nowhere --
         # so durable_inbox held every tool call ramp had ever made, and the timings

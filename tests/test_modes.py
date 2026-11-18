@@ -1064,12 +1064,15 @@ class TestMidTurnAdvisory:
             await pilot.pause()
             assert app.actor is not None
             app._busy = True
-            before = len(await runtime.store.get_messages(app.actor.session_id))
+            assert app.loop is not None and app.loop.inbox is not None
             await app.set_mode(Mode.PLAN)
-            after = await runtime.store.get_messages(app.actor.session_id)
-            added = [m for m in after[before:]]
-            advisories = [m for m in added if "switched mode mid-turn" in m.content]
+            # Queued for the loop's next step, which stores it where no tool call is
+            # half-recorded -- and sends it: it was `hidden` once, and never reached
+            # the model it was written for.
+            queued = [i.message for i in app.loop.inbox.take() if i.message is not None]
+            advisories = [m for m in queued if "switched mode mid-turn" in m.content]
             assert len(advisories) == 1
+            assert not advisories[0].hidden
 
     async def test_an_idle_flip_stores_nothing(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
