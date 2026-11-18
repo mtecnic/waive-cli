@@ -7,34 +7,14 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
-### Added
-- Background delegation: `delegate(background: true)` starts the subagents and returns at
-  once, so the orchestrator keeps working instead of waiting on the slowest of them. Each
-  result reaches the model as a message at its next step; if no turn is running, the
-  session is woken to integrate it. A background writer's patch lands at that step, and a
-  file that changed meanwhile is saved as a patch instead of forced. A new `tasks` tool
-  and `/tasks` command list, wait for, read and cancel them; the status bar counts them.
-  Headless runs wait for them before finishing.
-- Messages typed while the agent is working reach it at its next step instead of being
-  refused, marked "(sent while you were working)". Esc still stops the turn.
-- `waive usage --by role` shows which model served the main agent and which served its
-  subagents; `waive usage --delegations` counts delegate calls, subagents, background and
-  writing delegations per day.
-
-### Fixed
-- Subagents that run on the main agent's model -- no `model.roles.subagent`, a role that
-  names the main model, or a single endpoint -- are now announced at session start and in
-  `waive doctor`, with the cause. Rotation no longer puts subagents on the main model's box
-  when another qualifies, and a subagent's session row names the model that served it.
-- The note that the mode changed mid-turn was stored hidden, so the model never saw it; it
-  is now sent, through the same step boundary as other mid-turn messages.
-
-## [0.4.0] - 2026-11-07
+## [0.4.0] - 2026-11-18
 
 ramp is now **Waive**, a local-first agentic coding harness. AUTO mode now asks only before
 catastrophic commands, the model's shell runs in an OS sandbox, and the same runtime is reachable
 headless, from Python (`ramp.sdk`), from editors over ACP and from a GitHub Action. Replies may use
-the free window, and a reply cut off while planning no longer ends the turn.
+the free window, and a reply cut off while planning no longer ends the turn. The orchestrator keeps
+working while subagents run in the background, and what you type mid-turn reaches it at its next
+step.
 
 ### Changed
 - **ramp is now Waive.** The command is `waive` (`waive tui`, `waive run`, …), and every
@@ -57,6 +37,18 @@ the free window, and a reply cut off while planning no longer ends the turn.
 - The notes Waive adds to a conversation say "[Waive, not the user]".
 
 ### Added
+- Background delegation: `delegate(background: true)` starts the subagents and returns at
+  once, so the orchestrator keeps working instead of waiting on the slowest of them. Each
+  result reaches the model as a message at its next step; if no turn is running, the
+  session is woken to integrate it. A background writer's patch lands at that step, and a
+  file that changed meanwhile is saved as a patch instead of forced. A new `tasks` tool
+  and `/tasks` command list, wait for, read and cancel them; the status bar counts them.
+  Headless runs wait for them before finishing.
+- Messages typed while the agent is working reach it at its next step instead of being
+  refused, marked "(sent while you were working)". Esc still stops the turn.
+- `waive usage --by role` shows which model served the main agent and which served its
+  subagents; `waive usage --delegations` counts delegate calls, subagents, background and
+  writing delegations per day.
 - `ramp.sdk`: `Session.open(workdir, mode=, model=, approve=)` with `stream()` and
   `run()`, and a one-shot `ramp.sdk.run()`. Events are the `--json` dicts.
 - A versioned event stream: `schema_version` on the opening `session` line, `seq` and
@@ -180,6 +172,12 @@ the free window, and a reply cut off while planning no longer ends the turn.
 - `permission.remember_mode` reopens the TUI in the last mode chosen for a workspace.
 
 ### Fixed
+- Subagents that run on the main agent's model -- no `model.roles.subagent`, a role that
+  names the main model, or a single endpoint -- are now announced at session start and in
+  `waive doctor`, with the cause. Rotation no longer puts subagents on the main model's box
+  when another qualifies, and a subagent's session row names the model that served it.
+- The note that the mode changed mid-turn was stored hidden, so the model never saw it; it
+  is now sent, through the same step boundary as other mid-turn messages.
 - A reply cut off by the token limit before any tool call no longer ends the turn. The
   model is told it ran out of room and goes on in smaller steps, twice at most.
 - A vLLM box whose `/metrics` lacks `kv_cache_size_tokens` is measured from
