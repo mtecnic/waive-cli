@@ -175,6 +175,14 @@ class TestSummaries:
         result = ToolResult(content="…", metadata={"subagents": 3, "failed": 0})
         assert describe("delegate", result, tmp_path) == "Delegated 3 subagents"
 
+    def test_delegate_in_the_background_names_its_tasks(self, tmp_path: Path) -> None:
+        result = ToolResult(content="…", metadata={"subagents": 2, "background": True, "ids": ["t1", "t2"]})
+        assert describe("delegate", result, tmp_path) == "Delegated 2 subagents · in the background (t1, t2)"
+
+    def test_tasks(self, tmp_path: Path) -> None:
+        result = ToolResult(content="t1 [reader, running 3s] where?\nt2 [writer, done in 9s] fix")
+        assert describe("tasks", result, tmp_path) == "Checked background subagents · 1 running"
+
     def test_delegate_reports_failures(self, tmp_path: Path) -> None:
         result = ToolResult(content="…", metadata={"subagents": 3, "failed": 1})
         assert "1 failed" in describe("delegate", result, tmp_path)

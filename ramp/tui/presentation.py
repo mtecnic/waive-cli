@@ -256,6 +256,14 @@ def _delegate(result: ToolResult, meta: dict[str, Any], workdir: Path | None) ->
     return head
 
 
+def _tasks(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
+    """How many background subagents are still at it, from the listing's own lines."""
+    lines = [line for line in result.content.splitlines() if line.startswith("t")]
+    running = sum("running" in line for line in lines)
+    head = "background subagents"
+    return f"{head} · {running} running" if running else head
+
+
 def _browser(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
     """Where the browser is, and what it just did there.
 
@@ -402,7 +410,7 @@ PRESENTATIONS: dict[str, Presentation] = {
     "browser": Presentation(Kind.BROWSE, _browser),
     "skill_write": Presentation(Kind.WRITE, _skill),
     "delegate": Presentation(Kind.DELEGATE, _delegate),
-    "tasks": Presentation(Kind.DELEGATE, _bare),
+    "tasks": Presentation(Kind.CHECK, _tasks),
     "ask_user": Presentation(Kind.ASK, _ask),
     "code_intel": Presentation(Kind.CODE, _code_intel),
     "mcp_resources": Presentation(Kind.READ, _bare),
