@@ -94,11 +94,18 @@ class Wire(Protocol):
 
     def parse_count(self, payload: Any) -> int | None: ...
 
+    def parse_window(self, payload: Any) -> int | None:
+        """The window a token-count response states alongside the count, if it does."""
+        ...
+
 
 class WireBase:
     """Defaults shared by the wires that have nothing to sign and count tokens."""
 
     counts_tokens = True
+
+    def parse_window(self, payload: Any) -> int | None:
+        return None
 
     def sign(
         self, method: str, url: str, headers: dict[str, str], body: bytes, auth: Auth

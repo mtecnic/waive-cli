@@ -521,6 +521,20 @@ class AgentLoop:
                 plan=self.active_plan,
             )
             usage = await self._measure(history, system, resolved, note=note)
+            if not resolved.context_window_measured and resolved.endpoint.known_window(
+                resolved.model_id
+            ):
+                # The turn began on a guessed window, and measuring just now stated the
+                # real one (`/tokenize` carries `max_model_len`). Every threshold below
+                # is a fraction of the window, so deciding them against the guess is
+                # how a 1,048,576-token box compacted at 8,192.
+                resolved = await self.providers.refresh(resolved)
+                await actor.publish(ev.StatusEvent(
+                    f"{resolved.ref}: the server states its window; now budgeting "
+                    f"{resolved.context_window:,} tokens",
+                    "info",
+                ))
+                usage = await self._measure(history, system, resolved, note=note)
 
             # Shed bulk before summarising. A stub keeps what the call was and names
             # the way back to the full text; compaction is the heavier instrument and

@@ -7,6 +7,20 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Fixed
+- **A window the server states replaces a guessed one.** A model the server does not list
+  (the config names what a box used to serve), or one listed without a window, used to fall
+  to the 8,192-token fallback and compact constantly. Waive now asks the server: `/tokenize`
+  states `max_model_len`, and failing that, the window probe reads it from a refusal. It is
+  also picked up mid-turn: a window learned from a later `/tokenize` call or an overflow
+  refusal replaces the guess before the next compaction decision. A listed window is never
+  overridden, and the result still goes through the KV-cache ceiling.
+- **tensorfold is recognised** by its `owned_by`. Its KV pool is exactly its window, shared
+  by every request, so the window is divided among Waive's own requests on the box instead
+  of being held to the 65,536 cap for unmeasured servers. Its refusal's prompt size
+  ("the rendered prompt has N tokens") is read too, so a refused reply size is retried
+  smaller instead of compacting.
+
 ## [0.4.0] - 2026-11-18
 
 ramp is now **Waive**, a local-first agentic coding harness. AUTO mode now asks only before

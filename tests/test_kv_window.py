@@ -247,4 +247,7 @@ class TestTheWindowProbe:
         second = await reg.resolve("lan/m")
         assert first.advertised_window == second.advertised_window == 131072
         assert first.context_window_measured
-        assert len(seen) == 1, "the probe ran more than once"
+        # `/tokenize` is asked first (it states `max_model_len` on vLLM); here it answers
+        # with the same refusal, which carries no count, so the chat probe follows.
+        probes = [body for body in seen if "max_tokens" in body]
+        assert len(probes) == 1, "the probe ran more than once"

@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from ramp.error.classifier import classify_exception, classify_status
+from ramp.error.classifier import classify_exception, classify_status, stated_window
 from ramp.error.types import LLMError, LLMErrorKind
 from ramp.provider.hosts import is_local_address
 from ramp.provider.request import ChatRequest, ModelInfo
@@ -103,6 +103,13 @@ class Endpoint:
         self.streaming = streaming
         #: Cleared the first time the count endpoint answers "no such endpoint".
         self._can_tokenize = self.wire.counts_tokens
+        #: Windows this server has stated, per model: `/tokenize`'s `max_model_len`, a
+        #: probe's refusal, an overflow refusal. Only ever what the server said -- the
+        #: registry reads it in place of a guess, never over a listed window.
+        self._windows: dict[str, int] = {}
+        #: Models `discover_window` has already asked about, so a server that states
+        #: nothing is asked once per process, not once per resolve.
+        self._window_asked: set[str] = set()
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -167,6 +174,31 @@ class Endpoint:
             raise classify_status(first.status_code, first.text, self.name, first.headers)
         return []
 
+    def known_window(self, model: str) -> int | None:
+        """The window this server has stated for ``model``, if it has."""
+        return self._windows.get(model)
+
+    def _note_window(self, model: str, window: int | None) -> None:
+        if window is not None and window > 0 and self._windows.get(model) != window:
+            log.info("%s states a %s-token window for %s", self.url, f"{window:,}", model)
+            self._windows[model] = window
+
+    async def discover_window(self, model: str) -> int | None:
+        """The window, for a model whose listing names none -- or that is not listed.
+
+        `/tokenize` first: it states `max_model_len` on vLLM and tensorfold, and it is
+        a request that never queues behind generation. Then `probe_window`. Asked once
+        per model; what is learned later (`count_tokens`, an overflow refusal) still
+        lands in `known_window`.
+        """
+        if model in self._windows or model in self._window_asked:
+            return self._windows.get(model)
+        self._window_asked.add(model)
+        await self.count_tokens(".", model)
+        if model not in self._windows:
+            self._note_window(model, await self.probe_window(model))
+        return self._windows.get(model)
+
     async def probe_window(self, model: str) -> int | None:
         """The context window, read from the server's refusal of an impossible reply.
 
@@ -179,8 +211,6 @@ class Endpoint:
         """
         if self.wire.name != "openai":
             return None
-        from ramp.error.classifier import stated_window
-
         await self._refresh_auth()
         url = self.wire.chat_url(self.url, model, stream=True)
         encoded = encode_body({
@@ -203,10 +233,7 @@ class Endpoint:
         except httpx.HTTPError as exc:
             log.debug("window probe on %s failed: %s", self.url, exc)
             return None
-        window = stated_window(text)
-        if window is not None:
-            log.info("%s states a %s-token window for %s", self.url, f"{window:,}", model)
-        return window
+        return stated_window(text)
 
     async def count_tokens(self, text: str, model: str) -> int | None:
         """Exact token count from the server, or None when unsupported.
@@ -246,6 +273,7 @@ class Endpoint:
             payload = response.json()
         except ValueError:
             return None
+        self._note_window(model, self.wire.parse_window(payload))
         return self.wire.parse_count(payload)
 
     async def health(self) -> bool:
@@ -273,6 +301,10 @@ class Endpoint:
         no URL, no hint that nothing was listening -- and a bare 401 or 404. The endpoint
         is the one place that knows both the address and the model asked for.
         """
+        if error.kind is LLMErrorKind.CONTEXT_OVERFLOW:
+            # The refusal states the window ("maximum context length is N tokens").
+            # Kept so the next resolve replaces a guessed window with it.
+            self._note_window(model, stated_window(str(error)))
         if error.kind is LLMErrorKind.NETWORK:
             error.detail += f" -- nothing answered at {self.url}; is the model server running?"
         elif error.kind is LLMErrorKind.AUTH:

@@ -36,6 +36,13 @@ log = get_logger(__name__)
 # over-estimating produces a hard context-overflow error mid-task.
 FALLBACK_CONTEXT_WINDOW = 8192
 
+#: Servers whose KV cache always holds one request of the full advertised window, so an
+#: unread pool is still known to be at least that -- and why, for the window notice.
+_WHOLE_WINDOW_FITS = {
+    "vllm": "vLLM guarantees one {window}-token request fits its KV cache",
+    "tensorfold": "tensorfold's KV pool is its {window}-token window",
+}
+
 #: The window ramp stays within on a local box whose KV cache it cannot measure. It was
 #: the cap for every local box; now only the unmeasurable ones. See `_ceiling`.
 UNMEASURED_CAP = 65_536
@@ -315,6 +322,16 @@ class ProviderRegistry:
 
         return await self._resolve_on(endpoint, provider_name, model_name, role=role)
 
+    async def refresh(self, resolved: ResolvedModel) -> ResolvedModel:
+        """``resolved`` again, on the same endpoint and model.
+
+        For a window that was a guess when the turn began and that the server has since
+        stated. Not `resolve`: that may pick a different survivor mid-turn.
+        """
+        return await self._resolve_on(
+            resolved.endpoint, resolved.provider, resolved.model_id, role=resolved.role
+        )
+
     async def _answers(self, provider_name: str) -> bool:
         await self.models_for(provider_name)
         result = self._discovered.get(provider_name)
@@ -388,12 +405,17 @@ class ProviderRegistry:
                 )
 
         override = configured.context_window if configured else None
-        if window is None and override is None and info is not None:
-            # Nothing listed a window. A server that checks limits up front states its
-            # window when refused an impossible reply size, without generating a token
-            # (`Endpoint.probe_window`). Remembered on the listing so it is asked once.
-            window = await endpoint.probe_window(model_id)
-            if window is not None:
+        if window is None and override is None and result.healthy:
+            # Nothing listed a window -- or the model is not listed at all, which is
+            # exactly when the guess is most likely wrong: a box that changed what it
+            # serves while the config still names the old model. The server states its
+            # window on `/tokenize` or when refused an impossible reply size, without
+            # generating a token (`Endpoint.discover_window`). Asked once per model, and
+            # only of a server that answered its listing: one that did not would only
+            # time out, or -- scripted -- have a reply consumed by the probe. What the
+            # endpoint learns mid-session is read here on the next resolve.
+            window = endpoint.known_window(model_id) or await endpoint.discover_window(model_id)
+            if window is not None and info is not None and info.context_window != window:
                 info.context_window = window
                 if endpoint.wire.name == "openai" and endpoint.api_key is None:
                     self._discovery.cache.store(result)
@@ -471,18 +493,20 @@ class ProviderRegistry:
                     "Waive's requests at once"
                 )
             return advertised, ""
-        if result is not None and result.server == "vllm":
+        guarantee = _WHOLE_WINDOW_FITS.get(result.server or "") if result is not None else None
+        if guarantee is not None:
             # vLLM will not start unless its cache holds one request of `max_model_len`
             # ("max seq len ... is larger than the maximum number of tokens that can be
             # stored in KV cache"), so an unread pool is still at least the advertised
             # window. The flat cap threw that guarantee away: a 262,144-token box whose
-            # /metrics could not be read was held to 65,536.
+            # /metrics could not be read was held to 65,536. tensorfold preallocates a
+            # pool of exactly the window, so the same arithmetic holds there.
             sharers = self._sharers(provider_name)
             if sharers <= 1:
                 return advertised, ""
             return advertised // sharers, (
-                f"vLLM guarantees one {advertised:,}-token request fits its KV cache, "
-                f"shared by up to {sharers} of Waive's requests at once"
+                guarantee.format(window=f"{advertised:,}")
+                + f", shared by up to {sharers} of Waive's requests at once"
             )
         if advertised > UNMEASURED_CAP:
             why = result.kv_pool_note if result is not None and result.kv_pool_note else (

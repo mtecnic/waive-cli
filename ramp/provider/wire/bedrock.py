@@ -312,6 +312,9 @@ class BedrockWire:
     def parse_count(self, payload: Any) -> int | None:
         return None
 
+    def parse_window(self, payload: Any) -> int | None:
+        return None
+
 
 def control_plane(base: str) -> str:
     """The listing host for a runtime base: `bedrock-runtime.` becomes `bedrock.`.

@@ -61,6 +61,13 @@ class OpenAIWire(WireBase):
         tokens = payload.get("tokens")
         return len(tokens) if isinstance(tokens, list) else None
 
+    def parse_window(self, payload: Any) -> int | None:
+        """vLLM and tensorfold answer `/tokenize` with `max_model_len` beside the count --
+        the window, stated by the server, on a request Waive makes every iteration
+        anyway. llama.cpp's carries only `tokens`."""
+        window = payload.get("max_model_len") if isinstance(payload, dict) else None
+        return window if isinstance(window, int) and window > 0 else None
+
 
 def _completion_from_response(payload: dict[str, Any]) -> Completion:
     """Convert a non-streamed response body into the same Completion shape.
