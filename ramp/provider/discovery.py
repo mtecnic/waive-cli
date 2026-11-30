@@ -429,7 +429,9 @@ class AutoDiscovery:
 
 #: `owned_by` as each server spells itself. Cheaper and more reliable than inferring
 #: from the shape of the payload, and it is already in the response we parse.
-_OWNERS = {"vllm": "vllm", "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp"}
+_OWNERS = {
+    "vllm": "vllm", "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp", "tensorfold": "tensorfold",
+}
 
 
 #: One `vllm:cache_config_info` line's label set.
@@ -486,10 +488,16 @@ async def measure_kv_pool(
     - llama.cpp: `/slots` gives each slot's context. Slots that each report the whole
       `n_ctx` share one unified pool; slots whose contexts add up to `n_ctx` are split,
       each its own.
+    - tensorfold: nothing to read; its pool is its window (`registry._ceiling`).
     - Anything else: SGLang's `/server_info` is read for `max_total_num_tokens`, its KV
       pool, when it is there -- the field is not in SGLang's documented response, so
       its absence is ordinary and costs one 404.
     """
+    if server == "tensorfold":
+        # Its pool *is* its window: preallocated at load, shared by every request, each
+        # reserving prompt plus `max_tokens`. `_ceiling` divides the window itself, so
+        # there is nothing to ask -- and no endpoint to ask it of.
+        return PoolReading(None, True, "")
     try:
         if server == "vllm":
             response = await client.get(f"{url}/metrics")

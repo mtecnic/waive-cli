@@ -87,8 +87,12 @@ _WINDOW_STATED = (
     re.compile(r"model with ([\d,]+) maximum context length", re.IGNORECASE),
     re.compile(r"context length (?:is only |of |\()([\d,]+)", re.IGNORECASE),
 )
-#: vLLM's split of what was asked for: "(96120 in the messages, 4000 in the completion)".
-_PROMPT_STATED = re.compile(r"\(([\d,]+) in the messages", re.IGNORECASE)
+#: The prompt size a refusal states. vLLM splits what was asked for: "(96120 in the
+#: messages, 4000 in the completion)"; tensorfold says "the rendered prompt has 31 tokens".
+_PROMPT_STATED = (
+    re.compile(r"\(([\d,]+) in the messages", re.IGNORECASE),
+    re.compile(r"rendered prompt has ([\d,]+) tokens", re.IGNORECASE),
+)
 
 
 def stated_window(message: str) -> int | None:
@@ -101,9 +105,12 @@ def stated_window(message: str) -> int | None:
 
 
 def stated_prompt(message: str) -> int | None:
-    """The prompt size an overflow refusal states, when it states one (vLLM does)."""
-    match = _PROMPT_STATED.search(message or "")
-    return int(match.group(1).replace(",", "")) if match else None
+    """The prompt size an overflow refusal states, when it states one."""
+    for pattern in _PROMPT_STATED:
+        match = pattern.search(message or "")
+        if match:
+            return int(match.group(1).replace(",", ""))
+    return None
 
 
 def _retry_after(headers: Mapping[str, str] | None) -> float | None:
