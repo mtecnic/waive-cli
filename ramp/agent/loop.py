@@ -1039,21 +1039,28 @@ class AgentLoop:
         """Whether the turn must go on instead of ending on this answer.
 
         Yes when the inbox holds something. And, with nobody watching
-        (`await_background`), when background subagents are still running: the turn
-        waits for them, so a headless run does not exit with their work unread.
+        (`await_background`), when background subagents are still running or a
+        watched process has not fired: the turn waits, so a headless run does not exit
+        with their work unread -- or kill a job it was told to see through.
         """
         if self.inbox is not None and len(self.inbox):
             return True
         background = getattr(self.tool_context, "background", None)
-        if not self.await_background or background is None or not background.running:
+        if not self.await_background or background is None:
             return False
-        running = background.running
+        running, watching = background.running, background.watching
+        if not running and not watching:
+            return False
+        waiting_on = [
+            f"{len(running)} background subagent(s)" if running else "",
+            f"{len(watching)} watched process(es)" if watching else "",
+        ]
         await actor.publish(
             ev.StatusEvent(
-                f"{_clock()} · waiting for {len(running)} background subagent(s)", "info"
+                f"{_clock()} · waiting for {' and '.join(w for w in waiting_on if w)}", "info"
             )
         )
-        waiter = asyncio.ensure_future(background.wait(running, timeout=None))
+        waiter = asyncio.ensure_future(background.settle())
         stop = asyncio.ensure_future(cancel.wait())
         try:
             await asyncio.wait({waiter, stop}, return_when=asyncio.FIRST_COMPLETED)

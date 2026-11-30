@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ramp.error.types import ToolError, ToolErrorKind
 from ramp.permission.manager import PermissionRequest
 from ramp.sandbox.base import DENIED_MARKERS, NETWORK_DENIED_MARKERS
+from ramp.terminal import remote
 from ramp.terminal.foreground import DEFAULT_TIMEOUT, run_command
 from ramp.terminal.pty import run_in_pty
 from ramp.tool import readonly_shell, shell_risk
@@ -52,7 +53,9 @@ class TerminalTool(ToolBase[TerminalInput]):
     description = (
         "Run a shell command in the workspace. Working directory and exported "
         "variables persist between calls, so `cd` and virtualenv activation stick. "
-        "Set background=true for long-running processes."
+        "Set background=true for long-running processes. A job on another machine over "
+        "ssh lives only as long as the connection: start it detached there (tmux new -d, "
+        "nohup … &) and read its log."
     )
     toolset = "terminal"
     permission_action = "bash"
@@ -145,7 +148,8 @@ class TerminalTool(ToolBase[TerminalInput]):
             return ToolResult(
                 content=(
                     f"started background process {process.id} (pid {process.pid}).\n"
-                    f"Use the `process` tool to poll, read its log, or kill it."
+                    "Use the `process` tool to poll, read its log, watch it, or kill it."
+                    + remote.advice(args.command, background=True)
                 ),
                 metadata={"process_id": process.id, **_sandbox_meta(session)},
             )
@@ -188,9 +192,11 @@ class TerminalTool(ToolBase[TerminalInput]):
             state_dir=session.state_dir,
         )
         killed = _killed_note(session, result.session_id)
-        session.timings.observe(
-            args.command, result.duration_ms, completed=not result.timed_out
-        )
+        if not result.detached:
+            # A detached command's duration so far is not how long it takes.
+            session.timings.observe(
+                args.command, result.duration_ms, completed=not result.timed_out
+            )
         session.note(result)
         return ToolResult(
             # Uncut when there is somewhere to spill it: cut here first and the spill
@@ -199,7 +205,13 @@ class TerminalTool(ToolBase[TerminalInput]):
             # by `max_output_bytes`, so the spill is too.
             content=killed
             + result.render(0 if context.output_store is not None else context.max_result_chars)
-            + _walls_note(session, result.ok, result.stdout + result.stderr),
+            + _walls_note(session, result.ok, result.stdout + result.stderr)
+            + remote.advice(
+                args.command,
+                seconds=result.duration_ms / 1000,
+                timed_out=result.timed_out,
+                detached=bool(result.detached),
+            ),
             is_error=not result.ok,
             metadata={
                 "exit_code": result.exit_code,
@@ -207,6 +219,7 @@ class TerminalTool(ToolBase[TerminalInput]):
                 "killed_by_user": bool(killed),
                 "background_child": result.background_child,
                 "command": args.command,
+                **({"process_id": result.detached, "detached": True} if result.detached else {}),
                 # Recorded so the next derivation can read the tool's own numbers, and
                 # so the TUI can show what a command actually cost.
                 "duration_ms": round(result.duration_ms),

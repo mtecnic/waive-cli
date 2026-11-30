@@ -708,7 +708,8 @@ current profile.
 | `/compact` | `/compact` | Summarise history now |
 | `/clear` | `/clear` | Start a fresh session (ctrl+l) |
 | `/init` | `/init [notes] \| /init write` | Draft a project instruction file for this repo |
-| `/tasks` | `/tasks [cancel <id ...\|all>]` | Background subagents, and stopping them |
+| `/tasks` | `/tasks [cancel <id ...\|all>]` | Background subagents and watches, and stopping them |
+| `/bg` | `/bg` | Move the running command to the background (ctrl+b) |
 | `/sessions` | `/sessions` | Recent sessions |
 | `/archive` | `/archive [on\|off\|simple\|advanced]` | Mirror conversations to a git repo |
 | `/search` | `/search [--here] <words>` | Find things said in earlier sessions |
@@ -730,7 +731,9 @@ the prompt, as before; ctrl+c also stops a turn, and quits when nothing is runni
 — the agent's, its subagents' and yours, whole command and whole output — and a second
 tab of everything still running: background servers with their ports and live logs, and
 strays a command left behind, each one keypress from being killed. `ctrl+k` stops the
-command the agent is waiting on without stopping the turn, and the model is told you did.
+command the agent is waiting on without stopping the turn, and the model is told you did;
+`ctrl+b` (or `/bg`, inside tmux) moves it to the background instead, still running, and the
+agent can `watch` it and be told when it prints a line or exits — even after the turn ends.
 `!cmd` runs a command yourself in the session's shell; the model reads its output with
 your next prompt. While anything is running, the status bar says so (`1 running · :5173`).
 

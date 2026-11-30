@@ -43,6 +43,7 @@ from ramp.context.references import expand
 from ramp.permission.manager import PermissionRequest
 from ramp.session import events as ev
 from ramp.session.actor import SessionActor
+from ramp.terminal import RunningCommand
 from ramp.tui import modes, splash
 from ramp.tui.commands import COMMANDS, dispatch, parse
 from ramp.tui.dialogs import PERMISSION_CHOICES, TRUST_CHOICES, Choice, ChoiceDialog, ModelPicker
@@ -332,6 +333,9 @@ class RampApp(App[None]):
         # Priority, and it skips itself unless a command is running: idle, ctrl+k is the
         # prompt's delete-to-end-of-line and must stay that (the same shape as escape).
         Binding("ctrl+k", "kill_command", "Kill command", priority=True),
+        # The same shape as ctrl+k: idle, it skips itself. Inside tmux, whose prefix is
+        # ctrl+b, `/bg` does the same.
+        Binding("ctrl+b", "background_command", "Background command", priority=True),
         Binding("ctrl+p", "toggle_plan", "Plan", priority=True),
         Binding("ctrl+l", "clear", "Clear"),
         # priority, because TextArea binds ctrl+z to its own undo stack and the prompt
@@ -690,6 +694,34 @@ class RampApp(App[None]):
         if killed:
             names = ", ".join(safe(c.command[:40]) for c in killed)
             await self.write(f"stopped {names} — the turn carries on", "warning")
+
+    async def action_background_command(self) -> None:
+        """ctrl+b: move the command the turn is waiting on to the background.
+
+        It keeps running, the turn gets its answer at once, and `process` can read its
+        log or watch it. Idle, the key passes through, as ctrl+k's does.
+        """
+        if len(self.screen_stack) > 1 or not self.running_commands():
+            raise SkipAction()
+        await self.background_commands()
+
+    async def background_commands(self) -> None:
+        """What ctrl+b and `/bg` both do."""
+        moved: list[RunningCommand] = []
+        stuck: list[RunningCommand] = []
+        for terminal in self.runtime.terminals().values():
+            moved.extend(terminal.detach_running())
+            stuck.extend(c for c in terminal.running.values() if c not in terminal.detachable())
+        if moved:
+            names = ", ".join(safe(c.command[:40]) for c in moved)
+            await self.write(f"moved {names} to the background — it keeps running", "info")
+        elif stuck:
+            await self.write(
+                "a command in a pseudo-terminal cannot be moved to the background — ctrl+k stops it",
+                "warning",
+            )
+        else:
+            await self.write("no command is running")
 
     async def _run_user_command(self, command: str) -> None:
         """`!command`: the user's own, in the session's shell, for the model to read next."""

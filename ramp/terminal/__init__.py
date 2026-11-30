@@ -96,12 +96,65 @@ class TerminalSession:
     running: dict[int, RunningCommand] = field(default_factory=dict)
     #: Pids the user killed, so the result can say so rather than look like a crash.
     killed_by_user: set[int] = field(default_factory=set)
+    #: One per foreground command that can be moved to the background, by pid. Resolved
+    #: by `detach_running`; the runner waits on it beside the command itself. Only
+    #: `run_command` asks for one -- a pty command cannot be handed over, so it is not
+    #: offered.
+    _detach: dict[int, asyncio.Future[None]] = field(default_factory=dict)
 
     def started(self, pid: int, command: str) -> None:
         self.running[pid] = RunningCommand(pid=pid, command=command, started_at=time.monotonic())
 
     def finished(self, pid: int) -> None:
         self.running.pop(pid, None)
+        signal = self._detach.pop(pid, None)
+        if signal is not None and not signal.done():
+            signal.cancel()
+
+    def detach_signal(self, pid: int) -> asyncio.Future[None]:
+        """What resolves when the user moves command ``pid`` to the background."""
+        signal = self._detach.get(pid)
+        if signal is None:
+            signal = asyncio.get_running_loop().create_future()
+            self._detach[pid] = signal
+        return signal
+
+    def detachable(self) -> list[RunningCommand]:
+        """The running commands `detach_running` can move."""
+        return [c for pid, c in self.running.items() if pid in self._detach]
+
+    def detach_running(self, pid: int | None = None) -> list[RunningCommand]:
+        """Move one running foreground command, or all of them, to the background.
+
+        The turn waiting on it gets a result at once -- "moved to background as process
+        N" -- and the command carries on under `manager`, where `process` can read its
+        log, watch it, or kill it. Nothing is signalled: the process never notices.
+        """
+        moved = []
+        for command in self.detachable():
+            if pid is not None and command.pid != pid:
+                continue
+            signal = self._detach[command.pid]
+            if not signal.done():
+                signal.set_result(None)
+                moved.append(command)
+        return moved
+
+    def adopt(
+        self,
+        process: asyncio.subprocess.Process,
+        command: str,
+        *,
+        workdir: Path,
+        output: bytes,
+        sandbox: Sandbox | None,
+    ) -> BackgroundProcess:
+        """Hand a detached foreground command to the background manager."""
+        running = self.running.get(process.pid)
+        return self.manager.adopt(
+            process, command, workdir=workdir, output=output, sandbox=sandbox,
+            started_at=running.started_at if running is not None else None,
+        )
 
     async def kill_running(self, pid: int | None = None, *, force: bool = False) -> list[RunningCommand]:
         """Kill one running foreground command, or all of them; return what was killed."""

@@ -203,7 +203,7 @@ class ActivityLane(Static):
         if elapsed >= SHOW_ELAPSED_AFTER and self.killable is not None and self.killable():
             # Said only once a command has been running a while: under that, it would be
             # a hint on every `ls`.
-            tail += styled("faint", " · ctrl+k to stop it")
+            tail += styled("faint", " · ctrl+k to stop it, ctrl+b to background it")
         line = f"{styled('accent', SPINNER[self._frame])} {styled('muted', body)}{tail}"
         for text in self._relay.values():
             line += "\n" + styled("faint", f"   {safe(text)}")

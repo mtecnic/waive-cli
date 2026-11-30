@@ -215,6 +215,8 @@ def _run(result: ToolResult, meta: dict[str, Any], workdir: Path | None) -> str:
         return f"{command} · stopped by you"
     if meta.get("timed_out"):
         return f"{command} · timed out"
+    if meta.get("detached"):
+        return f"{command} · moved to the background"
     if meta.get("process_id"):
         return f"{command} · running in the background"
     code = meta.get("exit_code")

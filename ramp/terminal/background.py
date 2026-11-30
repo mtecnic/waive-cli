@@ -59,6 +59,9 @@ class BackgroundProcess:
     env: dict[str, str] | None = None
     #: The sandbox it runs in, so a kill reaches it there and a restart stays inside.
     sandbox: Sandbox | None = None
+    #: For a command moved here from the foreground (`ProcessManager.adopt`): the task
+    #: still reading its pipes into the log. A spawned process writes to the log itself.
+    pump: asyncio.Task[None] | None = None
 
     @property
     def uptime_seconds(self) -> float:
@@ -124,7 +127,7 @@ class BackgroundProcess:
             with contextlib.suppress(Exception):
                 self.process.stdin.close()
 
-    async def wait(self, timeout: float = 30.0) -> ProcessState:
+    async def wait(self, timeout: float | None = 30.0) -> ProcessState:
         try:
             await asyncio.wait_for(self.process.wait(), timeout=timeout)
         except TimeoutError:
@@ -196,6 +199,11 @@ class BackgroundProcess:
 
     async def release(self) -> None:
         """Close the underlying transport once the process has exited."""
+        if self.pump is not None and not self.pump.done():
+            self.pump.cancel()
+        if self.pump is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.pump
         release(self.process)
 
     def describe(self) -> str:
@@ -273,6 +281,44 @@ class ProcessManager:
         log.info("spawned background process %s (pid %d): %s", process_id, process.pid, command)
         return background
 
+    def adopt(
+        self,
+        process: asyncio.subprocess.Process,
+        command: str,
+        *,
+        workdir: Path,
+        output: bytes = b"",
+        sandbox: Sandbox | None = None,
+        started_at: float | None = None,
+    ) -> BackgroundProcess:
+        """Take over a foreground command that is still running, instead of killing it.
+
+        The user asked for it (`TerminalSession.detach_running`): the command turned
+        out to be long -- a training run, a build over ssh -- and the turn was parked on
+        it. Its pipes are still open, so a pump keeps reading them into the log; without
+        one the child blocks on its next write to a full pipe. ``output`` is what the
+        foreground reader had already captured, so the log starts where it left off.
+        """
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        process_id = uuid.uuid4().hex[:8]
+        log_path = self.log_dir / f"{process_id}.log"
+        log_path.write_bytes(output)
+        background = BackgroundProcess(
+            id=process_id,
+            command=command,
+            pid=process.pid,
+            log_path=log_path,
+            started_at=started_at if started_at is not None else time.monotonic(),
+            process=process,
+            workdir=workdir,
+            sandbox=sandbox,
+            pump=asyncio.create_task(_pump(process, log_path), name=f"pump-{process_id}"),
+        )
+        self._processes[process_id] = background
+        log.info("moved foreground command to background %s (pid %d): %s",
+                 process_id, process.pid, command)
+        return background
+
     async def restart(self, process_id: str) -> BackgroundProcess | None:
         """Stop a background process and start its command again, where it started.
 
@@ -304,3 +350,17 @@ class ProcessManager:
                 await process.release()
         self._processes.clear()
 
+
+async def _pump(process: asyncio.subprocess.Process, log_path: Path) -> None:
+    """Copy an adopted process's stdout and stderr into its log until both close."""
+    with log_path.open("ab") as handle:
+
+        async def copy(stream: asyncio.StreamReader | None) -> None:
+            if stream is None:
+                return
+            while chunk := await stream.read(65536):
+                handle.write(chunk)
+                handle.flush()
+
+        await asyncio.gather(copy(process.stdout), copy(process.stderr))
+    await process.wait()

@@ -97,6 +97,7 @@ from the dispatch table, so the list cannot drift from what exists:
 ```text tui
 /approve [action [finding...]|clear] Standing approvals for this session
 /archive [on|off|simple|advanced] Mirror conversations to a git repo
+/bg                    Move the running command to the background (ctrl+b)
 /clear                 Start a fresh session (ctrl+l)
 /compact               Summarise history now
 /context               Where the context window is going
@@ -118,7 +119,7 @@ from the dispatch table, so the list cannot drift from what exists:
 /shell [commands|processes] Every command this session ran, and what is still running
 /skills [task]         Skills, and what a task matches
 /steps [<n> [save]]    How many steps one turn may take
-/tasks [cancel <id ...|all>] Background subagents, and stopping them
+/tasks [cancel <id ...|all>] Background subagents and watches, and stopping them
 /think [off|low|hybrid|high | effort <level>] Show or change how the model thinks
 /tools                 Tools by group, and what is withheld
 /undo [yes]            Revert to the last checkpoint

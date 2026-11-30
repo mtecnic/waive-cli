@@ -19,7 +19,7 @@ import signal
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ramp.terminal.env import ShellState, build_script
 from ramp.terminal.timing import command_kind
@@ -32,6 +32,7 @@ from ramp.util.text import cut_middle
 
 if TYPE_CHECKING:
     from ramp.sandbox.base import Sandbox
+    from ramp.terminal.background import BackgroundProcess
 
 log = get_logger(__name__)
 
@@ -59,11 +60,24 @@ EXIT_PIPE_GRACE = 0.5
 
 class CommandTracker(Protocol):
     """Told when a foreground command starts and stops, so it can be listed and killed
-    while it runs. `TerminalSession` is the one implementation."""
+    -- or moved to the background -- while it runs. `TerminalSession` is the one
+    implementation."""
 
     def started(self, pid: int, command: str) -> None: ...
 
     def finished(self, pid: int) -> None: ...
+
+    def detach_signal(self, pid: int) -> asyncio.Future[None]: ...
+
+    def adopt(
+        self,
+        process: asyncio.subprocess.Process,
+        command: str,
+        *,
+        workdir: Path,
+        output: bytes,
+        sandbox: Sandbox | None,
+    ) -> BackgroundProcess: ...
 
 
 @dataclass(slots=True)
@@ -88,6 +102,9 @@ class CommandResult:
     listeners: list[Listener] = field(default_factory=list)
     # The shell's pid, which is the session id of everything the command spawned.
     session_id: int = 0
+    # Moved to the background by the user while it ran: the id `process` knows it by.
+    # Not a result yet -- the command is still running, and its output goes to a log.
+    detached: str = ""
 
     @property
     def found_nothing(self) -> bool:
@@ -109,6 +126,8 @@ class CommandResult:
 
     @property
     def ok(self) -> bool:
+        if self.detached:
+            return True
         return (self.exit_code == 0 or self.found_nothing) and not self.timed_out
 
     def render(self, max_chars: int = 8000) -> str:
@@ -122,6 +141,20 @@ class CommandResult:
 
         if self.found_nothing:
             return "no matches"
+
+        if self.detached:
+            seen = (self.stdout + self.stderr).rstrip()
+            if max_chars > 0:
+                seen = cut_middle(seen, max_chars // 2)
+            return (
+                f"The user moved this command to the background after "
+                f"{self.duration_ms / 1000:.0f}s; it is still running as background process "
+                f"{self.detached}. Its output goes to a log from here: read it with `process` "
+                f"action='log', or use action='watch' (optionally with `until`) to be told "
+                "when it prints a line you are waiting for or exits -- then carry on with "
+                "something else, or end your turn. Do not run it again.\n"
+                + (f"Output so far:\n{seen}" if seen else "[no output yet]")
+            )
 
         if self.listeners:
             wide = [item for item in self.listeners if item.wide]
@@ -255,25 +288,52 @@ async def run_command(
 
         timed_out = False
         background_child = False
+        detached = ""
         try:
+            reading = asyncio.ensure_future(
+                _read_until_exit(process, max_output, out_chunks, err_chunks, sandbox)
+            )
+            detach = tracker.detach_signal(process.pid) if tracker is not None else None
+            watched: set[asyncio.Future[Any]] = {reading}
+            if detach is not None:
+                watched.add(detach)
             try:
-                background_child = await asyncio.wait_for(
-                    _read_until_exit(process, max_output, out_chunks, err_chunks, sandbox),
+                done, _ = await asyncio.wait(
+                    watched,
                     timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            except TimeoutError:
-                timed_out = True
-                await _terminate(process, sandbox)
             except asyncio.CancelledError:
+                # `asyncio.wait` does not cancel what it waits on (invariant 13).
+                await _stop(reading)
                 await _terminate(process, sandbox)
                 raise
+            if reading in done:
+                background_child = reading.result()
+            elif detach is not None and detach in done and process.returncode is not None:
+                # It finished as the key was pressed: a result, not a hand-over. The
+                # reader stops on its own within `EXIT_PIPE_GRACE` of the shell's exit.
+                background_child = await reading
+            elif tracker is not None and detach is not None and detach in done:
+                # The reader is stopped first so the pipes have one owner. A read it was
+                # parked in consumes nothing, so the pump picks up the next byte.
+                await _stop(reading)
+                detached = tracker.adopt(
+                    process, command, workdir=cwd,
+                    output=b"".join(out_chunks) + b"".join(err_chunks), sandbox=sandbox,
+                ).id
+            else:
+                await _stop(reading)
+                timed_out = process.returncode is None
+                if timed_out:
+                    await _terminate(process, sandbox)
 
             stdout_raw = b"".join(out_chunks)[:max_output]
             stderr_raw = b"".join(err_chunks)[:max_output]
 
             duration = (loop.time() - started) * 1000
 
-            if not timed_out and dump_path.is_file():
+            if not timed_out and not detached and dump_path.is_file():
                 with contextlib.suppress(OSError):
                     state.update_from_dump(
                         dump_path.read_text(encoding="utf-8", errors="replace"), workdir
@@ -285,7 +345,10 @@ async def run_command(
             # `terminal` call left the transport open, and the loop then printed
             # `RuntimeError: Event loop is closed` with a traceback after the program
             # had finished.
-            release(process)
+            if not detached:
+                # Detached, the transport is the background process's now; closing it
+                # here would close the pipes the pump is reading.
+                release(process)
             if tracker is not None:
                 tracker.finished(process.pid)
 
@@ -297,7 +360,7 @@ async def run_command(
     # command that left nothing behind costs one pass; the session's shutdown sweeps
     # every command's session id again for the ones that bound later still.
     listeners: list[Listener] = []
-    if not timed_out:
+    if not timed_out and not detached:
         deadline = loop.time() + LISTENER_GRACE
         while True:
             listeners = left_listening({process.pid})
@@ -318,7 +381,16 @@ async def run_command(
         background_child=background_child,
         listeners=listeners,
         session_id=process.pid,
+        detached=detached,
     )
+
+
+async def _stop(task: asyncio.Future[bool]) -> None:
+    """Cancel ``task`` and wait for it to unwind; the buffers it filled are the caller's."""
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 async def _read_until_exit(

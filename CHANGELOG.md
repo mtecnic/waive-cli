@@ -7,6 +7,22 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Added
+- **`ctrl+b` / `/bg` moves the running command to the background.** A command that turned
+  out to be long — a training run, a build over ssh — used to hold the turn until its
+  timeout killed it. Now it keeps running as a background process, with its output so far
+  in the log, and the agent is told its id and not to run it again. `/bg` works inside
+  tmux, whose prefix is ctrl+b.
+- **`process` action='watch'.** The agent can ask to be told when a background process
+  prints a matching line or exits, and carry on — or end its turn. When it fires, an idle
+  session wakes with what happened. Headless runs wait for a pending watch instead of
+  exiting and killing the job. `/tasks` lists and cancels watches beside subagents.
+- **Remote jobs get a warning.** `ssh host <command>` lives only as long as the
+  connection, so the result says so — for a background process at once, and for a
+  foreground one that timed out, was moved to the background or ran a minute — and shows
+  how to start it detached on the remote side (`tmux new -d …`). Commands that already
+  detach (tmux, nohup, setsid, `docker run -d`, …) are left alone.
+
 ### Fixed
 - **A window the server states replaces a guessed one.** A model the server does not list
   (the config names what a box used to serve), or one listed without a window, used to fall

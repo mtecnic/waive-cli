@@ -16,7 +16,10 @@ class TasksInput(BaseModel):
     action: str = Field(description=f"One of: {', '.join(ACTIONS)}")
     ids: list[str] = Field(
         default_factory=list,
-        description="Task ids from `delegate` (t1, t2, ...). Empty or ['all'] means every task.",
+        description=(
+            "Task ids from `delegate` (t1, t2, ...) or watch ids from `process` (w1, ...). "
+            "Empty or ['all'] means every one."
+        ),
     )
     timeout: int = Field(
         default=120, ge=1, le=900, description="Seconds to wait, for action='wait'"
@@ -29,7 +32,8 @@ class TasksTool(ToolBase[TasksInput]):
         "The subagents you started with delegate(background=true). `list` shows each "
         "one's state; `wait` blocks until the named ones finish (use it only when you "
         "have nothing else to do -- results are delivered to you anyway); `result` "
-        "reads a finished one's report now; `cancel` stops them."
+        "reads a finished one's report now; `cancel` stops them. `list` and `cancel` "
+        "cover the processes you are watching too."
     )
     toolset = "planning"
     permission_action = None
@@ -48,16 +52,23 @@ class TasksTool(ToolBase[TasksInput]):
                 f"unknown action {args.action!r}; choose one of {', '.join(ACTIONS)}",
             )
         records = background.select(args.ids)
-        if not records:
-            known = ", ".join(t.id for t in background.tasks) or "none"
+        watches = background.select_watches(args.ids) if args.action in ("list", "cancel") else []
+        if not records and not watches:
+            known = ", ".join(t.id for t in [*background.tasks, *background.watches]) or "none"
             return ToolResult(content=f"[no such background tasks; known: {known}]")
 
         if args.action == "list":
-            return ToolResult(content="\n".join(r.describe() for r in records))
+            return ToolResult(content="\n".join(r.describe() for r in [*records, *watches]))
 
         if args.action == "cancel":
             stopped = await background.cancel(records)
-            return ToolResult(content=f"Cancelled {stopped} running subagent(s).")
+            unwatched = await background.unwatch(watches)
+            return ToolResult(
+                content=f"Cancelled {stopped} running subagent(s) and {unwatched} watch(es)."
+            )
+        if not records:
+            known = ", ".join(t.id for t in background.tasks) or "none"
+            return ToolResult(content=f"[no such background subagents; known: {known}]")
 
         if args.action == "wait":
             finished = await background.wait(records, timeout=float(args.timeout))
