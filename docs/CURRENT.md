@@ -2263,6 +2263,23 @@ left behind were reported only after ramp exited; and `!cmd` went to the model a
   re-run it. The lane offers the key once a command has run two seconds.
 - **`!cmd`** runs in the session's shell -- `cd` sticks for the agent -- and its output is
   prepended to the next prompt. Refused while a turn runs.
+- **`ctrl+b` / `/bg`** moves the command the turn is waiting on to the background
+  (`TerminalSession.detach_running`). `run_command` waits on the command *and* a detach
+  signal; when the signal wins, the reader is stopped, the live process is handed to
+  `ProcessManager.adopt` with the output read so far, and a pump keeps draining its pipes
+  into the log -- without one the child blocks on a full pipe. The model is told the
+  process id and not to re-run it. A pty command cannot be handed over and is not offered.
+  `/bg` exists because ctrl+b is tmux's prefix.
+- **`process` action='watch'** is `wait` without the waiting: a task owned by the session's
+  `BackgroundTasks` waits for an `until` line or the exit and posts what happened to the
+  inbox, waking an idle session the way a background subagent's result does. Headless runs
+  wait for a pending watch (`BackgroundTasks.settle`) rather than exit and kill the job.
+  `/tasks` and the `tasks` tool list and cancel watches (`w1`, ...) beside subagents.
+- **Remote jobs** (`terminal/remote.py`): `ssh host <command>` lives only as long as the
+  connection, so a result says so -- at once for a background process (Waive stops those
+  on exit), and for a foreground one that timed out, was moved to the background, or ran
+  a minute -- unless the remote command detaches itself (tmux, screen, nohup, setsid,
+  systemd-run, `docker run -d`, a batch scheduler). Advice, never a refusal.
 
 Known limit: strays are found by session id, so a process that calls `setsid` itself is
 not listed. Rendering was checked by screenshot at 80, 140 and 200 columns: the first

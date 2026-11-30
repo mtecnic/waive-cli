@@ -876,6 +876,11 @@ async def _clear(app: RampApp, rest: str) -> None:
         )
 
 
+async def _bg(app: RampApp, rest: str) -> None:
+    """Move the running command to the background (ctrl+b)."""
+    await app.background_commands()
+
+
 async def _tasks(app: RampApp, rest: str) -> None:
     """The session's background subagents, and a way to stop them."""
     background = app.loop.tool_context.background if app.loop is not None else None
@@ -885,13 +890,17 @@ async def _tasks(app: RampApp, rest: str) -> None:
     words = rest.split()
     if words and words[0] == "cancel":
         stopped = await background.cancel(background.select(words[1:]))
-        await app.write(f"stopped {stopped} background subagent(s)")
+        unwatched = await background.unwatch(background.select_watches(words[1:]))
+        await app.write(f"stopped {stopped} background subagent(s) and {unwatched} watch(es)")
         return
-    if not background.tasks:
-        await app.write("no background subagents yet — the agent starts them with delegate(background=true)")
+    if not background.tasks and not background.watches:
+        await app.write(
+            "no background subagents or watches yet — the agent starts them with "
+            "delegate(background=true) and process(action='watch')"
+        )
         return
-    for task in background.tasks:
-        await app.write(safe(task.describe()))
+    for item in [*background.tasks, *background.watches]:
+        await app.write(safe(item.describe()))
 
 
 async def _sessions(app: RampApp, rest: str) -> None:
@@ -1206,10 +1215,11 @@ for _command in (
     ),
     Command(
         "tasks",
-        "Background subagents, and stopping them",
+        "Background subagents and watches, and stopping them",
         _tasks,
         usage="/tasks [cancel <id ...|all>]",
     ),
+    Command("bg", "Move the running command to the background (ctrl+b)", _bg),
     Command("sessions", "Recent sessions", _sessions),
     Command(
         "archive",

@@ -185,6 +185,34 @@ class TestStoppingOneCommand:
             assert result.exit_code != 0
             assert "the turn carries on" in notices(app)
 
+    async def test_ctrl_b_moves_the_running_command_to_the_background(
+        self, runtime: Runtime, workspace: Path
+    ) -> None:
+        app = RampApp(runtime)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            terminal = runtime.terminal_for(app.session_id or "")
+            from ramp.terminal.foreground import run_command
+
+            task = asyncio.create_task(run_command("sleep 30", workspace, tracker=terminal))
+            await until(lambda: bool(terminal.detachable()))
+            await pilot.press("ctrl+b")
+            result = await asyncio.wait_for(task, timeout=10)
+            assert result.detached
+            assert terminal.manager.get(result.detached) is not None
+            assert "to the background — it keeps running" in notices(app)
+
+    async def test_idle_ctrl_b_says_nothing_and_leaves_the_prompt_alone(self, runtime: Runtime) -> None:
+        app = RampApp(runtime)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            app.prompt.text = "abc"
+            app.prompt.move_cursor((0, 3))
+            await pilot.press("ctrl+b")
+            await pilot.pause()
+            assert "background" not in notices(app)
+            assert app.prompt.text == "abc"
+
     async def test_idle_ctrl_k_is_still_the_prompts_delete_to_end_of_line(self, runtime: Runtime) -> None:
         app = RampApp(runtime)
         async with app.run_test(size=(160, 40)) as pilot:

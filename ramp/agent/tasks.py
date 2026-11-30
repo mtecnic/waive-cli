@@ -42,8 +42,9 @@ log = get_logger(__name__)
 
 #: What a woken session is told. The results themselves follow as their own messages.
 WAKE_PROMPT = (
-    f"{PREFIX} Background subagents finished while you were idle; their results follow. "
-    "Integrate them, and tell the user what they found or changed."
+    f"{PREFIX} Background work finished while you were idle -- subagents, or a process "
+    "you were watching; what happened follows. Act on it, and tell the user what it "
+    "found, changed or printed."
 )
 
 
@@ -85,6 +86,30 @@ def steer_message(text: str) -> Message:
     it arrived mid-task rather than as a new request after the last one finished.
     """
     return Message(role=Role.USER, content=f"(sent while you were working) {text}")
+
+
+@dataclass(slots=True)
+class Watch:
+    """Something the model asked to be told about -- a background process printing a
+    line, or exiting -- without waiting for it (`process` action='watch')."""
+
+    id: str
+    label: str
+    future: asyncio.Task[str]
+    started: float = field(default_factory=time.monotonic)
+
+    @property
+    def running(self) -> bool:
+        return not self.future.done()
+
+    def describe(self) -> str:
+        if self.running:
+            state = f"watching {time.monotonic() - self.started:.0f}s"
+        elif self.future.cancelled():
+            state = "stopped"
+        else:
+            state = "fired"
+        return f"{self.id} [watch, {state}] {self.label[:100]}"
 
 
 @dataclass(slots=True)
@@ -135,7 +160,9 @@ class BackgroundTasks:
         #: runtime once the session's actor exists.
         self.wake: Callable[[], Awaitable[None]] | None = None
         self._tasks: dict[str, BackgroundTask] = {}
+        self._watches: dict[str, Watch] = {}
         self._counter = 0
+        self._watch_counter = 0
         self._cancel = asyncio.Event()
         self._wakers: set[asyncio.Task[None]] = set()
         #: Torn down: a result arriving after this is dropped with the session.
@@ -182,10 +209,77 @@ class BackgroundTasks:
             resolve=functools.partial(self.deliver, record),
             label=f"background subagent {record.id} finished",
         ))
+        self._wake()
+
+    def _wake(self) -> None:
         if self.wake is not None:
             waker = asyncio.ensure_future(self.wake())
             self._wakers.add(waker)
             waker.add_done_callback(self._wakers.discard)
+
+    # --- watching --------------------------------------------------------------------
+
+    def watch(self, label: str, wait: Awaitable[str]) -> Watch:
+        """Run ``wait`` without blocking anyone, and deliver what it returns.
+
+        ``wait`` resolves to the sentence the model should read when the thing it is
+        watching happens. It is delivered like a subagent's result -- at the next
+        iteration, or by waking an idle session -- so a training run can be left to
+        itself while the model does other work, or nothing at all.
+        """
+        self._watch_counter += 1
+        watch_id = f"w{self._watch_counter}"
+        future = asyncio.ensure_future(wait)
+        record = Watch(id=watch_id, label=label, future=future)
+        self._watches[watch_id] = record
+        future.add_done_callback(functools.partial(self._watched, record))
+        return record
+
+    def _watched(self, record: Watch, _future: object) -> None:
+        if record.future.cancelled() or self._closed:
+            return
+        exc = record.future.exception()
+        text = record.future.result() if exc is None else (
+            f"the watch on {record.label} failed: {type(exc).__name__}: {exc}"
+        )
+        self.inbox.put(InboxItem(
+            message=Message(role=Role.USER, synthetic=True, content=f"{PREFIX} Watch {record.id}: {text}"),
+            label=f"watch {record.id} fired",
+        ))
+        self._wake()
+
+    @property
+    def watches(self) -> list[Watch]:
+        return list(self._watches.values())
+
+    @property
+    def watching(self) -> list[Watch]:
+        return [w for w in self._watches.values() if w.running]
+
+    def select_watches(self, ids: list[str] | None) -> list[Watch]:
+        """The named watches, or every watch when ``ids`` is empty or ``["all"]``."""
+        if not ids or ids == ["all"]:
+            return self.watches
+        return [w for i in ids if (w := self._watches.get(i)) is not None]
+
+    async def unwatch(self, records: list[Watch]) -> int:
+        """Stop ``records``; how many were still watching."""
+        live = [r for r in records if r.running]
+        for record in live:
+            record.future.cancel()
+        if live:
+            await asyncio.gather(*(r.future for r in live), return_exceptions=True)
+        return len(live)
+
+    async def settle(self) -> None:
+        """Wait, with nobody watching the screen, until there is something to deliver:
+        every running subagent finished, or else the first watch fired."""
+        if self.running:
+            await self.wait(self.running, timeout=None)
+            return
+        pending = [w.future for w in self.watching]
+        if pending:
+            await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
     # --- delivering ------------------------------------------------------------------
 
@@ -266,6 +360,7 @@ class BackgroundTasks:
         self._closed = True
         self._cancel.set()
         stopped = await self.cancel(self.tasks)
+        await self.unwatch(self.watches)
         for waker in list(self._wakers):
             waker.cancel()
         with contextlib.suppress(Exception):
@@ -280,5 +375,6 @@ __all__ = [
     "BackgroundTasks",
     "Inbox",
     "InboxItem",
+    "Watch",
     "steer_message",
 ]
