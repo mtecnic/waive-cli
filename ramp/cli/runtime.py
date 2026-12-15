@@ -1657,7 +1657,9 @@ class Runtime:
         loop = self._assemble_loop(session_id, model_ref, tool_context)
         loop.inbox = inbox
         loop.await_background = self.non_interactive
-        loop.prewarm = self.config.agent.prewarm
+        # Interactive only: a headless run sends its real request at once, so warming
+        # first only adds a round-trip, and one-shot commands never use the main model.
+        loop.prewarm = "off" if self.non_interactive else self.config.agent.prewarm
         return loop
 
     def _assemble_loop(

@@ -863,8 +863,8 @@ that never changes; bodies arrive through a tool call. *Evidence:* `context/prom
 
 **Ready before you type.** A session gets ready when it opens, not on your first prompt:
 it waits for MCP servers, probes every provider, resolves the model, and reads the
-project (workspace snapshot, repo map) at the same time as the model checks. Then, on a
-local endpoint, it sends the system prompt and tool schemas once with a one-token reply
+project (workspace snapshot, repo map) at the same time as the model checks. Then, in an
+interactive session on a local endpoint, it sends the system prompt and tool schemas once with a one-token reply
 so the server caches that prefix (`agent.prewarm: auto | on | off`), and the first real
 request prefills only your message. A provider seen recently is trusted at once and
 re-probed in the background. While the session sits idle it re-checks every provider

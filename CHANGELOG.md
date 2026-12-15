@@ -17,7 +17,7 @@ behind each entry and the reference it was modelled on.
   re-probed in the background, instead of being waited on.
 
 ### Added
-- `agent.prewarm` (`auto` by default: local endpoints only): when the session opens, the
+- `agent.prewarm` (`auto` by default: local endpoints only): when an interactive session opens, the
   system prompt and tool schemas are sent once with a one-token reply, so the model
   server's prefix cache holds them and the first real request prefills only the user's
   message. Recorded as role `prewarm` in `waive usage --by role`.
