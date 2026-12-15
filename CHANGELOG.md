@@ -7,7 +7,23 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Changed
+- A session gets ready when it opens instead of on the first prompt. Checking models
+  (the MCP wait, every provider probed, roles repaired, the model resolved) and reading
+  the project (the workspace snapshot and repo map) run in parallel at startup, and the
+  status bar names each stage. A prompt sent while that is still running shows as working
+  at once and waits only for what is left.
+- A provider whose last discovery said it was healthy is used at once at startup and
+  re-probed in the background, instead of being waited on.
+
 ### Added
+- `agent.prewarm` (`auto` by default: local endpoints only): when the session opens, the
+  system prompt and tool schemas are sent once with a one-token reply, so the model
+  server's prefix cache holds them and the first real request prefills only the user's
+  message. Recorded as role `prewarm` in `waive usage --by role`.
+- `discovery.refresh_seconds` (300): an idle session re-checks every provider on this
+  interval, says once when one stops or starts answering, and re-warms the prefix.
+- A `session_preparing` event on the `--json` stream (`docs/EVENTS.md`).
 - **`ctrl+b` / `/bg` moves the running command to the background.** A command that turned
   out to be long — a training run, a build over ssh — used to hold the turn until its
   timeout killed it. Now it keeps running as a background process, with its output so far

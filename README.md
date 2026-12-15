@@ -755,7 +755,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `waive config` prints the effective result,
-`waive config --explain` describes all 96 keys — they fall into 21 groups — and
+`waive config --explain` describes all 98 keys — they fall into 21 groups — and
 `waive config --path` prints where the global file lives.
 
 ```yaml
@@ -860,6 +860,18 @@ recorded in [docs/CURRENT.md](docs/CURRENT.md).
 so anything that varies per turn belongs in messages. The prompt carries a skill index
 that never changes; bodies arrive through a tool call. *Evidence:* `context/prompt.py`,
 `context/skills.py`.
+
+**Ready before you type.** A session gets ready when it opens, not on your first prompt:
+it waits for MCP servers, probes every provider, resolves the model, and reads the
+project (workspace snapshot, repo map) at the same time as the model checks. Then, on a
+local endpoint, it sends the system prompt and tool schemas once with a one-token reply
+so the server caches that prefix (`agent.prewarm: auto | on | off`), and the first real
+request prefills only your message. A provider seen recently is trusted at once and
+re-probed in the background. While the session sits idle it re-checks every provider
+every `discovery.refresh_seconds` (300), says once when one stops or starts answering, and
+re-warms the prefix. The status bar shows each stage ("checking models…"), and a prompt
+you send flips it to working at once. *Evidence:* `agent/loop.py` (`warm_up`, `_prewarm`),
+`cli/runtime.py` (`_keep_ready`), `provider/discovery.py` (`stale_ok`).
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
 advertised window — but on a local box the advertised window is not the limit; the KV

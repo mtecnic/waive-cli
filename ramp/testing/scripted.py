@@ -79,6 +79,10 @@ class ScriptedProvider:
     def __init__(self, *bodies: bytes | httpx.Response) -> None:
         self.bodies = list(bodies)
         self.requests: list[dict] = []
+        #: Prefix-cache warm-ups (`AgentLoop._prewarm`): a one-token request a session
+        #: sends when it opens. Answered without spending the script or counting as a
+        #: turn, so a test scripts the conversation, not the session's housekeeping.
+        self.prewarms: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
@@ -88,7 +92,11 @@ class ScriptedProvider:
         if request.url.path == "/tokenize":
             return httpx.Response(200, json={"count": 100})
 
-        self.requests.append(json.loads(request.content))
+        payload = json.loads(request.content)
+        if payload.get("max_tokens") == 1:
+            self.prewarms.append(payload)
+            return httpx.Response(200, content=text_turn("."))
+        self.requests.append(payload)
         body = self.bodies.pop(0) if self.bodies else text_turn("done")
         if isinstance(body, httpx.Response):
             return body

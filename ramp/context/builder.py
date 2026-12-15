@@ -124,6 +124,8 @@ class ContextBuilder:
 
     _frozen: str | None = field(default=None, init=False, repr=False)
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
+    #: The slow, model-independent sections, computed ahead by `prepare`.
+    _prepared: tuple[str, str] | None = field(default=None, init=False, repr=False)
 
     @property
     def is_frozen(self) -> bool:
@@ -132,6 +134,27 @@ class ContextBuilder:
     @property
     def parts(self) -> PromptParts | None:
         return self._parts
+
+    async def prepare(self) -> None:
+        """Compute the slow sections now: the workspace snapshot and the repo map.
+
+        Neither depends on the model or on anything the user types, so a session runs
+        this at startup alongside the model checks (`AgentLoop.warm_up`) instead of
+        inside the first turn after them. `build` uses the result, and computes it
+        itself when nobody called this.
+        """
+        if self._prepared is not None:
+            return
+        snapshot = (await workspace.snapshot(self.workdir)).render()
+        repo_map = ""
+        if self.repo_map_budget > 0 and not self._answering_one_question:
+            from ramp.context.repomap import build_map
+
+            try:
+                repo_map = await asyncio.to_thread(build_map, self.workdir, self.repo_map_budget)
+            except Exception as exc:  # orientation, never a reason to fail a session
+                log.warning("repo map skipped: %s", exc)
+        self._prepared = (snapshot, repo_map)
 
     async def build(self, first_task: str = "") -> str:
         """Return the system prompt, building it on first call and reusing it after.
@@ -166,15 +189,11 @@ class ContextBuilder:
             self.workdir, self.served_model, self.served_endpoint, self.scratch_dir
         )
 
-        snapshot = await workspace.snapshot(self.workdir)
-        parts.workspace_snapshot = snapshot.render()
-        if self.repo_map_budget > 0 and not self._answering_one_question:
-            from ramp.context.repomap import build_map
-
-            try:
-                parts.repo_map = await asyncio.to_thread(build_map, self.workdir, self.repo_map_budget)
-            except Exception as exc:  # orientation, never a reason to fail a session
-                log.warning("repo map skipped: %s", exc)
+        await self.prepare()
+        assert self._prepared is not None
+        parts.workspace_snapshot, repo_map = self._prepared
+        if repo_map:
+            parts.repo_map = repo_map
 
         # A read-only subagent gets the orienting head and no more -- see
         # `SUBAGENT_FILE_CHARS`. Everything else in its prompt is already trimmed for
@@ -224,6 +243,7 @@ class ContextBuilder:
         """
         self._frozen = None
         self._parts = None
+        self._prepared = None
 
 
 def _environment_block(

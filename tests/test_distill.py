@@ -246,11 +246,16 @@ async def runtime_with(tmp_path: Path, isolated_home: Path, workspace: Path):  #
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/v1/models":
                 return httpx.Response(200, json={"data": [{"id": "test", "max_model_len": 100000}]})
+            if request.method != "POST" or json.loads(request.content).get("max_tokens") == 1:
+                # The session's startup probes and prefix warm-up, not the distiller.
+                return httpx.Response(404)
             seen.append(json.loads(request.content))
             text = queue.pop(0) if queue else "NOTHING"
             return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {}})
 
         runtime.providers._endpoints["test"]._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        # Discovery has its own client; a session now checks its models when it opens.
+        runtime.providers._discovery._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         runtime.providers._discovered["test"] = DiscoveryResult(
             address="http://test.lan", healthy=True, models=[ModelInfo(id="test", context_window=100000)]
         )
