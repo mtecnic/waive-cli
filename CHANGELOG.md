@@ -7,6 +7,13 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+Waive gets ready before you type and stays responsive while it works. A session checks
+its models, reads the project and warms the model's prompt cache when it opens, not on
+the first prompt. A long command moves to the background with `ctrl+b`, and the agent can
+watch it and wake when it finishes. A window the server states replaces a guessed one.
+
 ### Changed
 - A session gets ready when it opens instead of on the first prompt. Checking models
   (the MCP wait, every provider probed, roles repaired, the model resolved) and reading
@@ -1002,7 +1009,8 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries.
 
-[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/mtecnic/waive-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mtecnic/waive-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mtecnic/waive-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mtecnic/waive-cli/releases/tag/v0.2.0

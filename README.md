@@ -14,6 +14,10 @@
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
 
+<a href="docs/screenshot.svg"><img src="docs/screenshot.svg" alt="A Waive session in the terminal: it reads calc.py and its test, runs the failing test, patches the bug, re-runs the test and explains the fix" width="900"></a>
+
+<sub>Drawn by Waive itself, not mocked up: <code>scripts/screenshot.py</code> runs the real TUI and tools against a small project, with a scripted model so the image can be re-rendered exactly.</sub>
+
 [Quick start](#quick-start) · [Run a model](#run-a-model) · [Why Waive](#why-waive) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
 </div>
@@ -32,9 +36,21 @@ waive setup    # find every model server on your network and give each one a job
 waive tui      # start working
 ```
 
-<!-- Screenshot recipe, when one is added: build a RampApp under app.run_test() as
-     tests/test_visibility.py does, call app.save_screenshot to an SVG under docs/, and
-     read the SVG's text rows back in a test so a stale image fails rather than lies. -->
+> [!NOTE]
+> **New in 0.5** — ready before you type, and never stuck waiting.
+> - **Warm start.** The session checks your models, reads the project and warms the
+>   model's prompt cache while you are still reading the screen, so the first reply skips
+>   prefilling the system prompt and tools.
+> - **Background subagents.** `delegate(background: true)` hands work off and keeps
+>   going; results arrive when they land. Type while it works — your message reaches the
+>   agent at its next step.
+> - **Long jobs.** `ctrl+b` moves a running command to the background; the agent can
+>   watch it and wake when it finishes. Remote jobs over `ssh` get a warning before the
+>   connection takes them down.
+> - **The real window.** vLLM, SGLang, TGI, llama.cpp and tensorfold are measured, a
+>   window the server states replaces a guess, and replies use the room that is free.
+>
+> Everything since 0.3 is in the [changelog](CHANGELOG.md).
 
 ## Why Waive
 

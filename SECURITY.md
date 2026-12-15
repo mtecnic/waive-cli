@@ -14,8 +14,8 @@ the supported path.
 
 | Version | Supported |
 |---|---|
-| 0.4.x | yes |
-| < 0.4 | no |
+| 0.5.x | yes |
+| < 0.5 | no |
 
 0.2.0 has two issues fixed in 0.3.0: a cloned repository's `.ramp.yaml` could lift
 protections without being trusted, and failed tool spans could record tool output in
