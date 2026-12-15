@@ -2373,3 +2373,15 @@ first `TurnStart`, published after all of it.
   session is idle, `discover_all(force=True)`, announce health changes once, and
   `AgentLoop.rewarm`.
 - The TUI flips to working on submit (`_begin_turn`), not on `TurnStart`.
+
+## The README's screenshot is drawn by the app (2026-12-15)
+
+The README had carried a comment since the TUI existed: "Screenshot recipe, when one is
+added". `scripts/screenshot.py` is that recipe. It builds a small project with a real bug
+(`calc.mean` adds one), points two providers at an in-process scripted model whose
+`/v1/models` and `/metrics` answer like a vLLM box, runs the real `RampApp` and real tools
+(read, the failing `pytest`, `patch`, the passing `pytest`), and saves the frame with
+`app.save_screenshot` to `docs/screenshot.svg`. The caption says the model is scripted.
+`tests/test_screenshot.py` reads the SVG's text rows back and checks what the app owns --
+the wordmark's tagline, the AUTO mode summary, one of the prompt's openings -- so a TUI
+change that would make the image a lie fails the suite until it is re-rendered.
