@@ -27,19 +27,22 @@ CALC = '''def mean(values):
     """The arithmetic mean of ``values``."""
     return sum(values) / len(values) + 1
 '''
-TEST = '''from calc import mean
+TEST = """from calc import mean
 
 
 def test_mean():
     assert mean([2, 4, 6]) == 4
-'''
+"""
 PROMPT = "test_mean fails — find out why and fix it"
 
 
 def _commit(work: Path) -> None:
     """A git repository, so the session can checkpoint before it edits."""
-    for args in (["init", "-q", "-b", "main"], ["add", "-A"],
-                 ["-c", "user.email=a@example.invalid", "-c", "user.name=A", "commit", "-qm", "init"]):
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["-c", "user.email=a@example.invalid", "-c", "user.name=A", "commit", "-qm", "init"],
+    ):
         subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)
 
 
@@ -48,26 +51,36 @@ def _answering(provider):  # type: ignore[no-untyped-def]
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
-            return httpx.Response(200, json={"data": [
-                {"id": "Qwen3.8-27B", "owned_by": "vllm", "max_model_len": 262144}
-            ]})
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "Qwen3.8-27B", "owned_by": "vllm", "max_model_len": 262144}]},
+            )
         if request.url.path == "/metrics":
-            return httpx.Response(200, text=(
-                'vllm:cache_config_info{block_size="16",kv_cache_size_tokens="2129742",'
-                'num_gpu_blocks="133108"} 1.0\n'
-            ))
+            return httpx.Response(
+                200,
+                text=(
+                    'vllm:cache_config_info{block_size="16",kv_cache_size_tokens="2129742",'
+                    'num_gpu_blocks="133108"} 1.0\n'
+                ),
+            )
         return provider.handler(request)
 
     return handler
 
 
 async def render() -> None:
-    from ramp.cli.runtime import Runtime
-    from ramp.testing.scripted import ScriptedProvider, text_turn, tool_turn
-    from ramp.tui.app import RampApp
-
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        # The project under a home directory, so the session line reads `~/acme`. Set
+        # before Waive is imported: the skill folders under ~ are fixed at import, and
+        # the image should count the packaged skills, not whatever this machine has.
+        os.environ["HOME"] = str(base)
+        # `pytest` as a user would type it: the interpreter running this script has it.
+        os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+        from ramp.cli.runtime import Runtime
+        from ramp.testing.scripted import ScriptedProvider, text_turn, tool_turn
+        from ramp.tui.app import RampApp
+
         home, work = base / "home", base / "acme"
         home.mkdir()
         work.mkdir()
@@ -79,7 +92,7 @@ async def render() -> None:
             "model:\n  roles:\n"
             "    main: [lan/Qwen3.8-27B]\n    subagent: [lan2/Qwen3.8-27B]\n"
             "    mechanical: [lan2/Qwen3.8-27B]\n"
-            "agent:\n  prewarm: \"off\"\npermission:\n  mode: auto\n"
+            'agent:\n  prewarm: "off"\npermission:\n  mode: auto\n'
         )
         (work / "calc.py").write_text(CALC)
         (work / "test_calc.py").write_text(TEST)
@@ -91,11 +104,17 @@ async def render() -> None:
                 ("c2", "read_file", {"path": "test_calc.py"}),
             ),
             tool_turn(("c3", "terminal", {"command": "pytest -q test_calc.py"})),
-            tool_turn(("c4", "patch", {
-                "path": "calc.py",
-                "old_string": "    return sum(values) / len(values) + 1\n",
-                "new_string": "    return sum(values) / len(values)\n",
-            })),
+            tool_turn(
+                (
+                    "c4",
+                    "patch",
+                    {
+                        "path": "calc.py",
+                        "old_string": "    return sum(values) / len(values) + 1\n",
+                        "new_string": "    return sum(values) / len(values)\n",
+                    },
+                )
+            ),
             tool_turn(("c5", "terminal", {"command": "pytest -q test_calc.py"})),
             text_turn(
                 "`mean` added 1 to every result, so `mean([2, 4, 6])` came out as **5**.\n\n"
@@ -104,10 +123,6 @@ async def render() -> None:
                 "The change is one line; `ctrl+u` undoes it."
             ),
         )
-        # The project under a home directory, so the session line reads `~/acme`.
-        os.environ["HOME"] = str(base)
-        # `pytest` as a user would type it: the interpreter running this script has it.
-        os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
         runtime = await Runtime.create(workdir=work, home=home)
         transport = httpx.MockTransport(_answering(provider))
         for name in ("lan", "lan2"):

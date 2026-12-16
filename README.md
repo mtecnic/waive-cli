@@ -16,7 +16,7 @@
 
 <a href="docs/screenshot.svg"><img src="docs/screenshot.svg" alt="A Waive session in the terminal: it reads calc.py and its test, runs the failing test, patches the bug, re-runs the test and explains the fix" width="900"></a>
 
-<sub>Drawn by Waive itself, not mocked up: <code>scripts/screenshot.py</code> runs the real TUI and tools against a small project, with a scripted model so the image can be re-rendered exactly.</sub>
+<sub>A real Waive session, drawn by the app itself: <code>scripts/screenshot.py</code> runs the real TUI and tools against a small project. Only the model's replies are scripted, so the image re-renders exactly.</sub>
 
 [Quick start](#quick-start) · [Run a model](#run-a-model) · [Why Waive](#why-waive) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
@@ -32,25 +32,26 @@ thinking happens: on a vLLM or llama.cpp box on your desk or your LAN. **On your
 hardware: no API bill, no code leaving the building, no rate limit but your GPU.**
 
 ```bash
+git clone https://github.com/mtecnic/waive-cli && cd waive-cli && ./scripts/install.sh
 waive setup    # find every model server on your network and give each one a job
 waive tui      # start working
 ```
 
 > [!NOTE]
-> **New in 0.5** — ready before you type, and never stuck waiting.
-> - **Warm start.** The session checks your models, reads the project and warms the
->   model's prompt cache while you are still reading the screen, so the first reply skips
->   prefilling the system prompt and tools.
-> - **Background subagents.** `delegate(background: true)` hands work off and keeps
->   going; results arrive when they land. Type while it works — your message reaches the
->   agent at its next step.
-> - **Long jobs.** `ctrl+b` moves a running command to the background; the agent can
->   watch it and wake when it finishes. Remote jobs over `ssh` get a warning before the
->   connection takes them down.
-> - **The real window.** vLLM, SGLang, TGI, llama.cpp and tensorfold are measured, a
->   window the server states replaces a guess, and replies use the room that is free.
+> **New in 0.5** — ready before you type, and long jobs that don't hold the turn.
+> - **Warm start.** When a session opens it checks your models and reads the project at
+>   once, instead of on your first prompt. On a local server it also warms the prompt
+>   cache, so the first reply skips prefilling the system prompt and tools. While idle it
+>   re-checks every provider and tells you when one stops or starts answering.
+> - **Long jobs.** `ctrl+b` (or `/bg`) moves a running command to the background. The
+>   agent can `watch` it and is woken when it prints a matching line or exits. Remote
+>   jobs over `ssh` get a warning before the connection takes them down.
+> - **The window the server states.** A model the server doesn't list, or lists without
+>   a window, gets its real window from `/tokenize` or a refusal instead of an 8,192-token
+>   guess. tensorfold is recognised and measured like vLLM.
 >
-> Everything since 0.3 is in the [changelog](CHANGELOG.md).
+> From 0.4: background subagents, messages typed mid-turn, and replies that use the free
+> window. Every release since 0.2 is in the [changelog](CHANGELOG.md).
 
 ## Why Waive
 
@@ -70,7 +71,8 @@ waive tui      # start working
 People running OpenAI-compatible servers on a desk or a LAN — vLLM, llama.cpp, Ollama,
 LM Studio — with tool calling and a window of at least 32,768 tokens (65,536 is the
 comfortable floor). Hosted providers work as a fallback or a primary. Linux is where
-Waive is built and tested; macOS works; Windows runs under WSL. The event stream
+Waive is built and tested; macOS should work but is untested; Windows runs under WSL
+([platforms](#run-a-model)). The event stream
 (`waive run --json`, documented field by field in [docs/EVENTS.md](docs/EVENTS.md)) and
 the Python SDK (`ramp.sdk`) are the integration surfaces for scripts, CI and embedding. A GitHub
 Action (`action.yml`, [docs/github-action.md](docs/github-action.md)) runs tasks,
@@ -78,28 +80,32 @@ reviews pull requests and fixes failing runs.
 
 ## Quick start
 
+**Requirements:** Python 3.11–3.13, **git** (checkpoints, subagent worktrees and the
+archive all use it) and **ripgrep** (for `search_files`). The installer stops without git
+and warns without ripgrep, printing the command that installs it — and Waive does the
+same at the point of use, naming the command that fixes *this* environment.
+
+There is no PyPI package (the name is taken): install from this repository.
+
 ```bash
+git clone https://github.com/mtecnic/waive-cli && cd waive-cli
 ./scripts/install.sh                      # builds .venv, puts `waive` on your PATH
 ./scripts/install.sh --browser            # + chromium for the browser tool (~150 MB, once)
 
 waive setup                                # find every server here, assign the roles
-waive run "add a --verbose flag and a test for it"
-waive run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
-waive tui                                  # interactive
-waive providers add openrouter             # or openai, anthropic, gemini, deepseek, groq, mistral, together
+waive tui                                  # the interactive agent
+waive run "add a --verbose flag and a test for it"   # one task, no UI
+waive providers add openrouter             # optional: a hosted model as a fallback
 ```
 
-**Requirements:** Python 3.11+, **git** (checkpoints, subagent worktrees and the archive
-all use it) and **ripgrep** (for `search_files`). The installer stops without git and
-warns without ripgrep, printing the command that installs it. Waive does the same at the
-point of use: when a package, a program or a shell command is missing, it names the
-command that fixes *this* environment, so the agent can act on it instead of guessing.
+`waive providers add` takes openrouter, openai, anthropic, gemini, deepseek, groq, mistral
+or together; it reads the key from the environment or asks once.
 
 <details>
 <summary><b>Installer options</b></summary>
 
-The script syncs the environment from `uv.lock` and links `.venv/bin/ramp` into
-`~/.local/bin` (or `$RAMP_BIN_DIR`). It installs uv if it is missing — asking first on a
+The script syncs the environment from `uv.lock` and links `.venv/bin/waive` (and its
+old name, `ramp`) into `~/.local/bin` (or `$RAMP_BIN_DIR`). It installs uv if it is missing — asking first on a
 terminal, silently falling back to pip when nobody is there to ask.
 
 | Flag | Does |
@@ -109,14 +115,14 @@ terminal, silently falling back to pip when nobody is there to ask.
 | `--scan` | Run `waive scan --auto --yes` when the install finishes |
 | `--pip` | Skip uv entirely |
 | `--yes`, `-y` | Answer yes to every question |
-| `--uninstall` | Remove the link, `.venv` and any `uv tool` install; `~/.ramp` is left alone |
+| `--uninstall` | Remove the `waive` and `ramp` links, `.venv` and any `uv tool` install; `~/.ramp` is left alone |
 
 </details>
 
 > [!TIP]
 > `waive setup` is `waive scan --auto`: it probes, benchmarks, proposes roles and writes
-> nothing until you accept. Add `--no-bench` to skip the timing, or `--yes` to accept
-> without the prompt. Then `waive doctor` checks the rest — git and ripgrep, every
+> nothing until you accept. `--yes` accepts without the prompt; to skip the timing, run
+> `waive scan --auto --no-bench` instead. Then `waive doctor` checks the rest — git and ripgrep, every
 > provider, each role's context window, and one tiny tool call to the main model — and
 > says what to do about anything it finds.
 
@@ -160,11 +166,14 @@ providers:
 ```
 
 LM Studio is the same, with `--url http://localhost:1234/v1` and the context length set
-when you load the model. A URL ending in `/v1` is fine either way.
+when you load the model. A URL ending in `/v1` is fine either way. A server that states
+no window anywhere Waive can ask is assumed to hold 8,192 tokens until you set
+`context_window`, and `waive doctor` warns about it.
 
-**Platforms:** Linux is where Waive is built and tested. macOS works; `waive scan` reads
-`arp` and `ifconfig` when iproute2 is missing, and still finds fewer hosts than Linux,
-so add servers with `waive providers add`. On Windows, use WSL — the shell tool needs a
+**Platforms:** Linux is where Waive is built and tested, and the only platform CI runs.
+macOS should work but is untested here — the Seatbelt sandbox profile has never run on a
+Mac. `waive scan` reads `arp` and `ifconfig` when iproute2 is missing, and still finds
+fewer hosts than Linux, so add servers with `waive providers add`. On Windows, use WSL — the shell tool needs a
 POSIX terminal.
 
 ## What's in the box
@@ -179,8 +188,9 @@ POSIX terminal.
   connected in the background — a slow one delays the first request by at most
   `tool.mcp_startup_wait` (3 s). ([mcp](examples/mcp/))
 - **Understands code in any language with a language server.** `code_intel` resolves
-  definitions, references, renames, hover and a file's symbols: Python through jedi and
-  JavaScript/TypeScript through the TypeScript service, with nothing to install, and
+  definitions, references, renames, hover and a file's symbols: Python through jedi with
+  nothing to install, JavaScript/TypeScript through the TypeScript service (it needs
+  `node`; a pinned `typescript` is fetched once with npm when the project has none), and
   every other language through whichever LSP server is on PATH -- gopls,
   rust-analyzer, clangd, jdtls, ruby-lsp, lua-language-server, zls -- or one named
   under `code_intel.servers`. `diagnostics` adds that server's errors for the files it
@@ -198,7 +208,8 @@ POSIX terminal.
 - **Knows the shape of the repository before it searches.** The system prompt carries a
   ranked map of the code: the files with the most recent git activity and the most
   references first, each with its top-level classes (and their methods), functions and
-  signatures -- Python read with `ast`, JS/TS, Go, Rust, Java, Ruby and C by pattern --
+  signatures -- Python read with `ast`; JS/TS, Go, Rust, Java, Kotlin, Scala, C#, Ruby,
+  C and C++ by pattern --
   in about 4% of the window. Built once per session so the prompt stays cacheable;
   `code_intel.repo_map: false` leaves it out.
 - **Reads more than text.** `read_file` returns PNG, JPEG, GIF and WebP as pictures the
@@ -638,7 +649,7 @@ the version.
 | `waive trust` | Allow a project's `.ramp.yaml` to act | `waive trust --show` |
 
 <details>
-<summary><b>Command groups</b> — model, config, providers, mcp, skills, memory, cron, archive</summary>
+<summary><b>Command groups</b> — model, config, providers, mcp, skills, plugins, memory, cron, archive</summary>
 
 | Command | What it does |
 |---|---|
@@ -663,13 +674,14 @@ the version.
 | **`waive skills`** | |
 | `waive skills list` | List available skills, optionally filtered by task |
 | `waive skills add` | Fetch a skill, scan it, show it, install it when you say so |
+| `waive skills update` | Re-fetch installed skills and replace the changed ones |
+| **`waive plugins`** | |
 | `waive plugins add` | Fetch a plugin (skills, hooks, MCP servers), scan all of it, install when you say so |
 | `waive plugins list` | Installed plugins and what each adds |
 | `waive plugins update` | Fetch a plugin again; show the new findings before replacing it |
 | `waive plugins disable` | Keep a plugin installed but load none of it |
 | `waive plugins enable` | Load a disabled plugin again |
 | `waive plugins remove` | Uninstall a plugin |
-| `waive skills update` | Re-fetch installed skills and replace the changed ones |
 | `waive skills remove` | Remove a skill from the profile |
 | `waive skills proposals` | Skill edits a session proposed, waiting for review |
 | `waive skills review` | Show a proposal's diff and apply it |
@@ -699,9 +711,15 @@ the version.
 object per line and closes with a `summary` object; the exit code is `0` on success, `1`
 on error, `2` on a usage mistake, `3` when the iteration limit was hit and `130` when it
 was cancelled. `--quiet` prints only the answer, `--tools` narrows the toolsets,
-`--reasoning` sets how often it thinks, and `--extend` lets a long task earn more
+`--reasoning` prints the model's thinking, `--until 'pytest -q'` retries until the
+command exits 0 (`--attempts`, 5 by default), and `--extend` lets a long task earn more
 iterations past the per-turn ceiling. `waive continue` resumes the newest session in the
 current profile.
+
+```bash
+waive run --json "summarise this repo" | jq -c 'select(.type=="turn_complete")'
+echo 'fix the failing tests' | waive run --until 'pytest -q'
+```
 
 <details open>
 <summary><b>Inside the TUI</b></summary>
@@ -738,6 +756,10 @@ current profile.
 | `/processes` | `/processes [log\|kill <id>]` | Background processes the agent started |
 
 `/help` also answers to `?`, `/clear` to `/new`, and `/model` to `/models`.
+
+**Keys:** shift+tab steps through the autonomy modes, `ctrl+u` undoes the last turn's
+changes, `ctrl+r` shows its diff, `ctrl+p` toggles plan mode, `ctrl+z` suspends to the
+shell and `ctrl+d` quits. `/help` lists them all.
 
 **Esc stops** a running turn or goal loop at once — even before the model's first token —
 and leaves whatever you had started typing in the prompt. With nothing running it clears
@@ -823,14 +845,15 @@ your `~/.claude/settings.json` (matchers like `Bash|Edit` map onto Waive's tools
 say so.
 
 **Telemetry** is a seam, not a service: `telemetry.sinks` takes `jsonl`, `log` and
-`otlp`, and empty means measured and discarded. Records carry numbers and names —
+`otlp` (which needs the `otel` extra), and empty means measured and discarded. Records carry numbers and names —
 tokens, durations, model refs, tool names, and a failure's *kind* — never message text.
 `waive usage` does not depend on it: it reads token counts from the session store.
 
 **Web access** goes through a Sorted instance at `web.url`. The one configured out of the
 box is a public service run by Waive's author — not on your machine — so `web_search`
-works without an account, and the **first query asks**, in every mode, naming the host,
-because a search query can name what you are working on. "Always this" saves `web.consent: allow`; point `web.url`
+works without an account, and the **first query asks** — in every mode but an
+interactive `auto` session — naming the host, because a search query can name what you
+are working on. "Always this" saves `web.consent: allow`; point `web.url`
 at your own instance and nothing is asked. For a different engine, set
 `web.enabled: false` and register a search MCP server instead.
 
@@ -882,9 +905,9 @@ it waits for MCP servers, probes every provider, resolves the model, and reads t
 project (workspace snapshot, repo map) at the same time as the model checks. Then, in an
 interactive session on a local endpoint, it sends the system prompt and tool schemas once with a one-token reply
 so the server caches that prefix (`agent.prewarm: auto | on | off`), and the first real
-request prefills only your message. A provider seen recently is trusted at once and
-re-probed in the background. While the session sits idle it re-checks every provider
-every `discovery.refresh_seconds` (300), says once when one stops or starts answering, and
+request prefills only your message. A provider whose last probe found it healthy is
+trusted at once and re-probed in the background. While the session sits idle it
+re-checks every provider every `discovery.refresh_seconds` (300; `0` turns it off), says once when one stops or starts answering, and
 re-warms the prefix. The status bar shows each stage ("checking models…"), and a prompt
 you send flips it to working at once. *Evidence:* `agent/loop.py` (`warm_up`, `_prewarm`),
 `cli/runtime.py` (`_keep_ready`), `provider/discovery.py` (`stale_ok`).
@@ -898,13 +921,16 @@ without that label), llama.cpp its context pool on `/props` and `/slots`, SGLang
 one, or the pool divided among Waive's own requests that can land on that box — main,
 the summariser, subagents — whichever is smaller, and the session says so when it is
 smaller. A vLLM whose `/metrics` cannot be read still counts as holding one full
-`max_model_len` request, because vLLM will not start otherwise. A listing that names no
-window at all is asked once with an impossible reply size, and servers that check
-limits (vLLM, SGLang, TGI, most hosted APIs) refuse it stating their window; TGI's
-`/info` is read too. Anything that reports none of this stays at 65,536 and the notice
-says why — "`/metrics` returned 404" — once the fixed cap for every local box: on one
-whose cache holds 2,129,742 tokens that spent a quarter of a 262,144 window and
-summarised a long turn every four minutes. `model.context_window_cap` is a hard cap if set, and a per-provider
+`max_model_len` request, because vLLM will not start otherwise. tensorfold's pool is
+exactly its window, divided the same way. A model whose listing names no window, or that
+the server does not list at all, is asked once: `/tokenize` first (vLLM and tensorfold
+state `max_model_len` there), then a request for an impossible reply size, which servers
+that check limits (vLLM, SGLang, TGI, most hosted APIs) refuse stating their window;
+TGI's `/info` is read too. Any other local server that states a window but whose cache
+cannot be read is held to 65,536, and the notice says why — "`/metrics` returned 404".
+That was once the fixed cap for every local box: on one whose cache holds 2,129,742
+tokens it spent a quarter of a 262,144 window and summarised a long turn every four
+minutes. A server that states no window at all is assumed to have 8,192. `model.context_window_cap` is a hard cap if set, and a per-provider
 `context_window` overrides both. Hosted endpoints are never capped. Where a number had
 to be estimated the UI marks it with `~`. *Evidence:* `provider/discovery.py`
 (`measure_kv_pool`), `provider/registry.py`.
@@ -924,8 +950,8 @@ the conversation. *Evidence:* `session/budget.py`, `tool/schema.py`.
 a quarter of the window, capped at 65,536 and at the model's own output limit — is what
 compaction keeps free, so every reply can count on it. What a request *asks for* is
 the room actually left: the window minus the prompt minus a margin (2 % for a measured
-count, 5 % for an estimate), never below the reserve and never above 131,072 or
-`model.max_response_tokens`. Holding every reply to the reserve cut a thinking model off
+count, 5 % for an estimate), never below the reserve and never above 131,072;
+`model.max_response_tokens`, when set, replaces all of this. Holding every reply to the reserve cut a thinking model off
 at 16,384 tokens on a 65,536 window with three quarters of it empty. If a server still
 refuses the size and its refusal says the prompt alone fits, Waive asks again for the
 reserve before it compacts anything. A reply that is cut off before it makes a tool call
@@ -1003,8 +1029,8 @@ a connected server offers either. *Evidence:* `mcp/client.py`, `mcp/oauth.py`,
 
 **Telemetry records numbers and names, never text.** A span carries the model ref, the
 tool name, token counts and durations, and a failed span records the *kind* of failure
-— `Span.fail` refuses anything with a space in it, so a command's stderr or a server's
-message cannot ride along. The sink is a seam so the default can be nothing.
+— `Span.fail` records anything that is not a short label as `unlabelled`, so a
+command's stderr or a server's message cannot ride along. The sink is a seam so the default can be nothing.
 *Evidence:* `telemetry.py`.
 
 </details>
@@ -1034,8 +1060,8 @@ lists the rules each shipped bug left behind.
 > profile by its text, never on a Mac; the LSP client against a fake language server;
 > the GitHub Action by its command mapping, never on a GitHub runner; MCP sampling,
 > roots and `list_changed` against a scripted server; and the reviewer model and
-> best-of-N against recorded model replies. bubblewrap and its network allowlist were
-> run for real.
+> best-of-N against recorded model replies; SGLang's `/server_info` and TGI's `/info`
+> against recorded responses. bubblewrap and its network allowlist were run for real.
 > There is no PyPI package — the name is taken — so installation is from this
 > repository: `git clone` and `./scripts/install.sh`.
 
@@ -1153,11 +1179,11 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 ### Dependencies and standards
 
 - [Playwright](https://playwright.dev) runs the `browser` tool on its Chromium; the page is addressed through its aria snapshot.
-- [ripgrep](https://github.com/BurntSushi/ripgrep) is the one non-Python requirement; `search_files` runs it.
+- [git](https://git-scm.com) and [ripgrep](https://github.com/BurntSushi/ripgrep) are the non-Python requirements: git for checkpoints and worktrees, ripgrep for `search_files`.
 - The [Model Context Protocol](https://modelcontextprotocol.io) specification, which originated at Anthropic, is what `waive mcp` speaks to external servers.
 - [Sorted](https://waive.online/sorted) is the default `web_search` backend (`web.url`).
 - The changelog follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org), and `CITATION.cff` follows the [Citation File Format](https://citation-file-format.github.io).
-- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi; playwright in the `browser` extra.
+- Python dependencies, pinned exactly in `pyproject.toml`: httpx, pydantic, pydantic-settings, textual, rich, typer, shellingham, pyyaml, aiosqlite, aiofiles, croniter, python-dotenv, typing-extensions, jedi; playwright in the `browser` extra, keyring in `keyring`, and the OpenTelemetry SDK and OTLP exporter in `otel`.
 
 `COMPARATIVE_ANALYSIS.md` records the research behind the borrowing, feature by feature, and `ARCH.md` credits each design principle to its source.
 
@@ -1167,7 +1193,7 @@ The other 10 — `background-services`, `checking-deliverables`, `checkpoints-an
 
 ```bash
 ./scripts/install.sh --dev
-uv run pytest tests/                  # ~4,700 tests, hermetic, random order
+uv run pytest tests/                  # ~4,800 tests, hermetic, random order
 uv run pytest tests/ -m "not live and not browser"  # skip Chromium too
 uv run pytest -m live                 # the ones that need a real endpoint, opt-in
 uv run ruff check ramp/ tests/ scripts/ evals/ examples/
@@ -1193,7 +1219,7 @@ server.
 `uv tool install --editable .` is a second environment: it resolves its own
 dependencies, so a change to `pyproject.toml` leaves the `waive` on your PATH stale
 while `uv run waive` is current. The installer's symlink into `~/.local/bin` avoids
-that, and removes a `uv tool` install it finds.
+that; `./scripts/install.sh --uninstall` also removes a `uv tool` install.
 
 GitHub topics: agent, coding-agent, llm, local-first, vllm, llama-cpp,
 openai-compatible, anthropic, gemini, bedrock, mcp, tui, textual, python, cli.

@@ -10,9 +10,11 @@ behind each entry and the reference it was modelled on.
 ## [0.5.0] - 2026-12-15
 
 Waive gets ready before you type and stays responsive while it works. A session checks
-its models, reads the project and warms the model's prompt cache when it opens, not on
-the first prompt. A long command moves to the background with `ctrl+b`, and the agent can
-watch it and wake when it finishes. A window the server states replaces a guessed one.
+its models and reads the project when it opens, not on the first prompt, and on a local
+server an interactive session also warms the model's prompt cache. A long command moves to
+the background with `ctrl+b`, and the agent can watch it and wake when it finishes; one
+run over `ssh` gets a warning before the connection takes it down. A window the server
+states replaces a guessed one, and tensorfold is recognised.
 
 ### Changed
 - A session gets ready when it opens instead of on the first prompt. Checking models
