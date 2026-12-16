@@ -61,6 +61,7 @@ DESCRIPTIONS: dict[str, str] = {
     "discovery.scan_ports": "Ports `waive scan` probes (Ollama, llama.cpp, vLLM, LM Studio).",
     "discovery.ttl_seconds": "How long a discovered model list stays fresh before re-probing.",
     "discovery.probe_timeout": "Seconds to wait for an endpoint before treating it as down.",
+    "discovery.refresh_seconds": "While idle, re-probe every provider this often (0: never).",
     # permission
     "permission.mode": "safe = confirm every change · dev = confirm shell · auto = never ask, except before deleting a whole project, repo, home or disk · plan = plan mode's preset (reads and network free, delete denied). A project .ramp.yaml can only lower this.",
     "permission.plan_notes": "Files write_file/patch may still touch in plan mode -- the plan, devlogs, logs. Globs on the workdir-relative path. From a project .ramp.yaml this needs `waive trust`.",
@@ -87,6 +88,7 @@ DESCRIPTIONS: dict[str, str] = {
     "agent.max_iterations": "Tool-call rounds before the agent stops and asks.",
     "agent.max_extensions": "Extra rounds the agent may earn by asking, in blocks.",
     "agent.auto_extend": "Let unattended runs extend themselves too.",
+    "agent.prewarm": "Warm the model's prompt cache at session start: auto, on or off.",
     "agent.doom_thresholds": "Repeat counts that earn an advisory reminder.",
     "agent.doom_threshold": "Superseded by agent.doom_thresholds; still honoured.",
     "agent.doom_window": "How many recent calls are examined for repetition.",

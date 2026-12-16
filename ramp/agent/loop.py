@@ -128,6 +128,9 @@ MIDSTREAM_RETRIES = 2
 #: does not spin. Counted from zero again after any reply that finishes.
 CUT_OFF_CONTINUES = 2
 
+#: A session's warm-up slower than this says which step took the time.
+SLOW_WARM_SECONDS = 3.0
+
 
 @dataclass(slots=True)
 class TurnStats:
@@ -220,6 +223,11 @@ class AgentLoop:
     _last_facts: dict[str, str] = field(default_factory=dict, init=False)
     #: The `max_tokens` the last request asked for, so a cut-off can name its limit.
     _last_max_tokens: int = field(default=0, init=False, repr=False)
+    #: Warm the server's prompt-prefix cache when the session opens: `auto` on local
+    #: endpoints only (a hosted call costs money), `on` everywhere, `off`.
+    prewarm: str = "off"
+    #: The session's warm-up (`warm_up`), started once and awaited by the first turn.
+    _warm: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _preflown: bool = field(default=False, init=False, repr=False)
     #: Model refs whose window has been reported to the user in this session.
     _windows_announced: set[str] = field(default_factory=set, init=False, repr=False)
@@ -299,8 +307,128 @@ class AgentLoop:
         text, level = note
         await actor.publish(ev.StatusEvent(text, level))
 
+    def warm_up(self, actor: SessionActor) -> asyncio.Task[None]:
+        """Get the session ready now, rather than on the first prompt.
+
+        Everything the first turn used to do before its first request -- the MCP wait,
+        probing every provider, resolving the model, building the system prompt --
+        depends on nothing the user types, and ran sequentially inside that turn while
+        the screen looked idle. Started when the session opens, the first prompt waits
+        only for what is left. Idempotent: one task, awaited by whoever needs it.
+        """
+        if self._warm is None:
+            self._warm = asyncio.create_task(
+                self._warm_up(actor), name=f"warm-up-{actor.session_id}"
+            )
+        return self._warm
+
+    async def _warm_up(self, actor: SessionActor) -> None:
+        session_id = actor.session_id
+        started = time.monotonic()
+        stages: dict[str, float] = {}
+
+        async def timed(stage: str, work: Awaitable[Any]) -> Any:
+            begun = time.monotonic()
+            try:
+                return await work
+            finally:
+                stages[stage] = stages.get(stage, 0.0) + time.monotonic() - begun
+
+        try:
+            await actor.publish(ev.SessionPreparing(session_id, "checking models"))
+            # In parallel: the model checks (MCP wait, every provider probed, roles
+            # repaired) and the project read (snapshot, repo map) need nothing from
+            # each other. Resolve waits for the first, because role repair can move it.
+            await asyncio.gather(
+                timed("checking models", self._preflight(actor)),
+                timed("reading the project", self.context_builder.prepare()),
+            )
+            resolved = await timed(
+                "checking models", self.providers.resolve(self.model_ref, role=self.role)
+            )
+            for text, level in self._window_warnings(resolved):
+                await actor.publish(ev.StatusEvent(text, level))
+            self.context_builder.served_model = resolved.ref
+            self.context_builder.served_endpoint = resolved.endpoint.url
+            system = await timed("reading the project", self.context_builder.build())
+            if self._should_prewarm(resolved):
+                await actor.publish(ev.SessionPreparing(session_id, "warming the model"))
+                await timed("warming the model", self._prewarm(session_id, resolved, system))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # The first turn meets the same failure on its own path, with the error
+            # handling that path has; warming up must never be the thing that breaks.
+            log.info("warm-up stopped early: %s", exc)
+        total = time.monotonic() - started
+        summary = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in stages.items())
+        log.info("session ready in %.1fs (%s)", total, summary or "nothing to do")
+        with contextlib.suppress(Exception):
+            if total >= SLOW_WARM_SECONDS and stages:
+                slowest = max(stages, key=lambda name: stages[name])
+                await actor.publish(ev.StatusEvent(
+                    f"ready in {total:.1f}s -- most of it {slowest} ({stages[slowest]:.1f}s); "
+                    "`waive doctor` shows which provider is slow to answer",
+                    "info",
+                ))
+            await actor.publish(ev.SessionPreparing(session_id, "", round(total, 2)))
+
+    async def rewarm(self, session_id: str) -> None:
+        """Warm the prefix again while idle: servers evict prefixes nobody is using.
+        Only once the session's own warm-up is done, and never raises."""
+        if self._warm is None or not self._warm.done() or not self.context_builder.is_frozen:
+            return
+        try:
+            resolved = await self.providers.resolve(self.model_ref, role=self.role)
+            if self._should_prewarm(resolved):
+                await self._prewarm(session_id, resolved, await self.context_builder.build())
+        except Exception as exc:
+            log.debug("re-warm skipped: %s", exc)
+
+    def _should_prewarm(self, resolved: ResolvedModel) -> bool:
+        if self.prewarm == "on":
+            return True
+        if self.prewarm != "auto":
+            return False
+        from ramp.provider.hosts import is_local_address
+
+        return is_local_address(resolved.endpoint.url)
+
+    async def _prewarm(self, session_id: str, resolved: ResolvedModel, system: str) -> None:
+        """Have the server cache the prompt's prefix before the first prompt arrives.
+
+        The first real request opens with the same system prompt and tool schemas --
+        10-20k tokens -- and a server with prefix caching (vLLM's default, llama.cpp's
+        `cache_prompt`) prefills them once and keeps them. Sent the way `_sample` sends,
+        thinking settings included, so the prefix is byte-identical; one token asked
+        for, nothing stored in the conversation, one usage row as role `prewarm`.
+        """
+        schemas = self.registry.schemas(self.tool_context)
+        thinking = wants_thinking(self.reasoning, Step.OPENING)
+        request = ChatRequest(
+            model=resolved.model_id,
+            messages=to_openai_messages([Message(role=Role.USER, content=".")], system),
+            tools=schemas or None,
+            max_tokens=1,
+            extra=dict(thinking_kwargs(thinking, self.effort)),
+            session_id=session_id,
+        )
+        started = time.monotonic()
+        try:
+            async for event in self.providers.stream(request, resolved):
+                if isinstance(event, CompletionDone):
+                    await self._record_usage(
+                        session_id, resolved, event.completion, started, role="prewarm"
+                    )
+        except LLMError as exc:
+            log.info("prewarm skipped: %s", exc)
+
     async def run_turn(self, actor: SessionActor, prompt: str) -> None:
         """Execute one user turn to completion."""
+        if self._warm is not None:
+            # Shielded: cancelling this turn must not cancel the session's warm-up,
+            # which the next turn would otherwise have to redo from the start.
+            await asyncio.shield(self._warm)
         await self._preflight(actor)
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])
@@ -984,7 +1112,8 @@ class AgentLoop:
         return completion
 
     async def _record_usage(
-        self, session_id: str, resolved: ResolvedModel, completion: Completion, started: float
+        self, session_id: str, resolved: ResolvedModel, completion: Completion, started: float,
+        *, role: str | None = None,
     ) -> None:
         """One row and one event per completion: who answered, what it cost, how long."""
         served = completion.served_by or resolved.ref
@@ -995,7 +1124,7 @@ class AgentLoop:
             ts=datetime.now(UTC).isoformat(timespec="milliseconds"),
             provider=provider,
             model=model,
-            role=self.role,
+            role=role or self.role,
             prompt_tokens=usage.prompt_tokens if usage else 0,
             completion_tokens=usage.completion_tokens if usage else 0,
             cache_read_tokens=usage.cache_read_tokens if usage else 0,
@@ -1010,7 +1139,7 @@ class AgentLoop:
             session=session_id,
             provider=provider,
             model=model,
-            role=self.role,
+            role=record.role,
             prompt_tokens=record.prompt_tokens,
             completion_tokens=record.completion_tokens,
             cache_read_tokens=record.cache_read_tokens,

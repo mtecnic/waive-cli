@@ -105,6 +105,9 @@ def scripted_completer(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> 
             if request.url.path == "/tokenize":
                 return httpx.Response(200, json={"count": 100})
             payload = json.loads(request.content)
+            if payload.get("max_tokens") == 1:
+                # A session's prefix warm-up when it opens, not the command's completion.
+                return httpx.Response(200, content=text_turn("."))
             seen.append(payload)
             text = queue.pop(0) if queue else "NOTHING"
             if payload.get("stream"):

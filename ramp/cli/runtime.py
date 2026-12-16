@@ -88,7 +88,7 @@ from ramp.provider.stream import Completion, CompletionDone, TextDelta
 from ramp.session.actor import SessionActor
 from ramp.session.budget import TEMPLATE_OVERHEAD
 from ramp.session.context import ESTIMATE_CHARS_PER_TOKEN, estimate_tokens
-from ramp.session.events import ErrorEvent, SessionReady, TurnCancelled, TurnComplete
+from ramp.session.events import ErrorEvent, SessionReady, StatusEvent, TurnCancelled, TurnComplete
 from ramp.session.message import Role, to_openai_messages
 from ramp.session.store import Session, SessionStore
 from ramp.telemetry import build_sinks
@@ -437,6 +437,9 @@ class Runtime:
     _subagent_parent: dict[str, str] = field(default_factory=dict, init=False)
     #: Each main session's background subagents, stopped at shutdown.
     _background: list[BackgroundTasks] = field(default_factory=list, init=False)
+    #: The newest interactive session, which the idle health check reports to.
+    _live: tuple[SessionActor, AgentLoop] | None = field(default=None, init=False)
+    _health_task: asyncio.Task[None] | None = field(default=None, init=False)
     # The project's trust state: None when its config declares nothing executable.
     project_trust: TrustReport | None = field(default=None, init=False)
     # ramp's state directory (`RAMP_HOME`), where trusted.yaml lives.
@@ -779,6 +782,10 @@ class Runtime:
         # Before the store closes. This is the whole story for a headless `waive run`,
         # whose process lifetime is one turn -- and it runs on ctrl-c too, because
         # cli/main._graceful cancels rather than raising.
+        if self._health_task is not None:
+            self._health_task.cancel()
+            await asyncio.gather(self._health_task, return_exceptions=True)
+            self._health_task = None
         for background in self._background:
             await _shutting_down("background subagents", background.cancel_all(), 15.0)
         self._background.clear()
@@ -978,7 +985,7 @@ class Runtime:
     async def _readiness_line(self) -> tuple[str, str] | None:
         from ramp.provider import readiness as ready
 
-        results = await self.providers.discover_all()
+        results = await self.providers.discover_all(stale_ok=True)
         if not results:
             return None
         chains = {role: self.config.model.role_chain(role) for role in ready.ROLES}
@@ -1225,6 +1232,40 @@ class Runtime:
                     await worktree.remove(tree)
 
         return run
+
+    async def _keep_ready(self) -> None:
+        """While the session is idle, re-probe every provider and re-warm the model.
+
+        Failover already skips a provider discovery marked down; this keeps that mark
+        current, so a box that went down while the user was away is known before the
+        next prompt instead of found by a request that times out. A change is said
+        once. The prefix warm-up is repeated because servers evict prefixes that sit
+        idle. Never while a turn runs.
+        """
+        interval = self.config.discovery.refresh_seconds
+        known = self.providers.health()
+        while True:
+            await asyncio.sleep(interval)
+            if self._live is None:
+                continue
+            actor, loop = self._live
+            if actor.busy:
+                continue
+            try:
+                await self.providers.discover_all(force=True)
+            except Exception as exc:
+                log.debug("idle health check failed: %s", exc)
+                continue
+            now = self.providers.health()
+            for name, healthy in now.items():
+                if name in known and known[name] != healthy:
+                    await actor.publish(StatusEvent(
+                        f"{name} is answering again" if healthy else f"{name} stopped answering",
+                        "info" if healthy else "warning",
+                    ))
+            known = now
+            if not actor.busy:
+                await loop.rewarm(actor.session_id)
 
     async def _served_by(self, session_id: str) -> str | None:
         """The model that answered the session's last reply."""
@@ -1616,6 +1657,9 @@ class Runtime:
         loop = self._assemble_loop(session_id, model_ref, tool_context)
         loop.inbox = inbox
         loop.await_background = self.non_interactive
+        # Interactive only: a headless run sends its real request at once, so warming
+        # first only adds a round-trip, and one-shot commands never use the main model.
+        loop.prewarm = "off" if self.non_interactive else self.config.agent.prewarm
         return loop
 
     def _assemble_loop(
@@ -1970,6 +2014,13 @@ class Runtime:
         actor = SessionActor(session.id, loop.run_turn)
         actor.start()
         self._started_sessions.append(session.id)
+        # Now, not on the first prompt: checking models, reading the project and
+        # warming the model run while the user is still reading the screen.
+        loop.warm_up(actor)
+        if not self.non_interactive and self.config.discovery.refresh_seconds > 0:
+            self._live = (actor, loop)
+            if self._health_task is None or self._health_task.done():
+                self._health_task = asyncio.create_task(self._keep_ready(), name="keep-ready")
         background = loop.tool_context.background
         if background is not None and not self.non_interactive:
             # A result that finishes while no turn is running wakes the session, so it

@@ -81,6 +81,10 @@ class DiscoveryConfig(BaseModel):
     )
     ttl_seconds: int = 300
     probe_timeout: float = 2.0
+    # While a session is open and idle, re-probe every provider this often, so a box
+    # that went down is known before the next prompt rather than found by a request
+    # that times out. 0 turns it off.
+    refresh_seconds: int = 300
 
 
 def _default_role_effort() -> dict[str, EffortLevel]:
@@ -419,6 +423,10 @@ class AgentConfig(BaseModel):
     # Whether a run with nobody watching may extend itself. Off, so cron jobs and evals
     # stay bounded and reproducible; the interactive surfaces turn it on.
     auto_extend: bool = False
+    # Warm the model server's prompt-prefix cache when a session opens, by sending the
+    # system prompt and tool schemas once with a one-token reply. `auto`: local
+    # endpoints only, because a hosted call costs money.
+    prewarm: Literal["auto", "on", "off"] = "auto"
     # Run lengths that earn a loop-hygiene reminder, ascending. A list rather than one
     # number because the reminder escalates: the first is a short nudge, the rest name
     # the tool, the run length and the arguments. Nothing is ever vetoed on the strength

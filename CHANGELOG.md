@@ -7,7 +7,30 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+Waive gets ready before you type and stays responsive while it works. A session checks
+its models, reads the project and warms the model's prompt cache when it opens, not on
+the first prompt. A long command moves to the background with `ctrl+b`, and the agent can
+watch it and wake when it finishes. A window the server states replaces a guessed one.
+
+### Changed
+- A session gets ready when it opens instead of on the first prompt. Checking models
+  (the MCP wait, every provider probed, roles repaired, the model resolved) and reading
+  the project (the workspace snapshot and repo map) run in parallel at startup, and the
+  status bar names each stage. A prompt sent while that is still running shows as working
+  at once and waits only for what is left.
+- A provider whose last discovery said it was healthy is used at once at startup and
+  re-probed in the background, instead of being waited on.
+
 ### Added
+- `agent.prewarm` (`auto` by default: local endpoints only): when an interactive session opens, the
+  system prompt and tool schemas are sent once with a one-token reply, so the model
+  server's prefix cache holds them and the first real request prefills only the user's
+  message. Recorded as role `prewarm` in `waive usage --by role`.
+- `discovery.refresh_seconds` (300): an idle session re-checks every provider on this
+  interval, says once when one stops or starts answering, and re-warms the prefix.
+- A `session_preparing` event on the `--json` stream (`docs/EVENTS.md`).
 - **`ctrl+b` / `/bg` moves the running command to the background.** A command that turned
   out to be long — a training run, a build over ssh — used to hold the turn until its
   timeout killed it. Now it keeps running as a background process, with its output so far
@@ -986,7 +1009,8 @@ durable tool calls with SIGKILL-proven recovery, worktree-isolated subagents,
 checkpoints and undo, the Textual TUI, cron, MCP (stdio), the archive, plan mode, the
 eval corpus -- and the invariants each one carries.
 
-[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/mtecnic/waive-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/mtecnic/waive-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mtecnic/waive-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mtecnic/waive-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mtecnic/waive-cli/releases/tag/v0.2.0

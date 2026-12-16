@@ -143,8 +143,15 @@ class AutoDiscovery:
         self.cache = DiscoveryCache(cache_root)
         self._client = client
         self._owns_client = client is None
+        #: Called with each result a background revalidation brings back (`stale_ok`).
+        self.on_refresh: Callable[[DiscoveryResult], None] | None = None
+        self._revalidating: dict[str, asyncio.Task[None]] = {}
 
     async def aclose(self) -> None:
+        for task in self._revalidating.values():
+            task.cancel()
+        await asyncio.gather(*self._revalidating.values(), return_exceptions=True)
+        self._revalidating.clear()
         if self._owns_client and self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -157,15 +164,26 @@ class AutoDiscovery:
         return self._client
 
     async def discover(
-        self, address: str, *, force: bool = False, use_cache: bool = True
+        self, address: str, *, force: bool = False, use_cache: bool = True,
+        stale_ok: bool = False,
     ) -> DiscoveryResult:
-        """Probe one address, consulting the cache unless told otherwise."""
+        """Probe one address, consulting the cache unless told otherwise.
+
+        ``stale_ok``: a cached answer past its TTL is returned at once, if it said the
+        box was healthy, and the box is re-probed in the background (`on_refresh` gets
+        the fresh result). A session opening against boxes it has seen before then
+        never waits on a probe; one that said "down" is still probed in line, because
+        trusting it would route around a box that may be back.
+        """
         url = normalise_address(address)
 
         if use_cache and not force:
             cached = self.cache.load(url)
             if cached is not None and cached.is_fresh(self.config.ttl_seconds):
                 log.debug("discovery cache hit for %s (age %.0fs)", url, cached.age_seconds())
+                return cached
+            if stale_ok and cached is not None and cached.healthy:
+                self._revalidate(url)
                 return cached
 
         result = await self._probe(url)
@@ -239,11 +257,26 @@ class AutoDiscovery:
     async def refresh(self, address: str) -> DiscoveryResult:
         return await self.discover(address, force=True)
 
+    def _revalidate(self, url: str) -> None:
+        """Re-probe ``url`` in the background, once at a time per address."""
+        if url in self._revalidating and not self._revalidating[url].done():
+            return
+
+        async def run() -> None:
+            result = await self._probe(url)
+            self.cache.store(result)
+            if self.on_refresh is not None:
+                self.on_refresh(result)
+
+        task = asyncio.create_task(run(), name=f"revalidate-{url}")
+        self._revalidating[url] = task
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
     async def discover_many(
-        self, addresses: list[str], *, force: bool = False
+        self, addresses: list[str], *, force: bool = False, stale_ok: bool = False
     ) -> list[DiscoveryResult]:
         """Probe several addresses concurrently, preserving input order."""
-        tasks = [self.discover(a, force=force) for a in addresses]
+        tasks = [self.discover(a, force=force, stale_ok=stale_ok) for a in addresses]
         return list(await asyncio.gather(*tasks))
 
     async def scan(

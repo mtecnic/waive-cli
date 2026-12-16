@@ -124,3 +124,11 @@ Fields: `kind`, `message`, `provider`, `status_code`, `retry_after`, `fatal`.
 A progress line (discovery, retries, warnings).
 
 Fields: `text`, `level`.
+
+### `session_preparing`
+
+What the session is getting ready before its first request can go out: checking models,
+reading the project, warming the model. It runs when the session opens, not on the first
+prompt. The last one has an empty `stage` and the total `seconds`.
+
+Fields: `session_id`, `stage`, `seconds`.

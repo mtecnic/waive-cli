@@ -2348,3 +2348,40 @@ that served it. `waive usage --by role` and `--delegations` make all of this cou
 
 Not done: a per-turn "2 delegations" count would need a new `TurnComplete` field on the
 versioned wire, and `waive usage --delegations` answers the question without it.
+
+## Ready before the first prompt (2026-12-15)
+
+The first prompt of a session sat for seconds with nothing on screen. Everything the first
+`run_turn` did before its first request -- `_preflight` (the MCP wait, `discover_all`,
+role repair), `providers.resolve`, `context_builder.build` -- depends on nothing the user
+types (`build` already ignored its argument), and the TUI only flipped to busy on the
+first `TurnStart`, published after all of it.
+
+- `AgentLoop.warm_up`, started by `Runtime.start_session`, runs it once at startup:
+  `gather(preflight, ContextBuilder.prepare())` (the snapshot and repo map, split out of
+  `build`), then resolve, then `build`, then `_prewarm`. `run_turn` awaits the task,
+  shielded, so cancelling a turn does not restart it. Each stage is published as
+  `SessionPreparing`; over `SLOW_WARM_SECONDS` the slowest stage is named once.
+- `_prewarm` sends the frozen system prompt and tool schemas with `max_tokens: 1`,
+  built like `_sample` (thinking kwargs included) so the prefix is byte-identical, for the
+  server's prefix cache. `agent.prewarm: auto` limits it to local endpoints. Scripted test
+  servers answer these requests separately (`ScriptedProvider.prewarms`).
+- `AutoDiscovery.discover(stale_ok=True)` returns a stale but healthy cache entry at once
+  and re-probes in the background (`on_refresh` → `ProviderRegistry._refreshed`); a
+  stale "down" is still probed inline.
+- `Runtime._keep_ready`: every `discovery.refresh_seconds` while the newest interactive
+  session is idle, `discover_all(force=True)`, announce health changes once, and
+  `AgentLoop.rewarm`.
+- The TUI flips to working on submit (`_begin_turn`), not on `TurnStart`.
+
+## The README's screenshot is drawn by the app (2026-12-15)
+
+The README had carried a comment since the TUI existed: "Screenshot recipe, when one is
+added". `scripts/screenshot.py` is that recipe. It builds a small project with a real bug
+(`calc.mean` adds one), points two providers at an in-process scripted model whose
+`/v1/models` and `/metrics` answer like a vLLM box, runs the real `RampApp` and real tools
+(read, the failing `pytest`, `patch`, the passing `pytest`), and saves the frame with
+`app.save_screenshot` to `docs/screenshot.svg`. The caption says the model is scripted.
+`tests/test_screenshot.py` reads the SVG's text rows back and checks what the app owns --
+the wordmark's tagline, the AUTO mode summary, one of the prompt's openings -- so a TUI
+change that would make the image a lie fails the suite until it is re-rendered.

@@ -163,6 +163,21 @@ class ErrorEvent:
 
 
 @dataclass(slots=True)
+class SessionPreparing:
+    """What the session is getting ready, before the first request can go out.
+
+    Published by `AgentLoop.warm_up` at each stage -- "checking models", "reading the
+    project", "warming the model" -- and once more with ``stage=""`` when it is done,
+    so a front end can say what it is waiting on instead of looking idle.
+    """
+
+    session_id: str
+    stage: str
+    #: Seconds spent so far, for the final ``stage=""`` event.
+    seconds: float = 0.0
+
+
+@dataclass(slots=True)
 class StatusEvent:
     """Free-form progress line for the status bar (discovery, retries, waiting)."""
 
@@ -186,6 +201,7 @@ SessionEvent = (
     | TurnCancelled
     | ErrorEvent
     | StatusEvent
+    | SessionPreparing
 )
 
 
@@ -208,6 +224,7 @@ EVENT_NAMES: dict[type, str] = {
     TurnCancelled: "turn_cancelled",
     ErrorEvent: "error",
     StatusEvent: "status",
+    SessionPreparing: "session_preparing",
 }
 
 
@@ -243,6 +260,7 @@ WIRE_FIELDS: dict[str, tuple[str, ...]] = {
     "turn_cancelled": ("session_id", "reason"),
     "error": ("kind", "message", "provider", "status_code", "retry_after", "fatal"),
     "status": ("text", "level"),
+    "session_preparing": ("session_id", "stage", "seconds"),
 }
 #: Dataclass fields deliberately kept off the wire, with the reason in a comment.
 WIRE_OMITTED: dict[str, frozenset[str]] = {

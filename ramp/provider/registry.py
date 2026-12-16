@@ -19,7 +19,7 @@ from ramp.config.secrets import resolve_api_key
 from ramp.error.retry import RetryPolicy
 from ramp.error.types import ConfigError, LLMError, LLMErrorKind
 from ramp.provider.cache import DiscoveryCache, DiscoveryResult
-from ramp.provider.discovery import AutoDiscovery
+from ramp.provider.discovery import AutoDiscovery, normalise_address
 from ramp.provider.endpoint import ChatRequest, Endpoint, ModelInfo
 from ramp.provider.fallback import EndpointHealth, FallbackChain
 from ramp.provider.gcloud import ADCRefresher
@@ -172,7 +172,9 @@ class ProviderRegistry:
 
     # --- discovery -----------------------------------------------------------------
 
-    async def discover_all(self, *, force: bool = False) -> dict[str, DiscoveryResult]:
+    async def discover_all(
+        self, *, force: bool = False, stale_ok: bool = False
+    ) -> dict[str, DiscoveryResult]:
         """Probe every configured provider, recording model lists and context windows.
 
         Concurrently. `discover_many` has existed since discovery was written and was
@@ -181,8 +183,10 @@ class ProviderRegistry:
         switched off is seconds of nothing.
         """
         names = [n for n, e in self._endpoints.items() if e.wire.name == "openai"]
+        if stale_ok:
+            self._discovery.on_refresh = self._refreshed
         results = await self._discovery.discover_many(
-            [self._endpoints[name].url for name in names], force=force
+            [self._endpoints[name].url for name in names], force=force, stale_ok=stale_ok
         )
         native = [n for n in self._endpoints if n not in names]
         for name, result in zip(
@@ -208,6 +212,16 @@ class ProviderRegistry:
                     result.error,
                 )
         return dict(self._discovered)
+
+    def health(self) -> dict[str, bool]:
+        """Each discovered provider, and whether it answered last time it was asked."""
+        return {name: result.healthy for name, result in self._discovered.items()}
+
+    def _refreshed(self, result: DiscoveryResult) -> None:
+        """A background re-probe came back: it replaces the stale answer it was for."""
+        for name, endpoint in self._endpoints.items():
+            if normalise_address(endpoint.url) == result.address:
+                self._discovered[name] = result
 
     async def models_for(self, name: str) -> list[ModelInfo]:
         result = self._discovered.get(name)

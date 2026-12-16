@@ -50,7 +50,7 @@ from ramp.tui.dialogs import PERMISSION_CHOICES, TRUST_CHOICES, Choice, ChoiceDi
 from ramp.tui.input import PromptInput
 from ramp.tui.lane import ActivityGroup, ActivityLane
 from ramp.tui.markup import safe
-from ramp.tui.presentation import kind_of, title_for, verb
+from ramp.tui.presentation import Kind, kind_of, title_for, verb
 from ramp.tui.shell import CommandLog, ShellScreen, snapshot
 from ramp.tui.theme import RAMP_THEME, mark, pill, resolve, styled
 from ramp.tui.widgets import (
@@ -111,7 +111,7 @@ class StatusBar(Widget):
         # A pill, and its colour is the one bit of state worth glancing at: accent
         # while a turn is running, quiet otherwise. Not `success` -- that is reserved
         # for things that actually succeeded, and "ready" is just the resting state.
-        left = [pill("accent" if state == "working" else "muted", state)]
+        left = [pill("muted" if state == "ready" else "accent", state)]
         if elapsed:
             left.append(styled("muted", elapsed))
         if tokens:
@@ -402,6 +402,8 @@ class RampApp(App[None]):
         #: Background processes already announced as exited, so each is said once.
         self._announced_exits: set[str] = set()
         self._last_jobs = ""
+        #: What the session is getting ready (`SessionPreparing`), "" once it is.
+        self._preparing = ""
         self._goal_task: asyncio.Task[None] | None = None
         self._session_label = ""
         self._last_task = ""
@@ -622,7 +624,18 @@ class RampApp(App[None]):
                 # now ask: the model reads it as context, the transcript already showed it.
                 prompt = "\n\n".join([*self._shell_notes, prompt])
                 self._shell_notes.clear()
+            self._begin_turn()
             await self.actor.prompt(prompt)
+
+    def _begin_turn(self) -> None:
+        """Show the turn as running the moment it is sent, not when the loop's first
+        `TurnStart` arrives. Anything the session still has to get ready happens before
+        that event, and the screen used to look idle for all of it."""
+        self._busy = True
+        self._turn_started = time.monotonic()
+        self.lane.clear()
+        self.lane.start(Kind.OTHER, self._preparing or "starting")
+        self.refresh_status()
 
     async def _steer(self, text: str, display: str) -> None:
         """A message typed while the agent is working, sent to it mid-turn.
@@ -1350,7 +1363,7 @@ class RampApp(App[None]):
         )
 
         self.status.show(
-            state="working" if self._busy else "ready",
+            state="working" if self._busy else (f"{self._preparing}…" if self._preparing else "ready"),
             # The route head, not `model.default`: that key is inert once `roles:` names
             # main, and the bar spent weeks naming a model the box no longer served.
             model=self.model_ref or self.runtime.config.model.primary("main") or "",
@@ -1476,6 +1489,14 @@ class RampApp(App[None]):
 
             case ev.SessionReady() as ready:
                 await self._announce(ready)
+
+            case ev.SessionPreparing(stage=stage):
+                self._preparing = stage
+                if not self._busy:
+                    self.lane.clear()
+                    if stage:
+                        self.lane.start(Kind.OTHER, stage)
+                self.refresh_status()
 
             case ev.ReasoningDeltaEvent(text=text):
                 self._reasoning += text
@@ -1605,6 +1626,7 @@ class RampApp(App[None]):
                     self._execute_plan_next = False
                     await self.write(styled("muted", "carrying out the plan"))
                     if self.actor is not None:
+                        self._begin_turn()
                         await self.actor.prompt(EXECUTION_PROMPT)
                     return
                 self._suggest_next(complete.text, list(complete.files_changed))

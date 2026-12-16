@@ -14,6 +14,10 @@
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-ready-6f42c1)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20%7C%20OAuth-0a7bbb)
 
+<a href="docs/screenshot.svg"><img src="docs/screenshot.svg" alt="A Waive session in the terminal: it reads calc.py and its test, runs the failing test, patches the bug, re-runs the test and explains the fix" width="900"></a>
+
+<sub>Drawn by Waive itself, not mocked up: <code>scripts/screenshot.py</code> runs the real TUI and tools against a small project, with a scripted model so the image can be re-rendered exactly.</sub>
+
 [Quick start](#quick-start) · [Run a model](#run-a-model) · [Why Waive](#why-waive) · [What's in the box](#whats-in-the-box) · [Commands](#command-reference) · [Configuration](#configuration) · [Examples](#examples)
 
 </div>
@@ -32,9 +36,21 @@ waive setup    # find every model server on your network and give each one a job
 waive tui      # start working
 ```
 
-<!-- Screenshot recipe, when one is added: build a RampApp under app.run_test() as
-     tests/test_visibility.py does, call app.save_screenshot to an SVG under docs/, and
-     read the SVG's text rows back in a test so a stale image fails rather than lies. -->
+> [!NOTE]
+> **New in 0.5** — ready before you type, and never stuck waiting.
+> - **Warm start.** The session checks your models, reads the project and warms the
+>   model's prompt cache while you are still reading the screen, so the first reply skips
+>   prefilling the system prompt and tools.
+> - **Background subagents.** `delegate(background: true)` hands work off and keeps
+>   going; results arrive when they land. Type while it works — your message reaches the
+>   agent at its next step.
+> - **Long jobs.** `ctrl+b` moves a running command to the background; the agent can
+>   watch it and wake when it finishes. Remote jobs over `ssh` get a warning before the
+>   connection takes them down.
+> - **The real window.** vLLM, SGLang, TGI, llama.cpp and tensorfold are measured, a
+>   window the server states replaces a guess, and replies use the room that is free.
+>
+> Everything since 0.3 is in the [changelog](CHANGELOG.md).
 
 ## Why Waive
 
@@ -755,7 +771,7 @@ Worked examples: [headless-and-json](examples/headless-and-json/),
 Layers, lowest first: defaults, `~/.ramp/config.yaml`, the active profile, a project
 `.ramp.yaml`, CLI arguments, then `RAMP_*` environment variables, where `__` nests
 (`RAMP_MODEL__REASONING=low`). `waive config` prints the effective result,
-`waive config --explain` describes all 96 keys — they fall into 21 groups — and
+`waive config --explain` describes all 98 keys — they fall into 21 groups — and
 `waive config --path` prints where the global file lives.
 
 ```yaml
@@ -860,6 +876,18 @@ recorded in [docs/CURRENT.md](docs/CURRENT.md).
 so anything that varies per turn belongs in messages. The prompt carries a skill index
 that never changes; bodies arrive through a tool call. *Evidence:* `context/prompt.py`,
 `context/skills.py`.
+
+**Ready before you type.** A session gets ready when it opens, not on your first prompt:
+it waits for MCP servers, probes every provider, resolves the model, and reads the
+project (workspace snapshot, repo map) at the same time as the model checks. Then, in an
+interactive session on a local endpoint, it sends the system prompt and tool schemas once with a one-token reply
+so the server caches that prefix (`agent.prewarm: auto | on | off`), and the first real
+request prefills only your message. A provider seen recently is trusted at once and
+re-probed in the background. While the session sits idle it re-checks every provider
+every `discovery.refresh_seconds` (300), says once when one stops or starts answering, and
+re-warms the prefix. The status bar shows each stage ("checking models…"), and a prompt
+you send flips it to working at once. *Evidence:* `agent/loop.py` (`warm_up`, `_prewarm`),
+`cli/runtime.py` (`_keep_ready`), `provider/discovery.py` (`stale_ok`).
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the
 advertised window — but on a local box the advertised window is not the limit; the KV

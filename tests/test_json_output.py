@@ -124,6 +124,7 @@ class TestTheWireTable:
             ev.CompactionEvent(1, 2, 3, 4, "m"), ev.DoomLoopEvent("t", 3), ev.CheckpointEvent("r", 2),
             ev.TurnComplete("s", "t", 1), ev.TurnCancelled("s"), ev.ErrorEvent(RuntimeError("x")),
             ev.StatusEvent("s"),
+            ev.SessionPreparing("s1", "checking models"),
         ]
         assert {type(s) for s in samples} == set(typing.get_args(ev.SessionEvent))
         for sample in samples:
