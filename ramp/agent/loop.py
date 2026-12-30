@@ -130,6 +130,10 @@ CUT_OFF_CONTINUES = 2
 
 #: A session's warm-up slower than this says which step took the time.
 SLOW_WARM_SECONDS = 3.0
+#: How long a prompt waits for the session to get ready before it goes ahead without
+#: what is missing. A first prompt once waited forever behind a repo map of a folder
+#: full of other people's projects.
+READY_DEADLINE = 20.0
 
 
 @dataclass(slots=True)
@@ -228,6 +232,11 @@ class AgentLoop:
     prewarm: str = "off"
     #: The session's warm-up (`warm_up`), started once and awaited by the first turn.
     _warm: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    #: The prefix-cache warm-up, apart from `_warm`: no prompt waits for it, and one
+    #: that arrives while it runs cancels it (`_get_ready`).
+    _prewarm_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    #: The warm-up stages running now, for saying which one a prompt gave up on.
+    _running: set[str] = field(default_factory=set, init=False, repr=False)
     _preflown: bool = field(default=False, init=False, repr=False)
     #: Model refs whose window has been reported to the user in this session.
     _windows_announced: set[str] = field(default_factory=set, init=False, repr=False)
@@ -329,9 +338,11 @@ class AgentLoop:
 
         async def timed(stage: str, work: Awaitable[Any]) -> Any:
             begun = time.monotonic()
+            self._running.add(stage)
             try:
                 return await work
             finally:
+                self._running.discard(stage)
                 stages[stage] = stages.get(stage, 0.0) + time.monotonic() - begun
 
         try:
@@ -352,14 +363,46 @@ class AgentLoop:
             self.context_builder.served_endpoint = resolved.endpoint.url
             system = await timed("reading the project", self.context_builder.build())
             if self._should_prewarm(resolved):
-                await actor.publish(ev.SessionPreparing(session_id, "warming the model"))
-                await timed("warming the model", self._prewarm(session_id, resolved, system))
+                # Its own task: the session is ready now, and a prompt must not queue
+                # behind an optimisation on a server that may be busy or stuck.
+                self._prewarm_task = asyncio.create_task(
+                    self._warm_prefix(actor, resolved, system, started, stages),
+                    name=f"prewarm-{session_id}",
+                )
+                return
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             # The first turn meets the same failure on its own path, with the error
             # handling that path has; warming up must never be the thing that breaks.
             log.info("warm-up stopped early: %s", exc)
+        await self._say_ready(actor, started, stages)
+
+    async def _warm_prefix(
+        self,
+        actor: SessionActor,
+        resolved: ResolvedModel,
+        system: str,
+        started: float,
+        stages: dict[str, float],
+    ) -> None:
+        session_id = actor.session_id
+        begun = time.monotonic()
+        try:
+            await actor.publish(ev.SessionPreparing(session_id, "warming the model"))
+            await self._prewarm(session_id, resolved, system)
+        except asyncio.CancelledError:
+            # A prompt arrived first and sends the same prefix itself.
+            log.info("prewarm cancelled after %.1fs: a prompt arrived", time.monotonic() - begun)
+            raise
+        except Exception as exc:
+            log.info("prewarm stopped early: %s", exc)
+        stages["warming the model"] = time.monotonic() - begun
+        await self._say_ready(actor, started, stages)
+
+    async def _say_ready(
+        self, actor: SessionActor, started: float, stages: dict[str, float]
+    ) -> None:
         total = time.monotonic() - started
         summary = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in stages.items())
         log.info("session ready in %.1fs (%s)", total, summary or "nothing to do")
@@ -371,17 +414,51 @@ class AgentLoop:
                     "`waive doctor` shows which provider is slow to answer",
                     "info",
                 ))
-            await actor.publish(ev.SessionPreparing(session_id, "", round(total, 2)))
+            await actor.publish(ev.SessionPreparing(actor.session_id, "", round(total, 2)))
+
+    async def _get_ready(self, actor: SessionActor) -> None:
+        """What a turn waits for before its first request: the warm-up, but bounded.
+
+        Never the prefix warm-up -- one still running is cancelled, since the turn's own
+        request carries the same prefix. Past `READY_DEADLINE` the turn goes ahead
+        without whatever is missing, and says which step it was: the model checks run
+        again inside the turn, and the prompt is built without the repo map.
+        """
+        warm = self._warm
+        if warm is not None and not warm.done():
+            # `wait`, not `wait_for`: neither the deadline nor cancelling this turn may
+            # cancel the warm-up, which keeps going for the turns after.
+            done, _pending = await asyncio.wait({warm}, timeout=READY_DEADLINE)
+            if not done:
+                missing = " and ".join(sorted(self._running)) or "getting ready"
+                log.warning("a prompt waited %.0fs on %s; going ahead", READY_DEADLINE, missing)
+                self.context_builder.go_without_map()
+                await actor.publish(ev.StatusEvent(
+                    f"still {missing} after {READY_DEADLINE:.0f}s -- going ahead without it",
+                    "warning",
+                ))
+        prewarm = self._prewarm_task
+        if prewarm is not None and not prewarm.done():
+            prewarm.cancel()
 
     async def rewarm(self, session_id: str) -> None:
         """Warm the prefix again while idle: servers evict prefixes nobody is using.
-        Only once the session's own warm-up is done, and never raises."""
+        Only once the session's own warm-up is done, and never raises. Runs as
+        `_prewarm_task`, so a prompt that arrives meanwhile cancels it (`_get_ready`)."""
         if self._warm is None or not self._warm.done() or not self.context_builder.is_frozen:
+            return
+        if self._prewarm_task is not None and not self._prewarm_task.done():
             return
         try:
             resolved = await self.providers.resolve(self.model_ref, role=self.role)
-            if self._should_prewarm(resolved):
-                await self._prewarm(session_id, resolved, await self.context_builder.build())
+            if not self._should_prewarm(resolved):
+                return
+            task = asyncio.create_task(
+                self._prewarm(session_id, resolved, await self.context_builder.build()),
+                name=f"rewarm-{session_id}",
+            )
+            self._prewarm_task = task
+            await asyncio.wait({task})  # a turn cancelling it is not our cancellation
         except Exception as exc:
             log.debug("re-warm skipped: %s", exc)
 
@@ -425,10 +502,7 @@ class AgentLoop:
 
     async def run_turn(self, actor: SessionActor, prompt: str) -> None:
         """Execute one user turn to completion."""
-        if self._warm is not None:
-            # Shielded: cancelling this turn must not cancel the session's warm-up,
-            # which the next turn would otherwise have to redo from the start.
-            await asyncio.shield(self._warm)
+        await self._get_ready(actor)
         await self._preflight(actor)
         session_id = actor.session_id
         stats = TurnStats(prompt=prompt[:200])

@@ -12,15 +12,18 @@ read with `ast`; other languages with one regex per definition form, which is cr
 and deterministic -- the map orients, `code_intel` and `read_file` answer.
 
 Deterministic for a given tree and history, so the prompt it goes into stays frozen
-and cacheable across a session.
+and cacheable across a session -- unless the tree is so large that the walk's caps or
+the time budget cut it short, where a partial map beats a session that never starts.
 """
 
 from __future__ import annotations
 
 import ast
 import math
+import os
 import re
 import subprocess
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -33,6 +36,12 @@ MAX_FILES = 4000
 MAX_FILE_BYTES = 400_000
 MAX_SYMBOLS_PER_FILE = 24
 HISTORY_COMMITS = 400
+#: Outside git: entries the walk looks at before it stops. `node_modules` and the like
+#: are never entered, so this only bites on a folder of a great many real sources.
+MAX_VISITS = 20_000
+#: Wall time for the whole map. It is built while the session gets ready, and a folder
+#: full of other people's projects once kept a first prompt waiting for minutes.
+MAP_SECONDS = 5.0
 
 PRUNE = frozenset({
     ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target",
@@ -87,16 +96,9 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def source_files(root: Path) -> list[Path]:
+def source_files(root: Path, *, deadline: float | None = None) -> list[Path]:
     listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    if listed is not None:
-        names = [n for n in listed.split("\0") if n]
-    else:
-        names = []
-        for path in sorted(root.rglob("*")):
-            if any(part in PRUNE for part in path.relative_to(root).parts):
-                continue
-            names.append(str(path.relative_to(root)))
+    names = [n for n in listed.split("\0") if n] if listed is not None else _walk(root, deadline)
     out = []
     for name in sorted(names):
         path = root / name
@@ -105,6 +107,34 @@ def source_files(root: Path) -> list[Path]:
         if len(out) >= MAX_FILES:
             break
     return out
+
+
+def _walk(root: Path, deadline: float | None) -> list[str]:
+    """Source-file names under ``root`` without git, pruning as it goes.
+
+    The old fallback was `sorted(root.rglob("*"))`, which visited every file under every
+    `node_modules` and `.venv` and filtered afterwards: minutes on a folder of cloned
+    projects, at every session start. Pruned and hidden directories are never entered,
+    symlinks are not followed, and the walk stops at `MAX_VISITS`, `MAX_FILES` or the
+    deadline.
+    """
+    names: list[str] = []
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in PRUNE and not d.startswith("."))
+        relative = Path(dirpath).relative_to(root)
+        for filename in sorted(filenames):
+            seen += 1
+            if Path(filename).suffix.lower() in LANGUAGES:
+                names.append((relative / filename).as_posix())
+            if seen >= MAX_VISITS or len(names) >= MAX_FILES:
+                log.info("repo map: stopped walking %s after %d entries", root, seen)
+                return names
+        seen += len(dirnames)
+        if deadline is not None and time.monotonic() > deadline:
+            log.info("repo map: stopped walking %s at its time budget", root)
+            return names
+    return names
 
 
 def _activity(root: Path) -> Counter[str]:
@@ -187,15 +217,25 @@ def symbols_of(path: Path) -> list[str]:
     return found[:MAX_SYMBOLS_PER_FILE]
 
 
-def build_map(root: Path, budget: int) -> str:
-    """The map, at most ``budget`` characters; empty when there is nothing to map."""
+def build_map(root: Path, budget: int, *, seconds: float | None = None) -> str:
+    """The map, at most ``budget`` characters; empty when there is nothing to map.
+
+    Stops reading files at ``seconds`` (`MAP_SECONDS` by default) and maps what it has.
+    """
     if budget <= 0:
         return ""
-    files = source_files(root)
+    deadline = time.monotonic() + (MAP_SECONDS if seconds is None else seconds)
+    files = source_files(root, deadline=deadline)
     if not files:
         return ""
     activity = _activity(root)
-    texts: dict[Path, list[str]] = {path: symbols_of(path) for path in files}
+    texts: dict[Path, list[str]] = {}
+    for path in files:
+        if time.monotonic() > deadline:
+            log.info("repo map: read %d of %d files in its time budget", len(texts), len(files))
+            break
+        texts[path] = symbols_of(path)
+    files = [path for path in files if path in texts]
     stems = Counter[str]()
     for path in files:
         try:

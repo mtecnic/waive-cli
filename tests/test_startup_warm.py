@@ -58,6 +58,9 @@ class TestWarmUp:
         actor, seen = await _open(store, loop)
 
         await loop.warm_up(actor)
+        # The prefix warm-up runs on after the session is ready, in its own task.
+        assert loop._prewarm_task is not None
+        await loop._prewarm_task
         assert len(provider.prewarms) == 1 and not provider.requests
         warm = provider.prewarms[0]
         assert warm["max_tokens"] == 1
