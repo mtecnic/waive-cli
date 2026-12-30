@@ -17,7 +17,6 @@ and then held fixed, rather than re-selected per turn.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +24,7 @@ from ramp.context import project, workspace
 from ramp.context.memory import MemoryStore
 from ramp.context.prompt import build_base_prompt, build_subagent_prompt, format_section
 from ramp.context.skills import SkillManager
+from ramp.util.detached import run_detached
 from ramp.util.log import get_logger
 
 log = get_logger(__name__)
@@ -126,6 +126,8 @@ class ContextBuilder:
     _parts: PromptParts | None = field(default=None, init=False, repr=False)
     #: The slow, model-independent sections, computed ahead by `prepare`.
     _prepared: tuple[str, str] | None = field(default=None, init=False, repr=False)
+    #: The snapshot, as soon as it exists: `go_without_map` keeps it.
+    _snapshot: str | None = field(default=None, init=False, repr=False)
 
     @property
     def is_frozen(self) -> bool:
@@ -146,15 +148,28 @@ class ContextBuilder:
         if self._prepared is not None:
             return
         snapshot = (await workspace.snapshot(self.workdir)).render()
+        self._snapshot = snapshot
         repo_map = ""
         if self.repo_map_budget > 0 and not self._answering_one_question:
             from ramp.context.repomap import build_map
 
             try:
-                repo_map = await asyncio.to_thread(build_map, self.workdir, self.repo_map_budget)
+                # Detached, not `to_thread`: a pool thread is joined at exit, and a map
+                # of a large folder held the quit of a session that never used it.
+                repo_map = await run_detached(build_map, self.workdir, self.repo_map_budget)
             except Exception as exc:  # orientation, never a reason to fail a session
                 log.warning("repo map skipped: %s", exc)
-        self._prepared = (snapshot, repo_map)
+        if self._prepared is None:  # `go_without_map` may have settled it meanwhile
+            self._prepared = (snapshot, repo_map)
+
+    def go_without_map(self) -> None:
+        """Settle the slow sections with what exists: a prompt has waited long enough.
+
+        The snapshot if it was taken, and no repo map. `prepare` keeps running and its
+        result is dropped; the prompt it would have fed is already built.
+        """
+        if self._prepared is None:
+            self._prepared = (self._snapshot or "", "")
 
     async def build(self, first_task: str = "") -> str:
         """Return the system prompt, building it on first call and reusing it after.
@@ -244,6 +259,7 @@ class ContextBuilder:
         self._frozen = None
         self._parts = None
         self._prepared = None
+        self._snapshot = None
 
 
 def _environment_block(

@@ -905,11 +905,15 @@ it waits for MCP servers, probes every provider, resolves the model, and reads t
 project (workspace snapshot, repo map) at the same time as the model checks. Then, in an
 interactive session on a local endpoint, it sends the system prompt and tool schemas once with a one-token reply
 so the server caches that prefix (`agent.prewarm: auto | on | off`), and the first real
-request prefills only your message. A provider whose last probe found it healthy is
+request prefills only your message. No prompt waits for that warm-up: one sent while it
+runs cancels it and carries the prefix itself. A prompt waits at most 20 s for the rest,
+then goes ahead without what is missing (the repo map, or the model checks, which the turn
+repeats) and says which step was slow. The repo map stops after 5 s, never enters
+`node_modules`, `.venv` or hidden folders, and runs on a thread a quit never waits for. A provider whose last probe found it healthy is
 trusted at once and re-probed in the background. While the session sits idle it
 re-checks every provider every `discovery.refresh_seconds` (300; `0` turns it off), says once when one stops or starts answering, and
 re-warms the prefix. The status bar shows each stage ("checking models…"), and a prompt
-you send flips it to working at once. *Evidence:* `agent/loop.py` (`warm_up`, `_prewarm`),
+you send flips it to working at once. *Evidence:* `agent/loop.py` (`warm_up`, `_get_ready`, `_prewarm`),
 `cli/runtime.py` (`_keep_ready`), `provider/discovery.py` (`stale_ok`).
 
 **Token counts are real.** `POST /tokenize` gives the count and `max_model_len` the

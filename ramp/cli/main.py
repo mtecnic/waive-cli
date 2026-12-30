@@ -10,6 +10,7 @@ import os
 import re
 import signal
 import sys
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -118,10 +119,72 @@ def _run(coro):  # type: ignore[no-untyped-def]
     # policy underneath pytest is not worth the surprise.
     install_crash_logging()
     try:
-        return asyncio.run(_graceful(coro))
+        return _run_loop(_graceful(coro))
     except (KeyboardInterrupt, _Interrupted):
         console.print("\n[dim]interrupted[/]")
         raise typer.Exit(130) from None
+
+
+#: How long the exit waits for the loop's pool threads before it stops waiting.
+EXIT_WAIT_SECONDS = 2.0
+
+
+def _run_loop(coro):  # type: ignore[no-untyped-def]
+    """`asyncio.run`, except that the end does not wait on stuck pool threads.
+
+    `asyncio.run` closes by joining the default executor's threads -- for up to five
+    minutes on 3.12, without limit on 3.11 -- and a thread blocked in work asyncio
+    cannot cancel (a walk of a huge folder, a hung DNS lookup) held a quit that long.
+    Here that wait is bounded; `entry` then leaves without joining what is left.
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        asyncio.set_event_loop(loop)
+        return loop.run_until_complete(coro)
+    finally:
+        try:
+            pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            with contextlib.suppress(TimeoutError):
+                loop.run_until_complete(
+                    asyncio.wait_for(loop.shutdown_default_executor(), EXIT_WAIT_SECONDS)
+                )
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+
+def _stuck_threads() -> list[threading.Thread]:
+    """Live non-daemon threads besides this one: what the interpreter joins at exit."""
+    current = threading.current_thread()
+    return [t for t in threading.enumerate() if t is not current and t.is_alive() and not t.daemon]
+
+
+def _leave(code: int) -> None:
+    """Exit with ``code`` -- at once, if a thread would otherwise hold the process.
+
+    By now every command has closed what it owns (stores, MCP servers, pipes) on a live
+    loop. A thread still running is blocked in something nobody can interrupt, and the
+    interpreter's exit would join it: the report was a quit that hung in
+    `concurrent.futures`' exit hook until a third ctrl+c.
+    """
+    stuck = _stuck_threads()
+    if stuck:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "exiting without waiting for %s", ", ".join(t.name for t in stuck)
+        )
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        logging.shutdown()
+        os._exit(code)
+    raise SystemExit(code)
 
 
 @app.callback(invoke_without_command=True)
@@ -4124,7 +4187,14 @@ def entry() -> None:
     Click names the program after argv[0], so the alias would print `Usage: ramp`
     and every help screen would teach the old name. Fixing the name here means both
     commands show `waive`."""
-    app(prog_name="waive")
+    try:
+        app(prog_name="waive")
+    except SystemExit as exc:
+        code = exc.code
+        if isinstance(code, str):  # sys.exit("message"): print it, as Python would
+            print(code, file=sys.stderr)
+        _leave(code if isinstance(code, int) else 0 if code is None else 1)
+    _leave(0)
 
 
 if __name__ == "__main__":

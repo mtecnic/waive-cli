@@ -7,6 +7,22 @@ behind each entry and the reference it was modelled on.
 
 ## [Unreleased]
 
+### Fixed
+- **A first prompt could wait forever, and quitting could hang.** The first turn waited for
+  the whole startup warm-up with no limit, including the prefix-cache prewarm, a request
+  to the model server that a busy or stuck server never answers. In a folder that is not
+  a git repository, the repo map walked every file under every `node_modules` and `.venv`
+  before filtering them, which took minutes in a folder of cloned projects. Its pool
+  thread then held the quit in `concurrent.futures`' exit hook until a third ctrl+c.
+  Now:
+  - no prompt waits for the prewarm: one that arrives while it runs cancels it;
+  - a prompt waits at most 20 s for the rest of the warm-up, then goes ahead without what
+    is missing and says which step was slow;
+  - the repo map never enters pruned or hidden folders, stops after 20,000 entries or 5 s,
+    and runs on a daemon thread;
+  - the exit waits at most 2 s for the loop's threads, then leaves without joining one
+    that is stuck.
+
 ## [0.5.0] - 2026-12-15
 
 Waive gets ready before you type and stays responsive while it works. A session checks

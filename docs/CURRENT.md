@@ -2374,6 +2374,42 @@ first `TurnStart`, published after all of it.
   `AgentLoop.rewarm`.
 - The TUI flips to working on submit (`_begin_turn`), not on `TurnStart`.
 
+## Nothing at startup holds a prompt or the exit (2026-12-30)
+
+Field report on 0.5.0: a fresh `waive tui` in a large folder (`~/sandbox`) never answered
+its first prompt. Quitting then hung in `concurrent.futures`' `_python_exit` join until a
+third ctrl+c. Three things lined up.
+
+- **The first turn awaited the whole warm-up, with no limit**
+  (`asyncio.shield(self._warm)`). That included the prewarm, a streamed one-token request
+  that sits in a busy server's queue, or never ends on a stuck one.
+- **The repo map's fallback outside git was `sorted(root.rglob("*"))`.** It visits every
+  file under every pruned folder and only filters afterwards. A test tree of 120,000 files
+  under `node_modules` and `.venv` took 4.05 s to yield one source file; a folder of cloned
+  projects takes minutes.
+- **The map ran on `asyncio.to_thread`.** A pool thread can't be cancelled, and both
+  `asyncio.run` (up to five minutes on 3.12) and the interpreter's exit hook (no limit)
+  join it.
+
+Now:
+- `_warm_up` starts the prewarm as `_prewarm_task` and returns.
+- `run_turn` calls `_get_ready`, which waits for `_warm` with `asyncio.wait` up to
+  `READY_DEADLINE` (20 s). Past that it calls `ContextBuilder.go_without_map` (keep the
+  snapshot, drop the map), says which stages were still running (`_running`), and cancels a
+  running prewarm. `rewarm` runs through the same task, so a prompt cancels it too.
+- `repomap._walk` is an `os.walk(followlinks=False)` that prunes `PRUNE` and hidden
+  directories in place, and stops at `MAX_VISITS` (20,000), `MAX_FILES` or `MAP_SECONDS`
+  (5 s). The same 120,000-file tree now takes 0.004 s.
+- The map runs through `util.detached.run_detached`, a daemon thread.
+- `cli.main._run_loop` replaces `asyncio.run`, with the executor shutdown bounded to
+  `EXIT_WAIT_SECONDS` (2 s).
+- `entry` exits through `_leave`. If non-daemon threads are still alive, it flushes and
+  `os._exit`s with the command's code instead of joining them.
+
+*Evidence:* `tests/test_startup_hang.py`. All five tests failed before the change: the
+prompt never completed, and the stuck-thread subprocess was still running after 60 s.
+
+
 ## The README's screenshot is drawn by the app (2026-12-15)
 
 The README had carried a comment since the TUI existed: "Screenshot recipe, when one is
