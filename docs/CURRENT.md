@@ -2402,7 +2402,10 @@ Now:
   (5 s). The same 120,000-file tree now takes 0.004 s.
 - The map runs through `util.detached.run_detached`, a daemon thread.
 - `cli.main._run_loop` replaces `asyncio.run`, with the executor shutdown bounded to
-  `EXIT_WAIT_SECONDS` (2 s).
+  `EXIT_WAIT_SECONDS` (2 s). The loop's default executor is its own, so the bound holds
+  on 3.11 too: there, `shutdown_default_executor` ends in an unconditional `thread.join()`
+  that a timeout around it cannot cut short. The first CI run caught this, failing on
+  3.11 and passing on 3.12.
 - `entry` exits through `_leave`. If non-daemon threads are still alive, it flushes and
   `os._exit`s with the command's code instead of joining them.
 

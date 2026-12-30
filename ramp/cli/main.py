@@ -136,8 +136,16 @@ def _run_loop(coro):  # type: ignore[no-untyped-def]
     minutes on 3.12, without limit on 3.11 -- and a thread blocked in work asyncio
     cannot cancel (a walk of a huge folder, a hung DNS lookup) held a quit that long.
     Here that wait is bounded; `entry` then leaves without joining what is left.
+
+    The loop's default executor is our own so the wait can be bounded on every
+    supported Python: 3.11's `shutdown_default_executor` ends in an unconditional
+    `thread.join()` that no timeout around it can cut short.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(thread_name_prefix="asyncio")
+    loop.set_default_executor(executor)
     try:
         asyncio.set_event_loop(loop)
         return loop.run_until_complete(coro)
@@ -149,10 +157,11 @@ def _run_loop(coro):  # type: ignore[no-untyped-def]
             if pending:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.run_until_complete(loop.shutdown_asyncgens())
-            with contextlib.suppress(TimeoutError):
-                loop.run_until_complete(
-                    asyncio.wait_for(loop.shutdown_default_executor(), EXIT_WAIT_SECONDS)
-                )
+            closing = threading.Thread(
+                target=executor.shutdown, kwargs={"wait": True}, name="executor-shutdown", daemon=True
+            )
+            closing.start()
+            closing.join(EXIT_WAIT_SECONDS)
         finally:
             asyncio.set_event_loop(None)
             loop.close()
